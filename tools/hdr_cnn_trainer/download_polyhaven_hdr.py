@@ -12,6 +12,7 @@ Example:
 import argparse
 import json
 import os
+import random
 import sys
 import urllib.request
 
@@ -37,8 +38,13 @@ def download_file(url: str, dst: str) -> None:
     os.replace(tmp, dst)
 
 
-def pick_balanced_assets(assets: dict, count: int) -> list[tuple[str, str]]:
-    """Select an even mix of nature/foliage, urban, indoor, and night/high-contrast HDR scenes."""
+def _location_prefix(asset_id: str) -> str:
+    """Group multi-shot series (e.g., aarfontein_dawn, aarfontein_dusk) by their first token."""
+    return asset_id.split("_", 1)[0].lower()
+
+
+def pick_balanced_assets(assets: dict, count: int, seed: int = 42) -> list[tuple[str, str]]:
+    """Select a diverse A-Z mix of nature/foliage, urban, indoor, and night/high-contrast HDR scenes."""
     buckets = {
         "nature_foliage": [],
         "urban_arch": [],
@@ -62,29 +68,41 @@ def pick_balanced_assets(assets: dict, count: int) -> list[tuple[str, str]]:
         else:
             buckets["other"].append(asset_id)
 
+    rng = random.Random(seed)
+    for arr in buckets.values():
+        rng.shuffle(arr)
+
     order = ["nature_foliage", "urban_arch", "indoor_dark", "night_highcontrast", "other"]
     # Emphasize foliage/nature (2 slots per round) because fine distant foliage is hardest to sharpen cleanly.
     round_pattern = ["nature_foliage", "nature_foliage", "urban_arch", "indoor_dark", "night_highcontrast", "other"]
-    idxs = {k: 0 for k in order}
     picked = []
     seen = set()
+    used_prefixes = set()
 
-    while len(picked) < count:
-        progressed = False
-        for b in round_pattern:
-            if len(picked) >= count:
+    # Pass 1: strictly 1 asset per location prefix for maximum scene diversity; Pass 2: allow repeats if count is large.
+    for enforce_unique_prefix in (True, False):
+        idxs = {k: 0 for k in order}
+        while len(picked) < count:
+            progressed = False
+            for b in round_pattern:
+                if len(picked) >= count:
+                    break
+                arr = buckets[b]
+                while idxs[b] < len(arr):
+                    cand = arr[idxs[b]]
+                    idxs[b] += 1
+                    if cand in seen:
+                        continue
+                    pref = _location_prefix(cand)
+                    if enforce_unique_prefix and pref in used_prefixes:
+                        continue
+                    seen.add(cand)
+                    used_prefixes.add(pref)
+                    picked.append((cand, b))
+                    progressed = True
+                    break
+            if not progressed:
                 break
-            arr = buckets[b]
-            while idxs[b] < len(arr) and arr[idxs[b]] in seen:
-                idxs[b] += 1
-            if idxs[b] < len(arr):
-                aid = arr[idxs[b]]
-                idxs[b] += 1
-                seen.add(aid)
-                picked.append((aid, b))
-                progressed = True
-        if not progressed:
-            break
     return picked
 
 
@@ -93,13 +111,14 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=40, help="Number of .exr HDRIs to download (default: 40)")
     parser.add_argument("--res", default="4k", choices=["2k", "4k", "8k"], help="HDRI resolution (default: 4k)")
     parser.add_argument("--out", default="dataset/raw_exr", help="Output directory (default: dataset/raw_exr)")
+    parser.add_argument("--seed", type=int, default=42, help="Shuffle seed across A-Z catalog (default: 42)")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
     print(f"Fetching HDRI catalog from {API_BASE}/assets?t=hdris ...")
     assets = http_get_json(f"{API_BASE}/assets?t=hdris")
-    selected = pick_balanced_assets(assets, args.count)
-    print(f"Selected {len(selected)} balanced CC0 HDRIs at {args.res} (.exr) -> {args.out}")
+    selected = pick_balanced_assets(assets, args.count, seed=args.seed)
+    print(f"Selected {len(selected)} diverse CC0 HDRIs at {args.res} (.exr) -> {args.out}")
 
     ok = 0
     for i, (aid, bucket) in enumerate(selected, 1):
