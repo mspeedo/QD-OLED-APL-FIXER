@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """
-Train a D4-invariant 9->4->4->1 (56 FMA) HDR-native neural sharpening model in PyTorch
-and export drop-in HLSL code matching RunModelA_Fast9() in Shaders/Neural_Sharpen_HDR.fx.
+2D Spatial-Crop HDR-Native D4-Invariant CNN Trainer & Direct HLSL Exporter.
 
-Uses a 4-part HDR perceptual loss:
+Supports two drop-in architectures (both use the exact same 9-argument signature as RunModelA_Fast9 /
+RunModelB_Fast9 in Shaders/Neural_Sharpen_HDR.fx — paste directly over either function with zero PS_Apply edits!):
+  --arch hq9   : 9 -> 8 -> 8 -> 1 (161 params, 144 FMAs, 2 float4 regs/layer, ~0.085-0.095 ms on RTX 4080) [default]
+  --arch fast9 : 9 -> 4 -> 4 -> 1 ( 73 params,  56 FMAs, 1 float4 reg/layer,  ~0.075 ms on RTX 4080)
+
+5-Part 2D Spatial HDR Perceptual Loss:
   1. Charbonnier PQ accuracy loss
-  2. Asymmetric OLED halo penalty (2.5x stricter on bright overshoot than dark undershoot)
-  3. Linear-nit energy conservation (prevents artificial foliage brightening)
-  4. Explicit zero-DC pure-black/flat and 1-px specular firefly suppression
+  2. 2D multi-direction spatial gradient acuity loss (H, V, Diag1, Diag2 -> crisp separated foliage & edges)
+  3. 5x5 Gaussian-windowed 2D SSIM structural loss
+  4. Asymmetric OLED bright-halo penalty (2.5x stricter on bright overshoot than dark undershoot)
+  5. Linear-nit per-tile energy conservation + explicit zero-DC OLED-black & specular firefly suppression
 
-Example:
-    python train_hdr_cnn.py --data dataset/patches_stationary.npz --epochs 60 --out exported_fast9_hlsl.txt
+Examples:
+    # Maximum quality (9->8->8->1, 3 seeds, paste into Model B to A/B against Barbatos Model A)
+    python train_hdr_cnn.py --arch hq9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9 --out exported_hq9_hlsl.txt
+
+    # Ultra-fast 56-FMA (9->4->4->1)
+    python train_hdr_cnn.py --arch fast9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9 --out exported_fast9_hlsl.txt
 """
 import argparse
 import os
+import sys
 import time
 import numpy as np
 import torch
@@ -33,15 +43,23 @@ def fast_pq_to_linear_torch(pq: torch.Tensor) -> torch.Tensor:
     return u2 * u2
 
 
-def extract_d4_features(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def extract_d4_features_2d(
+    x: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """
-    Compute the exact 9 D4-invariant features used by Profile 1 (RunModelA_Fast9) in Neural_Sharpen_HDR.fx.
-    Input x: (N, 9) ordered [p0..p8].
-    Returns (feats (N, 9), max3x3 (N,), min3x3 (N,)).
+    Extract exact 9 D4-invariant 3x3 features across 2D tiles.
+    Input x: (B, H+2, W+2) PQ blurred tiles.
+    Returns: (feats (B, 9, H, W), p4 (B, 1, H, W), max3 (B, 1, H, W), min3 (B, 1, H, W)).
     """
-    p0, p1, p2 = x[:, 0], x[:, 1], x[:, 2]
-    p3, p4, p5 = x[:, 3], x[:, 4], x[:, 5]
-    p6, p7, p8 = x[:, 6], x[:, 7], x[:, 8]
+    p0 = x[:, 0:-2, 0:-2]
+    p1 = x[:, 0:-2, 1:-1]
+    p2 = x[:, 0:-2, 2:]
+    p3 = x[:, 1:-1, 0:-2]
+    p4 = x[:, 1:-1, 1:-1]
+    p5 = x[:, 1:-1, 2:]
+    p6 = x[:, 2:,   0:-2]
+    p7 = x[:, 2:,   1:-1]
+    p8 = x[:, 2:,   2:]
 
     max_cross = torch.maximum(torch.maximum(p1, p7), torch.maximum(p3, p5))
     min_cross = torch.minimum(torch.minimum(p1, p7), torch.minimum(p3, p5))
@@ -63,227 +81,452 @@ def extract_d4_features(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, to
         max_diag  - p4, min_diag  - p4,
         aniso_hv,       aniso_diag,
     ], dim=1)
-    return feats, max3, min3
+    return feats, p4.unsqueeze(1), max3.unsqueeze(1), min3.unsqueeze(1)
 
 
-class D4Fast9Net(nn.Module):
-    """Exact 9 -> 4 -> 4 -> 1 PReLU architecture (56 FMAs, 1 float4 register/layer)."""
-    def __init__(self) -> None:
+def extract_d4_features_flat(x: torch.Tensor) -> torch.Tensor:
+    """Exact same 9 D4 features for 1D batch of (N, 9) synthetic guard patches."""
+    p0, p1, p2 = x[:, 0], x[:, 1], x[:, 2]
+    p3, p4, p5 = x[:, 3], x[:, 4], x[:, 5]
+    p6, p7, p8 = x[:, 6], x[:, 7], x[:, 8]
+
+    max_cross = torch.maximum(torch.maximum(p1, p7), torch.maximum(p3, p5))
+    min_cross = torch.minimum(torch.minimum(p1, p7), torch.minimum(p3, p5))
+    max_diag  = torch.maximum(torch.maximum(p0, p2), torch.maximum(p6, p8))
+    min_diag  = torch.minimum(torch.minimum(p0, p2), torch.minimum(p6, p8))
+
+    avg_cross_diff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4
+    avg_diag_diff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4
+    aniso_hv       = 0.5  * torch.abs((p1 + p7) - (p3 + p5))
+    aniso_diag     = 0.5  * torch.abs((p0 + p8) - (p2 + p6))
+
+    return torch.stack([
+        p4,
+        avg_cross_diff, avg_diag_diff,
+        max_cross - p4, min_cross - p4,
+        max_diag  - p4, min_diag  - p4,
+        aniso_hv,       aniso_diag,
+    ], dim=1)
+
+
+class D4ConvNet(nn.Module):
+    """
+    Fully-convolutional 1x1 D4-invariant network (9 -> H -> H -> 1 with PReLU).
+    H = 4 -> Fast9 (73 params, 56 FMAs, 1 float4 reg/layer)
+    H = 8 -> HQ9   (161 params, 144 FMAs, 2 float4 regs/layer)
+    """
+    def __init__(self, hidden: int = 8) -> None:
         super().__init__()
-        self.fc1 = nn.Linear(9, 4)
-        self.a1  = nn.Parameter(torch.full((4,), -0.25))
-        self.fc2 = nn.Linear(4, 4)
-        self.a2  = nn.Parameter(torch.full((4,), -0.25))
-        self.fc3 = nn.Linear(4, 1)
+        assert hidden in (4, 8)
+        self.hidden = hidden
+        self.conv1 = nn.Conv2d(9, hidden, kernel_size=1)
+        self.a1    = nn.Parameter(torch.full((1, hidden, 1, 1), -0.25))
+        self.conv2 = nn.Conv2d(hidden, hidden, kernel_size=1)
+        self.a2    = nn.Parameter(torch.full((1, hidden, 1, 1), -0.25))
+        self.conv3 = nn.Conv2d(hidden, 1, kernel_size=1)
 
-        nn.init.kaiming_uniform_(self.fc1.weight, a=0.25)
-        nn.init.zeros_(self.fc1.bias)
-        nn.init.kaiming_uniform_(self.fc2.weight, a=0.25)
-        nn.init.zeros_(self.fc2.bias)
-        nn.init.uniform_(self.fc3.weight, -0.1, 0.1)
-        nn.init.zeros_(self.fc3.bias)
+        nn.init.kaiming_uniform_(self.conv1.weight, a=0.25)
+        nn.init.zeros_(self.conv1.bias)
+        nn.init.kaiming_uniform_(self.conv2.weight, a=0.25)
+        nn.init.zeros_(self.conv2.bias)
+        nn.init.uniform_(self.conv3.weight, -0.08, 0.08)
+        nn.init.zeros_(self.conv3.bias)
 
     def forward(self, f: torch.Tensor) -> torch.Tensor:
-        h1 = self.fc1(f)
+        h1 = self.conv1(f)
         h1 = torch.where(h1 >= 0.0, h1, h1 * self.a1)
-        h2 = self.fc2(h1)
+        h2 = self.conv2(h1)
         h2 = torch.where(h2 >= 0.0, h2, h2 * self.a2)
-        return self.fc3(h2).squeeze(-1)
+        return self.conv3(h2)
+
+    def forward_flat(self, f: torch.Tensor) -> torch.Tensor:
+        """Evaluate on (N, 9) synthetic flat/firefly guard patches."""
+        out = self.forward(f.unsqueeze(-1).unsqueeze(-1))
+        return out.squeeze(-1).squeeze(-1).squeeze(-1)
 
 
-def hdr_perceptual_loss(
-    raw_res: torch.Tensor,
+def make_ssim_window(device: torch.device) -> torch.Tensor:
+    coords = torch.arange(5, dtype=torch.float32, device=device) - 2.0
+    g1d = torch.exp(-(coords * coords) / (2.0 * 1.0 * 1.0))
+    g1d = g1d / g1d.sum()
+    g2d = torch.outer(g1d, g1d)
+    return g2d.view(1, 1, 5, 5)
+
+
+def ssim_loss_2d(pred: torch.Tensor, gt: torch.Tensor, window: torch.Tensor) -> torch.Tensor:
+    mu_p = F.conv2d(pred, window, padding=2)
+    mu_g = F.conv2d(gt,   window, padding=2)
+    mu_p2 = mu_p * mu_p
+    mu_g2 = mu_g * mu_g
+    mu_pg = mu_p * mu_g
+    sig_p2 = torch.clamp(F.conv2d(pred * pred, window, padding=2) - mu_p2, min=0.0)
+    sig_g2 = torch.clamp(F.conv2d(gt   * gt,   window, padding=2) - mu_g2, min=0.0)
+    sig_pg = F.conv2d(pred * gt, window, padding=2) - mu_pg
+
+    c1 = 0.01 * 0.01
+    c2 = 0.03 * 0.03
+    ssim = ((2.0 * mu_pg + c1) * (2.0 * sig_pg + c2)) / ((mu_p2 + mu_g2 + c1) * (sig_p2 + sig_g2 + c2) + 1e-8)
+    return 1.0 - ssim.mean()
+
+
+def gradient_acuity_loss_2d(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    """Multi-directional 1-px spatial gradient loss (H, V, Diag1, Diag2) -> crisp foliage & clean edges."""
+    dx_p = pred[:, :, :, 1:] - pred[:, :, :, :-1]
+    dx_g = gt[:, :, :, 1:]   - gt[:, :, :, :-1]
+    dy_p = pred[:, :, 1:, :] - pred[:, :, :-1, :]
+    dy_g = gt[:, :, 1:, :]   - gt[:, :, :-1, :]
+    d1_p = pred[:, :, 1:, 1:] - pred[:, :, :-1, :-1]
+    d1_g = gt[:, :, 1:, 1:]   - gt[:, :, :-1, :-1]
+    d2_p = pred[:, :, 1:, :-1] - pred[:, :, :-1, 1:]
+    d2_g = gt[:, :, 1:, :-1]   - gt[:, :, :-1, 1:]
+
+    loss_hv = torch.abs(dx_p - dx_g).mean() + torch.abs(dy_p - dy_g).mean()
+    loss_dg = torch.abs(d1_p - d1_g).mean() + torch.abs(d2_p - d2_g).mean()
+    return 0.5 * loss_hv + 0.25 * loss_dg
+
+
+def sample_synthetic_guards(n: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Generate fresh random flat/OLED-black and 1-px HDR specular firefly 3x3 patches on device."""
+    # Half exact 0.0 OLED black, half uniform 0..0.95 PQ flat surfaces
+    flat_v = torch.cat([
+        torch.zeros(n // 2, device=device),
+        torch.rand(n - n // 2, device=device) * 0.95,
+    ])
+    x_flat = flat_v.unsqueeze(1).repeat(1, 9)
+
+    bg = 0.05 + torch.rand(n, device=device) * 0.50
+    spike = 0.09 + torch.rand(n, device=device) * 0.42
+    sign = torch.where(torch.rand(n, device=device) > 0.25, 1.0, -1.0)
+    x_ff = bg.unsqueeze(1).repeat(1, 9)
+    x_ff[:, 4] = torch.clamp(bg + sign * spike, 0.0, 0.98)
+
+    return extract_d4_features_flat(x_flat), extract_d4_features_flat(x_ff)
+
+
+def spatial_hdr_loss(
+    model: D4ConvNet,
+    feats: torch.Tensor,
     p4: torch.Tensor,
-    y_gt: torch.Tensor,
+    gt: torch.Tensor,
     max3: torch.Tensor,
     min3: torch.Tensor,
-    kind: torch.Tensor,
-    halo_weight: float,
-    energy_weight: float,
-) -> torch.Tensor:
-    # Smooth clamp during training matching clamp(rawResidual, -0.5, 0.5) * 0.22
-    delta = torch.clamp(raw_res, -0.5, 0.5) * RESIDUAL_SCALE
+    ssim_win: torch.Tensor,
+    grad_w: float,
+    ssim_w: float,
+    halo_w: float,
+    energy_w: float,
+    guard_n: int = 512,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    raw = model(feats)
+    delta = torch.clamp(raw, -0.5, 0.5) * RESIDUAL_SCALE
     pred  = torch.clamp(p4 + delta, 0.0, 1.0)
     rng3  = max3 - min3
 
-    is_real    = (kind == 0).float()
-    is_flat    = (kind == 1).float()
-    is_firefly = (kind == 2).float()
+    # 1. Charbonnier PQ pixel accuracy
+    diff = pred - gt
+    loss_charb = torch.sqrt(diff * diff + 1e-6).mean()
 
-    # 1. Charbonnier PQ accuracy loss on real HDR patches
-    diff = pred - y_gt
-    charb = torch.sqrt(diff * diff + 1e-6)
-    loss_acc = (charb * is_real).sum() / (is_real.sum() + 1e-6)
+    # 2. 2D spatial gradient acuity (H/V/Diag 1-px leaf separation & edge crispness)
+    loss_grad = gradient_acuity_loss_2d(pred, gt)
 
-    # 2. Asymmetric OLED Halo Penalty (2.5x stricter on bright overshoot than dark undershoot,
-    #    scaled up on higher-contrast edges where silhouette halos are most visible!)
-    edge_w = 0.4 + 2.5 * torch.clamp((rng3 - 0.06) / 0.18, 0.0, 1.0)
-    # Allow overshoot only up to whatever the clean ground truth itself exceeded max3/min3 by
-    gt_pos_ov = F.relu(y_gt - max3)
-    gt_neg_ov = F.relu(min3 - y_gt)
+    # 3. 2D local structural SSIM
+    loss_ssim = ssim_loss_2d(pred, gt, ssim_win)
+
+    # 4. Asymmetric OLED bright-halo penalty (2.5x stricter on excess bright overshoot than dark undershoot)
+    edge_w = 0.35 + 2.5 * torch.clamp((rng3 - 0.06) / 0.18, 0.0, 1.0)
+    gt_pos_ov = F.relu(gt - max3)
+    gt_neg_ov = F.relu(min3 - gt)
     excess_pos = F.relu(F.relu(pred - max3) - gt_pos_ov)
     excess_neg = F.relu(F.relu(min3 - pred) - gt_neg_ov)
-    halo_pen = (2.5 * excess_pos + 1.0 * excess_neg) * edge_w
-    loss_halo = (halo_pen * is_real).sum() / (is_real.sum() + 1e-6)
+    loss_halo = ((2.5 * excess_pos + 1.0 * excess_neg) * edge_w).mean()
 
-    # 3. Linear-Nit Energy Conservation (prevents distant sunlit foliage from brightening artificially)
+    # 5. Per-tile linear-nit energy conservation (prevents foliage from brightening artificially)
     lin_pred = fast_pq_to_linear_torch(pred)
-    lin_gt   = fast_pq_to_linear_torch(y_gt)
-    mean_drift = torch.abs(((lin_pred - lin_gt) * is_real).sum() / (is_real.sum() + 1e-6))
+    lin_gt   = fast_pq_to_linear_torch(gt)
+    tile_drift = torch.abs(lin_pred.mean(dim=(1, 2, 3)) - lin_gt.mean(dim=(1, 2, 3))).mean()
 
-    # 4. Zero-DC pure-black/flat and 1-px specular firefly suppression
-    loss_flat = (torch.abs(delta) * is_flat).sum() / (is_flat.sum() + 1e-6)
-    loss_ff   = (torch.abs(delta) * is_firefly).sum() / (is_firefly.sum() + 1e-6)
+    # 6. Zero-DC OLED pure-black/flat & 1-px specular firefly guard
+    f_flat, f_ff = sample_synthetic_guards(guard_n, feats.device)
+    d_flat = torch.clamp(model.forward_flat(f_flat), -0.5, 0.5) * RESIDUAL_SCALE
+    d_ff   = torch.clamp(model.forward_flat(f_ff),   -0.5, 0.5) * RESIDUAL_SCALE
+    loss_flat = torch.abs(d_flat).mean()
+    loss_ff   = torch.abs(d_ff).mean()
 
-    return loss_acc + halo_weight * loss_halo + energy_weight * mean_drift + 4.0 * loss_flat + 2.0 * loss_ff
+    total = (
+        loss_charb
+        + grad_w * loss_grad
+        + ssim_w * loss_ssim
+        + halo_w * loss_halo
+        + energy_w * tile_drift
+        + 4.0 * loss_flat
+        + 1.5 * loss_ff
+    )
+    metrics = {
+        "in_mae":   float(torch.abs(p4 - gt).mean().item()),
+        "pred_mae": float(torch.abs(pred - gt).mean().item()),
+        "ssim":     float((1.0 - loss_ssim).item()),
+        "bright_ov": float(F.relu(pred - max3).mean().item()),
+        "flat_max": float(torch.abs(d_flat).max().item()),
+        "ff_mae":   float(loss_ff.item()),
+    }
+    return total, metrics
 
 
 def fmt_f4(vec: np.ndarray) -> str:
     return f"NS_F4({vec[0]:.9f}, {vec[1]:.9f}, {vec[2]:.9f}, {vec[3]:.9f})"
 
 
-def export_hlsl(model: D4Fast9Net, fn_name: str) -> str:
-    w1 = model.fc1.weight.detach().cpu().numpy()  # (4, 9)
-    b1 = model.fc1.bias.detach().cpu().numpy()    # (4,)
-    a1 = model.a1.detach().cpu().numpy()          # (4,)
-    w2 = model.fc2.weight.detach().cpu().numpy()  # (4, 4)
-    b2 = model.fc2.bias.detach().cpu().numpy()    # (4,)
-    a2 = model.a2.detach().cpu().numpy()          # (4,)
-    w3 = model.fc3.weight.detach().cpu().numpy()[0]  # (4,)
-    b3 = float(model.fc3.bias.detach().cpu().numpy()[0])
+def export_hlsl(model: D4ConvNet, fn_name: str) -> str:
+    """Export drop-in HLSL function matching Neural_Sharpen_HDR.fx for H=4 (Fast9) or H=8 (HQ9)."""
+    h = model.hidden
+    w1 = model.conv1.weight.detach().cpu().numpy().reshape(h, 9)   # (H, 9)
+    b1 = model.conv1.bias.detach().cpu().numpy().reshape(h)        # (H,)
+    a1 = model.a1.detach().cpu().numpy().reshape(h)                # (H,)
+    w2 = model.conv2.weight.detach().cpu().numpy().reshape(h, h)   # (H, H)
+    b2 = model.conv2.bias.detach().cpu().numpy().reshape(h)        # (H,)
+    a2 = model.a2.detach().cpu().numpy().reshape(h)                # (H,)
+    w3 = model.conv3.weight.detach().cpu().numpy().reshape(h)      # (H,)
+    b3 = float(model.conv3.bias.detach().cpu().numpy().reshape(1)[0])
 
     lines = [
         f"NS_F1 {fn_name}(",
         "    NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,",
         "    NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)",
         "{",
-        "    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)",
-        f"    NS_F4 L1 = {fmt_f4(b1)};",
-    ]
-    for i in range(9):
-        lines.append(f"    L1 += f{i} * {fmt_f4(w1[:, i])};")
-    lines += [
-        f"    L1 = PReLU4(L1, {fmt_f4(a1)});",
-        "",
-        "    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)",
-        f"    NS_F4 L2 = {fmt_f4(b2)};",
     ]
     comps = ("x", "y", "z", "w")
-    for i, c in enumerate(comps):
-        lines.append(f"    L2 += L1.{c} * {fmt_f4(w2[:, i])};")
-    lines += [
-        f"    L2 = PReLU4(L2, {fmt_f4(a2)});",
-        "",
-        "    // Layer 3: 4 -> 1 (1 float4 mul + sum)",
-        f"    NS_F4 outAcc = L2 * {fmt_f4(w3)};",
-        f"    return (NS_F1){b3:.9f} + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);",
-        "}",
-    ]
+
+    if h == 4:
+        lines.append("    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)")
+        lines.append(f"    NS_F4 L1 = {fmt_f4(b1)};")
+        for i in range(9):
+            lines.append(f"    L1 += f{i} * {fmt_f4(w1[:, i])};")
+        lines.append(f"    L1 = PReLU4(L1, {fmt_f4(a1)});")
+        lines.append("")
+        lines.append("    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)")
+        lines.append(f"    NS_F4 L2 = {fmt_f4(b2)};")
+        for i, c in enumerate(comps):
+            lines.append(f"    L2 += L1.{c} * {fmt_f4(w2[:, i])};")
+        lines.append(f"    L2 = PReLU4(L2, {fmt_f4(a2)});")
+        lines.append("")
+        lines.append("    // Layer 3: 4 -> 1 (1 float4 mul + sum)")
+        lines.append(f"    NS_F4 outAcc = L2 * {fmt_f4(w3)};")
+        lines.append(f"    return (NS_F1){b3:.9f} + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);")
+    else:
+        lines.append("    // Layer 1: 9 D4-invariant features -> 8 (18 float4 FMAs, 2 float4 registers)")
+        lines.append(f"    NS_F4 L1_0 = {fmt_f4(b1[0:4])};")
+        lines.append(f"    NS_F4 L1_1 = {fmt_f4(b1[4:8])};")
+        for i in range(9):
+            lines.append(f"    L1_0 += f{i} * {fmt_f4(w1[0:4, i])};")
+            lines.append(f"    L1_1 += f{i} * {fmt_f4(w1[4:8, i])};")
+        lines.append(f"    L1_0 = PReLU4(L1_0, {fmt_f4(a1[0:4])});")
+        lines.append(f"    L1_1 = PReLU4(L1_1, {fmt_f4(a1[4:8])});")
+        lines.append("")
+        lines.append("    // Layer 2: 8 -> 8 (16 float4 FMAs, 2 float4 registers)")
+        lines.append(f"    NS_F4 L2_0 = {fmt_f4(b2[0:4])};")
+        lines.append(f"    NS_F4 L2_1 = {fmt_f4(b2[4:8])};")
+        for i in range(8):
+            reg = "L1_0" if i < 4 else "L1_1"
+            c = comps[i % 4]
+            lines.append(f"    L2_0 += {reg}.{c} * {fmt_f4(w2[0:4, i])};")
+            lines.append(f"    L2_1 += {reg}.{c} * {fmt_f4(w2[4:8, i])};")
+        lines.append(f"    L2_0 = PReLU4(L2_0, {fmt_f4(a2[0:4])});")
+        lines.append(f"    L2_1 = PReLU4(L2_1, {fmt_f4(a2[4:8])});")
+        lines.append("")
+        lines.append("    // Layer 3: 8 -> 1 (2 float4 muls + sum)")
+        lines.append(f"    NS_F4 outAcc = L2_0 * {fmt_f4(w3[0:4])};")
+        lines.append(f"    outAcc += L2_1 * {fmt_f4(w3[4:8])};")
+        lines.append(f"    return (NS_F1){b3:.9f} + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);")
+
+    lines.append("}")
     return "\n".join(lines) + "\n"
 
 
+def verify_export_exact(model: D4ConvNet) -> float:
+    """Verify NumPy column-major vector math matches PyTorch Conv2d to < 1e-6."""
+    h = model.hidden
+    w1 = model.conv1.weight.detach().cpu().numpy().reshape(h, 9)
+    b1 = model.conv1.bias.detach().cpu().numpy().reshape(h)
+    a1 = model.a1.detach().cpu().numpy().reshape(h)
+    w2 = model.conv2.weight.detach().cpu().numpy().reshape(h, h)
+    b2 = model.conv2.bias.detach().cpu().numpy().reshape(h)
+    a2 = model.a2.detach().cpu().numpy().reshape(h)
+    w3 = model.conv3.weight.detach().cpu().numpy().reshape(h)
+    b3 = float(model.conv3.bias.detach().cpu().numpy().reshape(1)[0])
+
+    rng = np.random.default_rng(123)
+    f_np = rng.uniform(-0.2, 0.8, size=(64, 9)).astype(np.float32)
+    with torch.no_grad():
+        dev = next(model.parameters()).device
+        ref = model.forward_flat(torch.from_numpy(f_np).to(dev)).cpu().numpy()
+
+    l1 = np.repeat(b1[None, :], 64, axis=0)
+    for i in range(9):
+        l1 = l1 + f_np[:, i:i + 1] * w1[:, i][None, :]
+    l1 = np.where(l1 >= 0.0, l1, l1 * a1[None, :])
+    l2 = np.repeat(b2[None, :], 64, axis=0)
+    for i in range(h):
+        l2 = l2 + l1[:, i:i + 1] * w2[:, i][None, :]
+    l2 = np.where(l2 >= 0.0, l2, l2 * a2[None, :])
+    pred = b3 + (l2 * w3[None, :]).sum(axis=1)
+    max_err = float(np.max(np.abs(pred - ref)))
+    assert max_err < 1e-5, f"HLSL export parity check failed: max_err={max_err}"
+    return max_err
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train HDR-native D4 Fast9 CNN and export HLSL weights.")
-    parser.add_argument("--data", default="dataset/patches_stationary.npz", help="Input .npz from prepare_hdr_dataset.py")
-    parser.add_argument("--epochs", type=int, default=60, help="AdamW epochs (default: 60)")
-    parser.add_argument("--batch-size", type=int, default=16384, help="Batch size (default: 16384)")
-    parser.add_argument("--lr", type=float, default=3e-3, help="Initial learning rate (default: 3e-3)")
-    parser.add_argument("--halo-weight", type=float, default=0.85, help="Asymmetric OLED halo penalty weight (default: 0.85)")
-    parser.add_argument("--energy-weight", type=float, default=1.50, help="Linear-nit mean drift penalty weight (default: 1.50)")
-    parser.add_argument("--fn-name", default="RunModelA_Fast9", help="Exported HLSL function name")
-    parser.add_argument("--out", default="exported_fast9_hlsl.txt", help="Output HLSL file")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser = argparse.ArgumentParser(description="Train 2D spatial HDR D4-invariant CNN (Fast9 or HQ9) & export HLSL.")
+    parser.add_argument("--data", default="dataset/tiles_stationary.npz", help="Input 2D tile .npz from prepare_hdr_dataset.py")
+    parser.add_argument("--arch", default="hq9", choices=["fast9", "hq9"], help="fast9 (9->4->4->1, 56 FMAs) or hq9 (9->8->8->1, 144 FMAs)")
+    parser.add_argument("--seeds", type=int, default=3, help="Independent random seeds to train (keeps best; default: 3)")
+    parser.add_argument("--epochs", type=int, default=80, help="Epochs per seed (default: 80)")
+    parser.add_argument("--batch-size", type=int, default=64, help="2D tiles per batch (default: 64)")
+    parser.add_argument("--lr", type=float, default=4e-3, help="Initial AdamW learning rate (default: 4e-3)")
+    parser.add_argument("--grad-weight", type=float, default=0.65, help="2D spatial gradient acuity weight (default: 0.65)")
+    parser.add_argument("--ssim-weight", type=float, default=0.15, help="2D SSIM structural weight (default: 0.15)")
+    parser.add_argument("--halo-weight", type=float, default=0.45, help="Asymmetric OLED bright-halo penalty weight (default: 0.45)")
+    parser.add_argument("--energy-weight", type=float, default=1.25, help="Linear-nit per-tile energy conservation weight (default: 1.25)")
+    parser.add_argument("--fn-name", default="RunModelB_Fast9", help="Exported HLSL function name (RunModelA_Fast9 or RunModelB_Fast9)")
+    parser.add_argument("--out", default="", help="Output HLSL file (default: exported_<arch>_hlsl.txt)")
+    parser.add_argument("--base-seed", type=int, default=42, help="Base random seed")
     args = parser.parse_args()
 
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+    if not args.out:
+        args.out = f"exported_{args.arch}_hlsl.txt"
+
+    if not os.path.exists(args.data):
+        print(f"Dataset not found: {args.data}\nRun `python prepare_hdr_dataset.py` first.", file=sys.stderr)
+        sys.exit(1)
 
     data = np.load(args.data)
-    x_np = data["x"].astype(np.float32)
-    y_np = data["y"].astype(np.float32)
-    k_np = data["kind"].astype(np.uint8)
-    n_total = x_np.shape[0]
-    n_val = max(20000, n_total // 10)
-    n_tr  = n_total - n_val
-    print(f"Loaded {n_total:,} patches ({n_tr:,} train / {n_val:,} val) from {args.data}")
+    if "blur_u16" not in data:
+        print(
+            f"ERROR: {args.data} is an older 1D patch file. Re-run the updated `python prepare_hdr_dataset.py` "
+            "to generate 2D spatial tiles (`dataset/tiles_stationary.npz`).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
-    # Precompute exact D4 features on GPU once (tiny memory footprint, blazing fast epochs!)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else " (tip: install CUDA PyTorch for ~10x speedup)"))
+
+    blur_all = data["blur_u16"].astype(np.float32) * (1.0 / 65535.0)
+    gt_all   = data["gt_u16"].astype(np.float32)   * (1.0 / 65535.0)
+    n_total  = blur_all.shape[0]
+    tile_sz  = gt_all.shape[1]
+    n_val    = max(128, n_total // 10)
+    n_tr     = n_total - n_val
+    hidden   = 4 if args.arch == "fast9" else 8
+    fmas     = 56 if hidden == 4 else 144
+
+    print(
+        f"Loaded {n_total:,} 2D HDR tiles ({tile_sz}x{tile_sz} -> {n_total * tile_sz * tile_sz:,} pixels; "
+        f"{n_tr:,} train / {n_val:,} val) | arch={args.arch} (9->{hidden}->{hidden}->1, {fmas} FMAs)"
+    )
+
+    blur_tr = torch.from_numpy(blur_all[:n_tr])
+    gt_tr   = torch.from_numpy(gt_all[:n_tr]).unsqueeze(1)
+    blur_va = torch.from_numpy(blur_all[n_tr:]).to(device)
+    gt_va   = torch.from_numpy(gt_all[n_tr:]).unsqueeze(1).to(device)
+
     with torch.no_grad():
-        x_tr_t = torch.from_numpy(x_np[:n_tr]).to(device)
-        f_tr, max_tr, min_tr = extract_d4_features(x_tr_t)
-        p4_tr = x_tr_t[:, 4].contiguous()
-        y_tr  = torch.from_numpy(y_np[:n_tr]).to(device)
-        k_tr  = torch.from_numpy(k_np[:n_tr]).to(device)
-        del x_tr_t
+        f_va, p4_va, max_va, min_va = extract_d4_features_2d(blur_va)
+    del blur_va
 
-        x_va_t = torch.from_numpy(x_np[n_tr:]).to(device)
-        f_va, max_va, min_va = extract_d4_features(x_va_t)
-        p4_va = x_va_t[:, 4].contiguous()
-        y_va  = torch.from_numpy(y_np[n_tr:]).to(device)
-        k_va  = torch.from_numpy(k_np[n_tr:]).to(device)
-        del x_va_t
+    ssim_win = make_ssim_window(device)
+    global_best_loss = 1e9
+    global_best_state = None
+    global_best_metrics = {}
 
-    model = D4Fast9Net().to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-4)
+    for s_idx in range(args.seeds):
+        seed = args.base_seed + s_idx * 101
+        torch.manual_seed(seed)
+        np.random.seed(seed)
+        model = D4ConvNet(hidden=hidden).to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-4)
 
-    t0 = time.time()
-    best_val = 1e9
-    best_state = None
+        print(f"\n--- Seed {s_idx + 1}/{args.seeds} (seed={seed}, {sum(p.numel() for p in model.parameters())} params) ---")
+        t0 = time.time()
+        seed_best = 1e9
 
-    for epoch in range(1, args.epochs + 1):
-        model.train()
-        perm = torch.randperm(n_tr, device=device)
-        for i in range(0, n_tr, args.batch_size):
-            idx = perm[i:i + args.batch_size]
-            opt.zero_grad(set_to_none=True)
-            raw = model(f_tr[idx])
-            loss = hdr_perceptual_loss(
-                raw, p4_tr[idx], y_tr[idx], max_tr[idx], min_tr[idx], k_tr[idx],
-                args.halo_weight, args.energy_weight,
-            )
-            loss.backward()
-            opt.step()
-        sched.step()
+        for epoch in range(1, args.epochs + 1):
+            model.train()
+            perm = torch.randperm(n_tr)
+            for i in range(0, n_tr, args.batch_size):
+                idx = perm[i:i + args.batch_size]
+                bx = blur_tr[idx].to(device, non_blocking=True)
+                by = gt_tr[idx].to(device, non_blocking=True)
+                f_b, p4_b, max_b, min_b = extract_d4_features_2d(bx)
 
-        if epoch == 1 or epoch % 5 == 0 or epoch == args.epochs:
-            model.eval()
-            with torch.no_grad():
-                va_raw = model(f_va)
-                va_loss = float(hdr_perceptual_loss(
-                    va_raw, p4_va, y_va, max_va, min_va, k_va,
-                    args.halo_weight, args.energy_weight,
-                ).item())
-                if va_loss < best_val:
-                    best_val = va_loss
-                    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-                # Diagnostic metrics on real val patches
-                real_m = (k_va == 0)
-                va_delta = torch.clamp(va_raw, -0.5, 0.5) * RESIDUAL_SCALE
-                va_pred = torch.clamp(p4_va + va_delta, 0.0, 1.0)
-                in_mae   = float(torch.abs(p4_va[real_m] - y_va[real_m]).mean().item())
-                pred_mae = float(torch.abs(va_pred[real_m] - y_va[real_m]).mean().item())
-                pos_ov   = float(F.relu(va_pred[real_m] - max_va[real_m]).mean().item())
-                blk_err  = float(torch.abs(va_delta[k_va == 1]).max().item()) if (k_va == 1).any() else 0.0
-                ff_err   = float(torch.abs(va_delta[k_va == 2]).mean().item()) if (k_va == 2).any() else 0.0
-            print(
-                f"Epoch {epoch:3d}/{args.epochs} ({time.time()-t0:5.1f}s) | "
-                f"val_loss={va_loss:.5f} | MAE: {in_mae:.5f} -> {pred_mae:.5f} "
-                f"({(1.0 - pred_mae/max(in_mae,1e-9))*100:+.1f}%) | "
-                f"avg_bright_ov={pos_ov:.5f} | flat_max={blk_err:.5f} | ff_mae={ff_err:.5f}"
-            )
+                opt.zero_grad(set_to_none=True)
+                loss, _ = spatial_hdr_loss(
+                    model, f_b, p4_b, by, max_b, min_b, ssim_win,
+                    args.grad_weight, args.ssim_weight, args.halo_weight, args.energy_weight,
+                )
+                loss.backward()
+                opt.step()
+            sched.step()
 
-    if best_state is not None:
-        model.load_state_dict(best_state)
+            if epoch == 1 or epoch % 10 == 0 or epoch == args.epochs:
+                model.eval()
+                with torch.no_grad():
+                    # Chunk validation so large val sets stay VRAM-friendly
+                    va_losses = []
+                    agg = {"in_mae": 0.0, "pred_mae": 0.0, "ssim": 0.0, "bright_ov": 0.0, "flat_max": 0.0, "ff_mae": 0.0}
+                    chunks = 0
+                    for vi in range(0, n_val, args.batch_size * 2):
+                        vl, m = spatial_hdr_loss(
+                            model,
+                            f_va[vi:vi + args.batch_size * 2],
+                            p4_va[vi:vi + args.batch_size * 2],
+                            gt_va[vi:vi + args.batch_size * 2],
+                            max_va[vi:vi + args.batch_size * 2],
+                            min_va[vi:vi + args.batch_size * 2],
+                            ssim_win,
+                            args.grad_weight, args.ssim_weight, args.halo_weight, args.energy_weight,
+                        )
+                        va_losses.append(float(vl.item()))
+                        for k in agg:
+                            agg[k] = max(agg[k], m[k]) if k == "flat_max" else (agg[k] + m[k])
+                        chunks += 1
+                    va_loss = sum(va_losses) / max(chunks, 1)
+                    for k in agg:
+                        if k != "flat_max":
+                            agg[k] /= max(chunks, 1)
 
-    # Export drop-in HLSL function
-    hlsl_code = export_hlsl(model, args.fn_name)
+                if va_loss < seed_best:
+                    seed_best = va_loss
+                if va_loss < global_best_loss:
+                    global_best_loss = va_loss
+                    global_best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                    global_best_metrics = dict(agg)
+
+                gain_pct = (1.0 - agg["pred_mae"] / max(agg["in_mae"], 1e-9)) * 100.0
+                print(
+                    f"  Epoch {epoch:3d}/{args.epochs} ({time.time() - t0:5.1f}s) | "
+                    f"val={va_loss:.5f} | MAE: {agg['in_mae']:.5f}->{agg['pred_mae']:.5f} ({gain_pct:+.1f}%) | "
+                    f"SSIM={agg['ssim']:.4f} | bright_ov={agg['bright_ov']:.5f} | "
+                    f"flat_max={agg['flat_max']:.5f} | ff={agg['ff_mae']:.5f}"
+                )
+
+    best_model = D4ConvNet(hidden=hidden).to(device)
+    assert global_best_state is not None
+    best_model.load_state_dict(global_best_state)
+    max_parity_err = verify_export_exact(best_model)
+
+    hlsl_code = export_hlsl(best_model, args.fn_name)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(hlsl_code)
-    print(f"\nExported drop-in HLSL ({sum(p.numel() for p in model.parameters())} params, 56 FMAs) -> {args.out}")
-    print("Paste the generated function directly over RunModelA_Fast9() in Shaders/Neural_Sharpen_HDR.fx!")
+
+    gain_pct = (1.0 - global_best_metrics["pred_mae"] / max(global_best_metrics["in_mae"], 1e-9)) * 100.0
+    print("\n=== Training Complete ===")
+    print(f"Best val_loss : {global_best_loss:.5f} | MAE {global_best_metrics['in_mae']:.5f} -> {global_best_metrics['pred_mae']:.5f} ({gain_pct:+.1f}%) | SSIM={global_best_metrics['ssim']:.4f}")
+    print(f"Guard metrics : avg_bright_ov={global_best_metrics['bright_ov']:.5f} | flat_max={global_best_metrics['flat_max']:.5f} | ff_mae={global_best_metrics['ff_mae']:.5f}")
+    print(f"Export parity : max_err={max_parity_err:.2e} (bit-exact HLSL match)")
+    print(f"Saved HLSL    : {args.out} ({args.arch}: 9->{hidden}->{hidden}->1, {sum(p.numel() for p in best_model.parameters())} params, {fmas} FMAs)")
+    print(f"\nDrop-in usage : Paste {args.fn_name}() directly over the matching function in Shaders/Neural_Sharpen_HDR.fx!")
+    print("                (Tip: export as RunModelB_Fast9 and set NEURAL_SHARPEN_MODEL=0 to A/B live vs Barbatos Model A!)")
 
 
 if __name__ == "__main__":

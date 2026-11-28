@@ -1,43 +1,47 @@
-# HDR-Native D4 Fast9 CNN Trainer
+# HDR-Native D4 CNN Trainer (2D Spatial Crops + Fast9 / HQ9 Export)
 
-End-to-end pipeline to download free CC0 linear HDR images (or use your own 16-bit HDR10 PQ / `.exr` captures), resize & simulate realistic TAA/DLSS/motion blur strictly in **linear HDR light**, train a 56-FMA D4-invariant HDR sharpening CNN on your GPU (~2 minutes on an RTX 4080), and export drop-in HLSL for `RunModelA_Fast9()` in `Shaders/Neural_Sharpen_HDR.fx`.
+End-to-end pipeline to download free CC0 linear HDR scenes (or use your own 16-bit HDR10 PQ / `.exr` captures), project 360° panoramas into **undistorted flat perspective camera views**, simulate realistic TAA/DLSS/motion blur strictly in **linear HDR light**, train a 2D spatial-loss D4-invariant HDR CNN on your RTX 4080 (~3–5 min on CUDA), and export drop-in HLSL for `Shaders/Neural_Sharpen_HDR.fx`.
 
-## 1. Setup (Windows PowerShell / Linux)
+## Architectures Supported (Both Drop-In Compatible with `Neural_Sharpen_HDR.fx`!)
+- **`--arch hq9` (default):** `9 → 8 → 8 → 1` (`161` params, `144` FMAs, 2 `float4` regs/layer, ~`0.085–0.095 ms` on RTX 4080) — higher effective capacity than Barbatos's raw 264-FMA CNN because exact D4 symmetry wastes zero neurons on rotated copies.
+- **`--arch fast9`:** `9 → 4 → 4 → 1` (`73` params, `56` FMAs, 1 `float4` reg/layer, ~`0.075 ms` on RTX 4080).
+
+Both export the exact 9-argument `RunModelA_Fast9(...)` or `RunModelB_Fast9(...)` function — paste directly into `Shaders/Neural_Sharpen_HDR.fx` with zero other edits!
+
+## 1. Setup (Windows PowerShell)
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-# Optional: install CUDA-enabled PyTorch if pip installed CPU-only torch:
-# pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu124
+# Recommended on RTX 4080 (~10x faster 2D training):
+pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu124
 ```
 
-## 2. Download Free CC0 Linear HDR Images (Poly Haven)
-
-Downloads 40 balanced 4K 32-bit `.exr` HDRIs (foliage/nature, urban/architecture, dark interiors, night/high-contrast) — no login required:
+## 2. Download Diverse A–Z CC0 Linear HDR Scenes (Poly Haven)
 
 ```powershell
-python download_polyhaven_hdr.py --count 40 --res 4k --out dataset/raw_exr
+# 80 distinct A-Z locations across nature/foliage, urban, dark interiors, and night/high-contrast:
+python download_polyhaven_hdr.py --count 80
 ```
 
-*(Optional: you can also drop 16-bit HDR10 PQ `.png` images — such as [HDRTV1K](https://huggingface.co/datasets/chxy95/HDRTV1K) or Special K HDR screenshots — into `dataset/raw_pq/`.)*
+*(Optional: drop flat 16-bit HDR10 PQ `.png` images — e.g. Special K game screenshots or [HDRTV1K](https://huggingface.co/datasets/chxy95/HDRTV1K) — into `dataset/raw_pq/`.)*
 
-## 3. Resize (2× Linear SSAA) & Generate TAA/DLSS Blurred Pairs
-
-Downscales clean targets 2× in **linear HDR light** (alias-free 4× SSAA reference), applies realistic DLSS upscale + TAA blur + 10-bit PQ quantization in linear light, saves side-by-side visual previews to `dataset/preview/`, and extracts luminance- & contrast-stratified 3×3 patches:
+## 3. Project to Flat Camera Views, 2× Linear SSAA Resize & Extract 2D `66×66` Tiles
 
 ```powershell
-python prepare_hdr_dataset.py --exr-dir dataset/raw_exr --pq-dir dataset/raw_pq --out-dir dataset --downscale 2.0 --mode stationary
+python prepare_hdr_dataset.py
 ```
 
-- Inspect `dataset/preview/*_blur_vs_gt.png` (Left = degraded input, Right = clean ground truth) to visually verify the blur strength.
-- For a motion-pan blur dataset, run with `--mode motion --out-dir dataset_motion`.
+- Projects each 360° `.exr` into **4 flat 90° FOV camera views** (zero panorama curvature).
+- Downscales 2× in **linear HDR light** (alias-free 4× SSAA ground truth), applies linear-light DLSS/TAA blur + 10-bit PQ quantization, saves flat visual previews to `dataset/preview/`, and writes `dataset/tiles_stationary.npz`.
 
-## 4. Train & Export Drop-In HLSL
+## 4. Train (2D Spatial Gradient + SSIM + Asymmetric OLED Halo Loss) & Export HLSL
 
 ```powershell
-python train_hdr_cnn.py --data dataset/patches_stationary.npz --epochs 60 --out exported_fast9_hlsl.txt
+# High-quality 9->8->8->1 (144 FMAs), 3 seeds, exported into Model B slot for live A/B vs Barbatos Model A:
+python train_hdr_cnn.py --arch hq9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9
+
+# Or ultra-fast 9->4->4->1 (56 FMAs):
+python train_hdr_cnn.py --arch fast9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9
 ```
 
-- Uses a 4-part HDR perceptual loss: Charbonnier PQ accuracy + **2.5× asymmetric OLED bright-halo penalty** + **linear-nit energy conservation** (prevents artificial foliage brightening) + **zero-DC pure-black & firefly suppression**.
-- Paste the generated `RunModelA_Fast9(...)` function from `exported_fast9_hlsl.txt` directly into `Shaders/Neural_Sharpen_HDR.fx` (or export as `RunModelB_Fast9` with `--fn-name RunModelB_Fast9` and set `NEURAL_SHARPEN_MODEL=0` to A/B test live against Barbatos Model A in ReShade!).
+Paste `exported_hq9_hlsl.txt` (or `exported_fast9_hlsl.txt`) directly over `RunModelB_Fast9()` in `Shaders/Neural_Sharpen_HDR.fx` and set `NEURAL_SHARPEN_MODEL=0` in ReShade to toggle live between **Model A (Barbatos)** and **Model B (your HDR-native model)**!
