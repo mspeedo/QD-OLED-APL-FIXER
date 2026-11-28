@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.7
+    EOTF Boost v9.8
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -9,9 +9,11 @@
     A rolling full-frame histogram estimates raw APL and three boosted response
     points. A bracketed solver finds display-side APL, then temporal smoothing
     in log-gain (stops) space produces the final gain. PQ highlight roll-off
-    removes added boost near the configured target, and optional edge-aware
+    removes added boost near the configured target, optional edge-aware
     bilateral highlight detail recovery restores local highlight contrast inside
-    the compressed roll-off shoulder.
+    the compressed roll-off shoulder, and optional fused HDR Fast neural
+    sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
+    enhances fine detail before boost with zero overhead when disabled.
 
     File layout:
       1. Compile-Time Feature Switches
@@ -23,7 +25,7 @@
       7. Live APL Measurement & Solver Passes (Passes 0 - 4)
       8. OSD Rendering
       9. Highlight Detail Recovery Passes (Pass 5)
-     10. Main Output Pass, Optional Graph Passes & Technique (Pass 6)
+     10. HDR Neural Sharpening, Main Output Pass, Optional Graph Passes & Technique (Pass 6)
 
     Max Raw Nits is tracked only while the OSD is visible.
     Each scheduled measurement advances one rolling phase. Rendering continues every execution.
@@ -477,6 +479,29 @@ uniform float TransitionFallScale <
     ui_label = "Drop Smoothing Scale";
     UI_TOOLTIP("Scales Boost Smoothing Time when boost is decreasing (bright-to-dark). 1.0 = symmetric rise/fall; lower values release boost faster to prevent dark-scene flash.")
 > = 0.65;
+
+uniform bool EnableNeuralSharpen <
+    ui_label = "Enable HDR Neural Sharpening";
+    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening (HDR Fast, 9->4->4->1, 56 FMAs) with FrameGen-safe camera-pan motion boost, OLED black-level and artifact protection.")
+> = false;
+
+uniform float NeuralSharpenIntensity <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
+    ui_label = "Sharpening Intensity";
+    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
+> = 1.0;
+
+uniform float NeuralSharpenMotionBoost <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
+    ui_label = "Sharpening Motion Boost";
+    UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
+> = 0.50;
+
+// HDR Neural Sharpening motion-adaptation constants (matches standalone Neural_Sharpen_HDR defaults).
+static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
+static const float NEURAL_SHARPEN_MOTION_DECAY_MS    = 140.0;
 
 uniform bool EnableColorPreservingBoostMode <
     ui_label = "Preserve Color by Reducing Boost";
@@ -1031,6 +1056,64 @@ storage2D<float> StorageHLPQ_B
 {
     Texture = TexHLPQ_B;
 };
+
+// Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
+sampler SamplerBackBufferPoint
+{
+    Texture = ReShade::BackBufferTex;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+
+#if HDR_PIPELINE_COMPILED
+// 16x16 R32F previous-frame coarse luma snapshot for FrameGen-safe neural sharpen motion boost (1 KB VRAM).
+texture TexNeuralMotionPrev
+{
+    Width = 16;
+    Height = 16;
+    Format = R32F;
+};
+storage2D<float> StorageNeuralMotionPrev
+{
+    Texture = TexNeuralMotionPrev;
+};
+
+// 3x1 R32I wall-clock state: [0,0]=initialized flag, [1,0]=last wall-clock ms, [2,0]=executions since last measurement.
+texture TexNeuralMotionClock
+{
+    Width = 3;
+    Height = 1;
+    Format = R32I;
+};
+storage2D<int> StorageNeuralMotionClock
+{
+    Texture = TexNeuralMotionClock;
+};
+
+// 4x1 R32F motion state: [0,0]=smoothed motion [0,1], [1,0]=prev mean luma, [2,0]=panTarget, [3,0]=est ms/frame.
+texture TexNeuralMotionState
+{
+    Width = 4;
+    Height = 1;
+    Format = R32F;
+};
+sampler SamplerNeuralMotionState
+{
+    Texture = TexNeuralMotionState;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+storage2D<float> StorageNeuralMotionState
+{
+    Texture = TexNeuralMotionState;
+};
+#endif
 
 
 #if ENABLE_APL_GRAPH
@@ -3929,14 +4012,358 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
 // ============================================================================
 
-// Cull the fullscreen triangle off-screen when boost, OSD, saturation, LUT, and graph are all inactive.
-// Also hoists per-frame APL, boost parameters, and linear roll-off knee threshold out of PS_MainPass.
+#if HDR_PIPELINE_COMPILED
+// Lightweight 2D HDR-trained D4-invariant neural sharpener (HDR Fast: 9->4->4->1, 56 FMAs).
+// Runs fused inside PS_MainPass under a screen-wide uniform [branch] (zero overhead when disabled).
+float4 NeuralPReLU4(float4 v, float4 a)
+{
+    return (v >= 0.0.xxxx) ? v : (v * a);
+}
+
+// 0-pow ST.2084 Linear [0, 1] -> PQ [0, 1] rational fit on u = L^0.25 (used only in scRGB mode).
+float NeuralFastLinearToPQ(float linearVal)
+{
+    float u = sqrt(sqrt(saturate(linearVal)));
+    float num = u * (-0.937040 + u * (60.908867 + u * 3.589653));
+    float den = 1.0 + u * (20.243761 + u * 42.309906);
+    return saturate(num / den);
+}
+
+// 0-pow, 0-sqrt ST.2084 PQ [0, 1] -> Linear [0, 1] rational fit via u^4 (used only in scRGB mode).
+float NeuralFastPQToLinear(float pq)
+{
+    float v = saturate(pq);
+    float u = max(0.0, (v * (1.811813 + v * (8.965278 + v * 1.185166))) / (1.0 + v * (27.571310 - v * 16.625550)));
+    float u2 = u * u;
+    return u2 * u2;
+}
+
+float RunNeuralSharpenHDRFast(
+    float f0, float f1, float f2, float f3, float f4,
+    float f5, float f6, float f7, float f8)
+{
+    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)
+    float4 L1 = float4(-0.010301339, -0.040906064, -0.000712357, 0.063982598);
+    L1 += f0 * float4(-0.057368997, -0.469800442, -0.090089984, 0.139405906);
+    L1 += f1 * float4(-3.294997454, 1.936365843, 0.043172859, -3.357214451);
+    L1 += f2 * float4(-1.922303915, 1.538952827, 1.354675651, -2.099529743);
+    L1 += f3 * float4(-2.677897692, 1.607025027, 1.721893311, -0.681576014);
+    L1 += f4 * float4(0.580526888, 0.944480002, 1.072556257, 0.150558069);
+    L1 += f5 * float4(-0.778412998, 1.281428695, 1.165456057, 0.843372107);
+    L1 += f6 * float4(0.751845956, -0.029736774, 0.859414458, -2.032013416);
+    L1 += f7 * float4(-0.812833071, 1.458263159, 0.951420069, 3.205245495);
+    L1 += f8 * float4(-2.359085083, -0.338601142, 0.224765837, 4.947263718);
+    L1 = NeuralPReLU4(L1, float4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
+
+    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
+    float4 L2 = float4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
+    L2 += L1.x * float4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
+    L2 += L1.y * float4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
+    L2 += L1.z * float4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
+    L2 += L1.w * float4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
+    L2 = NeuralPReLU4(L2, float4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
+
+    // Layer 3: 4 -> 1 (1 float4 mul + sum)
+    float4 outAcc = L2 * float4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
+    return -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+}
+
+float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity)
+{
+    const float px = BUFFER_RCP_WIDTH;
+    const float py = BUFFER_RCP_HEIGHT;
+    float xL = uv.x - px;
+    float xR = uv.x + px;
+    float yT = uv.y - py;
+    float yB = uv.y + py;
+
+    float p0, p1, p2, p3, p4, p5, p6, p7, p8;
+    [branch]
+    if (inputMode == APL_MODE_PQ)
+    {
+        p4 = GetLuma2020(saturate(origColor));
+        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
+        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
+        p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb));
+        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb));
+        p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb));
+        p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
+        p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
+        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
+    }
+    else
+    {
+        float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
+        p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
+        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+    }
+
+    float maxCross = max(max(p1, p7), max(p3, p5));
+    float minCross = min(min(p1, p7), min(p3, p5));
+    float maxDiag  = max(max(p0, p2), max(p6, p8));
+    float minDiag  = min(min(p0, p2), min(p6, p8));
+
+    // Flat-patch OLED black/sky fade + HDR high-contrast aliasing & 1-px firefly protection.
+    float range3x3 = max(max(maxCross, maxDiag), p4) - min(min(minCross, minDiag), p4);
+    float flatMask = saturate((range3x3 - 0.00050) * (1.0 / (0.00250 - 0.00050)));
+
+    float aliasingSignal  = saturate(((maxCross - minCross) - 0.18) * 5.0);
+    float spikeIntensity  = max(max(0.0, p4 - maxCross), max(0.0, minCross - p4));
+    float fireflySignal   = saturate((spikeIntensity - 0.075) * 8.0);
+    float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal);
+
+    // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
+    float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
+    float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
+    float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
+    float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
+
+    float rawResidual = RunNeuralSharpenHDRFast(
+        p4,
+        avgCrossDiff,    avgDiagDiff,
+        maxCross - p4,   minCross - p4,
+        maxDiag  - p4,   minDiag  - p4,
+        anisoHV,         anisoDiag);
+
+    float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
+
+    [branch]
+    if (inputMode == APL_MODE_PQ)
+    {
+        float3 blackGuard = (delta > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
+        return saturate(origColor + delta * blackGuard);
+    }
+    else
+    {
+        float blackGuard = (delta > 0.0) ? saturate(p4 * 50.0) : 1.0;
+        float yOld = NeuralFastPQToLinear(p4);
+        float yNew = NeuralFastPQToLinear(saturate(p4 + delta * blackGuard));
+        float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
+        return origColor * ratio;
+    }
+}
+
+groupshared int   gs_NSMotionAction;
+groupshared int   gs_NSMotionMode;
+groupshared float gs_NSMotionDtMs;
+groupshared float gs_NSMotionStepMs;
+groupshared float gs_NSMotionPrevMean;
+groupshared float gs_NSMotionCurrMean;
+groupshared float gs_NSMotionCurr[256];
+groupshared float gs_NSMotionDiff[256];
+groupshared float gs_NSMotionMove[256];
+groupshared float gs_NSMotionColSum[16];
+groupshared float gs_NSMotionColDiff[16];
+groupshared float gs_NSMotionColMove[16];
+
+// Single 1x1x1 threadgroup (256 threads) measuring camera-pan motion for HDR Neural Sharpening (~0.002-0.005 ms).
+// Reuses MeasurementClockMs (wall-clock timer) so FrameGen generated frames glide smoothly without false drops.
+// All 6 barriers sit unconditionally at top level (zero pre-barrier returns -> 100% FXC X3663-safe).
+void CS_NeuralSharpenMotion(uint3 gtid : SV_GroupThreadID)
+{
+    uint lane = gtid.y * 16u + gtid.x;
+
+    if (lane == 0u)
+    {
+        int action = 0;
+        float dtMs = 16.666667;
+        float stepMs = 8.333333;
+        float prevMean = 0.0;
+        int inputMode = ResolveEffectiveAPLInputMode();
+        bool active = EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001) && (inputMode < APL_MODE_SDR);
+        gs_NSMotionMode = inputMode;
+
+        if (!active)
+        {
+            if (tex2Dfetch(StorageNeuralMotionClock, int2(0, 0)) != 0)
+            {
+                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 0);
+                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
+            }
+        }
+        else
+        {
+            int initialized = tex2Dfetch(StorageNeuralMotionClock, int2(0, 0));
+            uint nowMs = MeasurementClockMs;
+            if (initialized == 0)
+            {
+                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 1);
+                tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
+                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(3, 0), 8.333333);
+                action = 2;
+            }
+            else
+            {
+                uint lastMs = uint(tex2Dfetch(StorageNeuralMotionClock, int2(1, 0)));
+                int execs = tex2Dfetch(StorageNeuralMotionClock, int2(2, 0)) + 1;
+                uint deltaMs = nowMs - lastMs;
+
+                if (deltaMs >= 12u)
+                {
+                    tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
+                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                    dtMs = float(min(deltaMs, 250u));
+
+                    float measuredStep = clamp(dtMs / float(max(execs, 1)), 1.0, 50.0);
+                    float prevEst = tex2Dfetch(StorageNeuralMotionState, int2(3, 0));
+                    stepMs = (prevEst > 0.5) ? lerp(prevEst, measuredStep, 0.25) : measuredStep;
+                    tex2Dstore(StorageNeuralMotionState, int2(3, 0), stepMs);
+
+                    prevMean = tex2Dfetch(StorageNeuralMotionState, int2(1, 0));
+                    action = 3;
+                }
+                else
+                {
+                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), min(execs, 64));
+                    float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
+                    float target     = tex2Dfetch(StorageNeuralMotionState, int2(2, 0));
+                    float estStep    = clamp(tex2Dfetch(StorageNeuralMotionState, int2(3, 0)), 1.0, 50.0);
+                    float tauMs      = (target > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+                    float alpha      = 1.0 - exp(-estStep / tauMs);
+                    tex2Dstore(StorageNeuralMotionState, int2(0, 0), lerp(prevSmooth, target, alpha));
+                }
+            }
+        }
+
+        gs_NSMotionAction = action;
+        gs_NSMotionDtMs = dtMs;
+        gs_NSMotionStepMs = stepMs;
+        gs_NSMotionPrevMean = prevMean;
+    }
+    barrier();
+
+    float curr = 0.0;
+    float prev = 0.0;
+    if (gs_NSMotionAction != 0)
+    {
+        float2 gridUV = float2(0.10, 0.10) + (float2(gtid.xy) + 0.5) * (0.80 / 16.0);
+        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
+        if (gs_NSMotionMode == APL_MODE_PQ)
+            curr = GetLuma2020(saturate(sampleRGB));
+        else
+            curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
+        prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid.xy));
+        tex2Dstore(StorageNeuralMotionPrev, int2(gtid.xy), curr);
+    }
+    gs_NSMotionCurr[lane] = curr;
+    barrier();
+
+    if (lane < 16u)
+    {
+        float s = 0.0;
+        if (gs_NSMotionAction != 0)
+        {
+            uint baseIdx = lane * 16u;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                s += gs_NSMotionCurr[baseIdx + k];
+        }
+        gs_NSMotionColSum[lane] = s;
+    }
+    barrier();
+
+    if (lane == 0u)
+    {
+        float meanCurr = 0.0;
+        if (gs_NSMotionAction != 0)
+        {
+            float total = 0.0;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                total += gs_NSMotionColSum[k];
+            meanCurr = total * (1.0 / 256.0);
+            if (gs_NSMotionAction == 2)
+                tex2Dstore(StorageNeuralMotionState, int2(1, 0), meanCurr);
+        }
+        gs_NSMotionCurrMean = meanCurr;
+    }
+    barrier();
+
+    float diffVal = 0.0;
+    float moveVal = 0.0;
+    if (gs_NSMotionAction == 3)
+    {
+        float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
+        float rawDiff = abs(curr - prev);
+        float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
+        float d = min(rawDiff, zmDiff) * rateScale;
+        diffVal = min(d, 0.25);
+        moveVal = (d > 0.008) ? 1.0 : 0.0;
+    }
+    gs_NSMotionDiff[lane] = diffVal;
+    gs_NSMotionMove[lane] = moveVal;
+    barrier();
+
+    if (lane < 16u)
+    {
+        float sd = 0.0;
+        float sm = 0.0;
+        if (gs_NSMotionAction == 3)
+        {
+            uint baseIdx = lane * 16u;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+            {
+                sd += gs_NSMotionDiff[baseIdx + k];
+                sm += gs_NSMotionMove[baseIdx + k];
+            }
+        }
+        gs_NSMotionColDiff[lane] = sd;
+        gs_NSMotionColMove[lane] = sm;
+    }
+    barrier();
+
+    if ((lane == 0u) && (gs_NSMotionAction == 3))
+    {
+        float sumDiff = 0.0;
+        float sumMove = 0.0;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+        {
+            sumDiff += gs_NSMotionColDiff[k];
+            sumMove += gs_NSMotionColMove[k];
+        }
+
+        float meanDiff = sumDiff * (1.0 / 256.0);
+        float coverage = sumMove * (1.0 / 256.0);
+
+        float coverageGate = saturate((coverage - 0.25) * (1.0 / 0.35));
+        float magSignal    = saturate((meanDiff * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.006) * (1.0 / 0.030));
+        float panTarget    = (gs_NSMotionDtMs > 200.0) ? 0.0 : (coverageGate * magSignal);
+
+        float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
+        float tauMs      = (panTarget > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float alpha      = 1.0 - exp(-gs_NSMotionStepMs / tauMs);
+        float newSmooth  = lerp(prevSmooth, panTarget, alpha);
+
+        tex2Dstore(StorageNeuralMotionState, int2(0, 0), newSmooth);
+        tex2Dstore(StorageNeuralMotionState, int2(1, 0), gs_NSMotionCurrMean);
+        tex2Dstore(StorageNeuralMotionState, int2(2, 0), panTarget);
+    }
+}
+#endif
+
+// Cull the fullscreen triangle off-screen when boost, sharpening, OSD, saturation, LUT, and graph are all inactive.
+// Also hoists per-frame APL, boost parameters, linear roll-off knee, and motion-boosted sharpening intensity out of PS_MainPass.
 void VS_MainPass(
     in uint id : SV_VertexID,
     out float4 position : SV_Position,
     out float2 texcoord : TEXCOORD0,
     out float4 outBoostParams : TEXCOORD1,
-    out float4 outMainMeta : TEXCOORD2)
+    out float4 outMainMeta : TEXCOORD2,
+    out nointerpolation float outSharpenIntensity : TEXCOORD3)
 {
     bool shaderActive = IsShaderActiveForInputMode();
     bool boostActive = EnableEOTFBoost && shaderActive;
@@ -3961,11 +4388,25 @@ void VS_MainPass(
         }
     }
 
+    float effectiveSharpenIntensity = 0.0;
+#if HDR_PIPELINE_COMPILED
+    if (shaderActive && EnableNeuralSharpen)
+    {
+        effectiveSharpenIntensity = NeuralSharpenIntensity;
+        if (NeuralSharpenMotionBoost > 0.0001)
+        {
+            float motionFactor = saturate(tex2Dlod(SamplerNeuralMotionState, float4(0.125, 0.5, 0.0, 0.0)).r);
+            effectiveSharpenIntensity += NeuralSharpenMotionBoost * motionFactor;
+        }
+    }
+#endif
+
     bool needsMainPass = ShowOSD;
     if (shaderActive)
     {
         needsMainPass = needsMainPass
             || (boostActive && aplData.a > 1e-6)
+            || (effectiveSharpenIntensity > 0.0001)
             || (HDRSaturationPercent != 100);
 #if PQHDRLUT_ENABLE
         needsMainPass = needsMainPass || EnablePQHDRLUT;
@@ -3977,6 +4418,7 @@ void VS_MainPass(
 
     outBoostParams = boostParams;
     outMainMeta = float4(aplData.g, aplData.a, boostedKneeNits, sourceKneePQ);
+    outSharpenIntensity = effectiveSharpenIntensity;
 
     if (!needsMainPass)
     {
@@ -3990,14 +4432,15 @@ void VS_MainPass(
     position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-// Pass 6: apply boost, highlight detail recovery, and saturation, calibrate, then draw the OSD and graph.
+// Pass 6: apply optional HDR neural sharpening, boost, highlight detail recovery, and saturation, calibrate, then draw OSD/graph.
 float4 PS_MainPass(
     float4 vpos : SV_Position,
     float2 texcoord : TEXCOORD0,
     float4 boostParams : TEXCOORD1,
-    float4 mainMeta : TEXCOORD2) : SV_Target
+    float4 mainMeta : TEXCOORD2,
+    nointerpolation float sharpenIntensity : TEXCOORD3) : SV_Target
 {
-    float3 color = tex2D(ReShade::BackBuffer, texcoord).rgb;
+    float3 color = tex2Dlod(SamplerBackBufferPoint, float4(texcoord, 0.0, 0.0)).rgb;
     int inputMode = ResolveEffectiveAPLInputMode();
     bool shaderActive = (inputMode < APL_MODE_SDR);
     bool boostActive = EnableEOTFBoost && shaderActive;
@@ -4005,6 +4448,12 @@ float4 PS_MainPass(
 
     if (shaderActive)
     {
+#if HDR_PIPELINE_COMPILED
+        [branch]
+        if (sharpenIntensity > 0.0001)
+            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity);
+#endif
+
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
@@ -4439,6 +4888,15 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_HL_BilateralV<16, 16, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
+        DispatchSizeZ = 1;
+        GenerateMipMaps = false;
+    }
+
+    pass Neural_Sharpen_Motion
+    {
+        ComputeShader = CS_NeuralSharpenMotion<16, 16, 1>;
+        DispatchSizeX = 1;
+        DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }

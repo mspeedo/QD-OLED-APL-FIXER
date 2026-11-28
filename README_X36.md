@@ -1,6 +1,6 @@
-# EOTF Boost v9.7 for the MSI MPG 341CQR QD-OLED X36
+# EOTF Boost v9.8 for the MSI MPG 341CQR QD-OLED X36
 
-This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), and optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder.
+This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder, and optional fused HDR Fast neural sharpening enhances fine detail with FrameGen-safe camera-pan motion boost.
 
 By default the shader measures one histogram phase every effect frame. At a capped measurement rate, it continues smoothing the boost in log-gain (stops) space toward the latest solved APL on every effect frame.
 
@@ -10,7 +10,7 @@ Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
-| Enable EOTF Boost | On | Applies the X36 brightness compensation. You can turn it off and still use saturation, the calibration LUT, and the stats overlay. |
+| Enable EOTF Boost | On | Applies the X36 brightness compensation. You can turn it off and still use HDR neural sharpening, saturation, the calibration LUT, and the stats overlay. |
 | APL Input Mode | Auto | **Auto** detects HDR10 PQ / Rec.2020 or linear scRGB / Rec.709 from ReShade’s buffer color space and bypasses the shader in SDR or unknown color spaces. Select **PQ Decoded Normalized** or **scRGB Normalized** to force a mode manually (manual selection also works when ReShade reports an unknown color space, such as an add-on custom render target). Controls how the shader reads the signal for APL, boost, and saturation. |
 | APL Reference White (nits) | 1300 | Defines 100% APL. At 1300 nits, a frame averaging 130 nits has 10% raw APL. |
 | Compensation Freeze APL % | 50% | Holds the measured compensation factor at the selected APL for all higher solved APL values. Set to 0 to disable the freeze. |
@@ -21,6 +21,9 @@ Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto
 | APL Measurement Rate (Hz) | 0 | Targets 1–240 histogram phase updates per second, up to one per effect execution. Set to 0 to update one histogram phase on every effect execution. At 60 Hz the default six phases cover the screen in about 100 ms. At 120 Hz they take about 50 ms if the effect runs that often. |
 | Boost Smoothing Time (s) | 0.15 | Exponential smoothing time constant in log-gain (stops) space, updated every effect frame from the wall-clock timer (63% of the stop gap in one time constant). The first measurement initializes it directly. Set to 0 to apply each measured target immediately. |
 | Drop Smoothing Scale | 0.65 | Scales **Boost Smoothing Time (s)** when boost is decreasing (bright-to-dark transitions). `1.0` gives symmetric rise and fall; lower values release boost faster to prevent dark-scene flash when OLED ABL releases. |
+| Enable HDR Neural Sharpening | Off | Applies lightweight 2D HDR-trained neural sharpening (**HDR Fast**, `9->4->4->1`, 56 FMAs) fused directly into the main pass before EOTF boost, with OLED pure-black and artifact protection (~0.033 ms when boost is active, bypassed when off). |
+| Sharpening Intensity | 1.0 | Base stationary HDR neural sharpening strength (`0.0–2.0`). Set to `0.0` with **Sharpening Motion Boost** > 0 for pan-only sharpening. |
+| Sharpening Motion Boost | 0.50 | Extra HDR neural sharpening added during camera pans using a FrameGen-safe wall-clock motion pass (`0.0–2.0`). Set to `0.0` to disable motion tracking completely. |
 | Preserve Color by Reducing Boost | Off | Reduces brightness gain near a channel limit so saturated highlights can retain their RGB ratios. |
 | HDR Saturation (%) | 100% | Adjusts color after boost and before the LUT while preserving signal luminance. 0% gives grayscale, 100% bypasses the adjustment, and increases up to 150% taper near channel limits. |
 | scRGB Signal Reference (nits) | 80 | Sets the luminance represented by a linear scRGB value of 1.0 for APL, boost and saturation. The optional calibration LUT uses the standard 80-nit scRGB conversion. |
