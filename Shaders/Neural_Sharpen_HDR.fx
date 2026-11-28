@@ -1,13 +1,14 @@
 /*
     Neural Sharpen HDR
-    Single-pass, HDR-aware, GPU-optimized standalone adaptation of Barbatos Neural Sharpening (CNN v2.8).
+    Single-pass, HDR-aware, GPU-optimized standalone neural sharpener (adapted from Barbatos CNN v2.8
+    with custom 2D HDR-trained D4-invariant models).
 
     Credits & License:
-    - Original Neural Sharpening 12-channel CNN architecture and pretrained Model A / Model B weights:
+    - Original Neural Sharpening 12-channel CNN architecture and pretrained SDR weights (SDR Fast / SDR HQ):
       Barbatos (https://github.com/BarbatosAWLS/Reshade-Shaders), MIT License.
     - Single-pass HDR PQ/scRGB pipeline, 0-pow rational PQ approximations, OLED black-level protection,
-      D4-symmetrized distilled compact neural profiles (Fast5 / Fast9), POINT/bilinear sampling optimization,
-      and compile-time specialization: MIT License.
+      custom 2D HDR-trained D4-invariant CNNs (HDR Fast / HDR HQ), POINT sampling optimization,
+      FrameGen-safe motion adaptation, and compile-time specialization: MIT License.
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
@@ -27,18 +28,19 @@
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-    Performance Profiles (Preprocessor NEURAL_SHARPEN_PROFILE):
-      1 = Balanced Fast 9-Tap (default): 9 POINT TEX fetches, D4-invariant 9->4->4->1 CNN (56 FMAs, 4.7x less ALU, R2=0.974).
-      0 = Ultra Fast 5-Tap Bilinear: 5 TEX fetches covering full 3x3 via 4 bilinear quadrants,
-          D4-invariant 6->4->4->1 CNN (44 FMAs, 6.0x less ALU, 44% fewer TEX fetches, R2=0.92).
-      2 = Exact 12-Channel: 9 POINT TEX fetches, bit-exact Barbatos 1->12->12->1 CNN (264 FMAs).
+    Neural Models (Preprocessor NEURAL_SHARPEN_MODEL — all 9 POINT TEX fetches):
+      1 = HDR Fast only (default): Custom 2D HDR-trained D4 9->4->4->1 CNN (56 FMAs, fastest)
+      2 = HDR HQ only:             Custom 2D HDR-trained D4 9->8->8->1 CNN (144 FMAs, high-capacity HDR)
+      3 = SDR Fast only:           Barbatos SDR-trained D4 9->4->4->1 CNN (56 FMAs, R2=0.974 vs HQ)
+      4 = SDR HQ only:             Barbatos SDR-trained exact 9->12->12->1 CNN (264 FMAs)
+      0 = All 4 models compiled with live runtime UI switcher
 
     File layout:
       1. Compile-Time Preprocessor Switches
       2. UI Controls, Samplers & Constants
       3. Color Science & 0-pow Fast PQ Math
-      4. Neural Network Profiles (Fast5 / Fast9 / Exact12)
-      5. Single-Pass Shader & Technique
+      4. Neural Network Models (HDR Fast / HDR HQ / SDR Fast / SDR HQ)
+      5. Motion Adaptation Pass, Single-Pass Shader & Technique
 */
 
 #include "ReShade.fxh"
@@ -52,16 +54,11 @@
     #define BUFFER_COLOR_SPACE 0
 #endif
 
-// 1 = Balanced Fast 9-Tap D4-Symmetric Neural (9 POINT TEX, 56 FMAs, R2=0.974 vs Exact - default)
-// 0 = Ultra Fast 5-Tap Bilinear D4-Symmetric Neural (5 TEX, 44 FMAs, R2=0.92 - fastest)
-// 2 = Exact 12-Channel Barbatos Neural (9 POINT TEX, 264 FMAs)
-#ifndef NEURAL_SHARPEN_PROFILE
-    #define NEURAL_SHARPEN_PROFILE 1
-#endif
-
-// 1 = Compile-time Model A only (Balanced - default, smallest binary & lowest register pressure)
-// 2 = Compile-time Model B only (Edge-Enhanced)
-// 0 = Both models compiled with runtime UI switcher
+// 1 = Compile-time HDR Fast only (default - 56 FMAs, smallest binary & lowest register pressure)
+// 2 = Compile-time HDR HQ only (144 FMAs, high-capacity 8-channel HDR)
+// 3 = Compile-time SDR Fast only (56 FMAs, Barbatos Balanced D4)
+// 4 = Compile-time SDR HQ only (264 FMAs, Barbatos Exact 12-channel)
+// 0 = All 4 models compiled with live runtime UI switcher
 #ifndef NEURAL_SHARPEN_MODEL
     #define NEURAL_SHARPEN_MODEL 1
 #endif
@@ -153,9 +150,9 @@ uniform int ColorSpaceMode <
 #if NEURAL_SHARPEN_MODEL == 0
 uniform int ModelSelector <
     ui_type = "combo";
-    ui_items = "Model A (Balanced)\0Model B (Edge-Enhanced)\0";
+    ui_items = "HDR Fast\0HDR HQ\0SDR Fast\0SDR HQ\0";
     ui_label = "Neural Model";
-    NSHDR_TOOLTIP("Model A: Balanced detail sharpening. Model B: Edge-enhanced. Set NEURAL_SHARPEN_MODEL=1 or 2 for smallest binary.")
+    NSHDR_TOOLTIP("HDR Fast: 9->4->4->1 (56 FMAs, default). HDR HQ: 9->8->8->1 (144 FMAs). SDR Fast: 9->4->4->1 (56 FMAs). SDR HQ: 9->12->12->1 (264 FMAs). Set NEURAL_SHARPEN_MODEL=1..4 to compile a single model.")
 > = 0;
 #endif
 
@@ -245,15 +242,12 @@ uniform int _PreprocessorHelp <
     ui_type = "radio";
     ui_label = " ";
     ui_text =
-        "NEURAL_SHARPEN_PROFILE (default: 1)\n"
-        "  1 = Balanced Fast 9-Tap (9 POINT TEX, 56 FMAs, R2=0.974 vs Exact)\n"
-        "  0 = Ultra Fast 5-Tap Bilinear (5 TEX, 44 FMAs, R2=0.92, fastest)\n"
-        "  2 = Exact 12-Channel Barbatos CNN (9 POINT TEX, 264 FMAs)\n"
-        "\n"
         "NEURAL_SHARPEN_MODEL (default: 1)\n"
-        "  1 = Model A only (Balanced, smallest shader)\n"
-        "  2 = Model B only (Edge-Enhanced, smallest shader)\n"
-        "  0 = Both models compiled with runtime UI switcher\n"
+        "  1 = HDR Fast (9->4->4->1, 56 FMAs, fastest HDR - default)\n"
+        "  2 = HDR HQ   (9->8->8->1, 144 FMAs, high-quality HDR)\n"
+        "  3 = SDR Fast (9->4->4->1, 56 FMAs, fastest SDR)\n"
+        "  4 = SDR HQ   (9->12->12->1, 264 FMAs, high-quality SDR)\n"
+        "  0 = All 4 models compiled with live UI switcher\n"
         "\n"
         "ENABLE_MOTION_ADAPTATION (default: 1)\n"
         "  1 = FrameGen-safe wall-clock camera-pan boost (~0.005 ms)\n"
@@ -347,13 +341,8 @@ storage2D<float> StorageMotionState
 #define MODE_PQ    3
 
 // Flat-patch fade thresholds (eliminates DC bias on OLED pure black and flat skies).
-#if NEURAL_SHARPEN_PROFILE == 0
-static const float FLAT_SKIP_RANGE = 0.00035;
-static const float FLAT_INV_SPAN   = 1.0 / (0.00180 - 0.00035);
-#else
 static const float FLAT_SKIP_RANGE = 0.00050;
 static const float FLAT_INV_SPAN   = 1.0 / (0.00250 - 0.00050);
-#endif
 
 static const float3 LUMA_709  = float3(0.2126, 0.7152, 0.0722);
 static const float3 LUMA_2020 = float3(0.2627, 0.6780, 0.0593);
@@ -440,7 +429,7 @@ float ExtractLuma(float3 c, int mode)
 
 
 // ============================================================================
-// 4. NEURAL NETWORK PROFILES (FAST5 / FAST9 / EXACT12)
+// 4. NEURAL NETWORK MODELS (HDR Fast / HDR HQ / SDR Fast / SDR HQ)
 // ============================================================================
 
 NS_F4 PReLU4(NS_F4 v, NS_F4 a)
@@ -449,83 +438,111 @@ NS_F4 PReLU4(NS_F4 v, NS_F4 a)
     return (v >= z) ? v : (v * a);
 }
 
-#if NEURAL_SHARPEN_PROFILE == 0
-
+// ----------------------------------------------------------------------------
+// Model 1: HDR Fast (Custom 2D HDR-trained D4 9->4->4->1 | 56 FMAs | default)
+// Trained in ST.2084 PQ on 10,916 64x64 linear-HDR tiles (80 Poly Haven HDRIs):
+// MAE +19.1%, SSIM=0.9475, flat_max=0.00000, ff=0.00000, parity=1.04e-6
+// ----------------------------------------------------------------------------
 #if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 1)
-NS_F1 RunModelA_Fast5(NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4, NS_F1 f5)
+NS_F1 RunModel_HDR_Fast(
+    NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,
+    NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)
 {
-    // Layer 1: 6 D4-invariant quadrant features -> 4 (6 float4 FMAs, 1 float4 register)
-    NS_F4 L1 = NS_F4(-0.730821788, -0.012679012, -0.011884286, -0.203455493);
-    L1 += f0 * NS_F4(0.784533858, 0.461801618, 0.369383633, 0.038089700);
-    L1 += f1 * NS_F4(-2.707480907, 4.825026512, -2.861585617, 0.167170525);
-    L1 += f2 * NS_F4(-2.689104557, 1.570460081, -1.354166269, 1.572292686);
-    L1 += f3 * NS_F4(-0.333779693, 0.844432175, -0.652857542, -0.179609820);
-    L1 += f4 * NS_F4(3.167257786, 2.580765486, -2.669166803, -1.620874643);
-    L1 += f5 * NS_F4(1.200607181, -0.656353354, 1.005273700, 2.967521906);
-    L1 = PReLU4(L1, NS_F4(-0.659885526, -0.405795425, -5.364359856, 0.331523985));
+    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)
+    NS_F4 L1 = NS_F4(-0.010301339, -0.040906064, -0.000712357, 0.063982598);
+    L1 += f0 * NS_F4(-0.057368997, -0.469800442, -0.090089984, 0.139405906);
+    L1 += f1 * NS_F4(-3.294997454, 1.936365843, 0.043172859, -3.357214451);
+    L1 += f2 * NS_F4(-1.922303915, 1.538952827, 1.354675651, -2.099529743);
+    L1 += f3 * NS_F4(-2.677897692, 1.607025027, 1.721893311, -0.681576014);
+    L1 += f4 * NS_F4(0.580526888, 0.944480002, 1.072556257, 0.150558069);
+    L1 += f5 * NS_F4(-0.778412998, 1.281428695, 1.165456057, 0.843372107);
+    L1 += f6 * NS_F4(0.751845956, -0.029736774, 0.859414458, -2.032013416);
+    L1 += f7 * NS_F4(-0.812833071, 1.458263159, 0.951420069, 3.205245495);
+    L1 += f8 * NS_F4(-2.359085083, -0.338601142, 0.224765837, 4.947263718);
+    L1 = PReLU4(L1, NS_F4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
 
     // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
-    NS_F4 L2 = NS_F4(0.297295213, -0.505572319, 0.686525464, -0.234156102);
-    L2 += L1.x * NS_F4(-0.783984542, -0.385230303, -0.732657433, 1.050563812);
-    L2 += L1.y * NS_F4(-1.248377442, 1.311829448, -0.769987106, 0.640519083);
-    L2 += L1.z * NS_F4(0.544887245, -0.021909865, 0.129431665, -0.265296131);
-    L2 += L1.w * NS_F4(0.601746738, 0.395208925, -0.665749490, 0.236189306);
-    L2 = PReLU4(L2, NS_F4(0.332469761, -0.260700166, -0.552000105, -0.615324855));
+    NS_F4 L2 = NS_F4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
+    L2 += L1.x * NS_F4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
+    L2 += L1.y * NS_F4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
+    L2 += L1.z * NS_F4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
+    L2 += L1.w * NS_F4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
+    L2 = PReLU4(L2, NS_F4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
 
     // Layer 3: 4 -> 1 (1 float4 mul + sum)
-    NS_F4 outAcc = L2 * NS_F4(0.219960108, 0.227117255, 0.241145313, -0.125508279);
-    return (NS_F1)-0.100949124 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+    NS_F4 outAcc = L2 * NS_F4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
+    return (NS_F1)-0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
 }
 #endif
 
+// ----------------------------------------------------------------------------
+// Model 2: HDR HQ (Custom 2D HDR-trained D4 9->8->8->1 | 144 FMAs | OLED-guarded v2)
+// Trained in ST.2084 PQ on 10,916 64x64 linear-HDR tiles (80 Poly Haven HDRIs):
+// MAE +19.7%, SSIM=0.9476, oled=0.00000, OLED 0<->0.85=(+0.0026/-0.0086), 1px line=(+0.044/-0.005)
+// ----------------------------------------------------------------------------
 #if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 2)
-NS_F1 RunModelB_Fast5(NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4, NS_F1 f5)
+NS_F1 RunModel_HDR_HQ(
+    NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,
+    NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)
 {
-    // Layer 1: 6 D4-invariant quadrant features -> 4 (6 float4 FMAs, 1 float4 register)
-    NS_F4 L1 = NS_F4(-0.498439014, -0.086211741, 0.080668695, 0.034546122);
-    L1 += f0 * NS_F4(0.045874864, 0.791166902, -0.053344809, 0.023593465);
-    L1 += f1 * NS_F4(1.555841923, 2.135283947, 4.186703205, 3.080390453);
-    L1 += f2 * NS_F4(2.931004524, 0.199650809, -0.889571428, 1.885230184);
-    L1 += f3 * NS_F4(1.550874114, 0.225837886, 1.671626925, -0.297964156);
-    L1 += f4 * NS_F4(0.384031236, -5.218594074, 0.298344046, -1.024906278);
-    L1 += f5 * NS_F4(1.380360603, -2.309120178, 0.051716380, 0.095078066);
-    L1 = PReLU4(L1, NS_F4(-0.382867306, -1.903236389, 2.302712679, -1.544907331));
+    // Layer 1: 9 D4-invariant features -> 8 (18 float4 FMAs, 2 float4 registers)
+    NS_F4 L1_0 = NS_F4(0.061927270, 0.020871550, 0.015450375, -0.004878683);
+    NS_F4 L1_1 = NS_F4(0.020658465, -0.002504172, 0.080864303, 0.070145182);
+    L1_0 += f0 * NS_F4(0.117950849, 0.220322564, 0.213390321, 0.354265213);
+    L1_1 += f0 * NS_F4(0.164101779, 0.149242029, 0.337032199, 0.199888840);
+    L1_0 += f1 * NS_F4(2.246900320, -1.443007827, 0.422216475, 0.215817317);
+    L1_1 += f1 * NS_F4(0.273439497, 1.423166275, 0.294720888, 0.185513020);
+    L1_0 += f2 * NS_F4(1.099377990, -0.766338587, -0.384881228, -0.219254419);
+    L1_1 += f2 * NS_F4(-0.314641148, 1.181811213, 0.886526525, 0.340442955);
+    L1_0 += f3 * NS_F4(1.688408852, -0.793976426, -0.307525754, -0.200815558);
+    L1_1 += f3 * NS_F4(0.245162770, 1.031780243, 0.248057216, -0.200212196);
+    L1_0 += f4 * NS_F4(1.428531408, -0.297160089, -0.112337954, 0.428495646);
+    L1_1 += f4 * NS_F4(-0.408393502, -1.038438797, 0.318513334, -0.178881392);
+    L1_0 += f5 * NS_F4(0.396002442, -0.670440972, 0.506610215, 0.686984301);
+    L1_1 += f5 * NS_F4(0.091623805, 0.473010033, 1.045086026, -0.804611623);
+    L1_0 += f6 * NS_F4(0.957328796, -0.084172830, 0.083062440, 0.146070227);
+    L1_1 += f6 * NS_F4(-0.597062707, 0.076351255, -0.267763257, -0.668126523);
+    L1_0 += f7 * NS_F4(0.433554530, -0.176132694, 1.487400889, -0.113526881);
+    L1_1 += f7 * NS_F4(-0.339331567, -0.264938802, 0.290413350, 0.192636818);
+    L1_0 += f8 * NS_F4(0.805946469, 0.095393226, 1.443666220, -0.121816427);
+    L1_1 += f8 * NS_F4(0.330509961, -0.162334025, 0.505679131, 1.603127837);
+    L1_0 = PReLU4(L1_0, NS_F4(-0.408110678, -1.208729386, -0.125438944, 0.609050393));
+    L1_1 = PReLU4(L1_1, NS_F4(-1.282562375, -0.406156003, -0.120073646, -0.496500701));
 
-    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
-    NS_F4 L2 = NS_F4(-0.221982688, -0.322668999, 0.394862086, -0.031507511);
-    L2 += L1.x * NS_F4(0.222056463, 0.615740299, -1.905480981, -1.438645840);
-    L2 += L1.y * NS_F4(0.295358181, 0.176379740, -0.322972000, 0.105399743);
-    L2 += L1.z * NS_F4(1.366834044, 2.617906332, 0.841546118, -0.457906306);
-    L2 += L1.w * NS_F4(0.893518746, -0.315902114, 2.189673662, 1.249550939);
-    L2 = PReLU4(L2, NS_F4(2.560443401, 0.114069745, -0.921200156, -0.033280935));
+    // Layer 2: 8 -> 8 (16 float4 FMAs, 2 float4 registers)
+    NS_F4 L2_0 = NS_F4(-0.040631756, -0.106794171, -0.040461138, 0.058343049);
+    NS_F4 L2_1 = NS_F4(0.052766219, 0.026130663, -0.045342498, 0.013630152);
+    L2_0 += L1_0.x * NS_F4(0.366148621, 0.022860192, 0.380556822, -1.264063835);
+    L2_1 += L1_0.x * NS_F4(-0.888780057, -0.400894135, 0.212264463, -0.042096458);
+    L2_0 += L1_0.y * NS_F4(-0.284403026, -1.055594206, -0.239009008, 0.182493567);
+    L2_1 += L1_0.y * NS_F4(0.590360761, 0.398781031, 0.012075374, -0.994867265);
+    L2_0 += L1_0.z * NS_F4(0.340927690, -0.768568456, 0.588762045, 0.803608418);
+    L2_1 += L1_0.z * NS_F4(0.395472616, -0.576191545, 0.311265260, 0.781230450);
+    L2_0 += L1_0.w * NS_F4(0.399677455, -0.733629823, -0.227238804, -0.508734763);
+    L2_1 += L1_0.w * NS_F4(0.653433084, -0.791518033, -0.456590235, 0.149525076);
+    L2_0 += L1_1.x * NS_F4(-0.292001694, 0.985292852, -0.589118302, 0.479212582);
+    L2_1 += L1_1.x * NS_F4(-0.289282173, -0.153876811, 0.313690931, -0.284967393);
+    L2_0 += L1_1.y * NS_F4(-0.705921650, 1.511271238, 0.121376395, -0.272067428);
+    L2_1 += L1_1.y * NS_F4(-0.591990471, -0.334467381, 0.468876064, 0.178908154);
+    L2_0 += L1_1.z * NS_F4(0.166201472, 0.061327461, 0.546675384, 0.188020319);
+    L2_1 += L1_1.z * NS_F4(0.336798221, -0.062899776, 0.756376743, -0.154422954);
+    L2_0 += L1_1.w * NS_F4(0.173724920, 0.579435706, -0.939870715, 0.236442909);
+    L2_1 += L1_1.w * NS_F4(-0.537650526, -0.262128472, -0.435181290, -0.166146249);
+    L2_0 = PReLU4(L2_0, NS_F4(-0.072071090, -0.004087156, -0.247459367, -0.088967934));
+    L2_1 = PReLU4(L2_1, NS_F4(-0.053504035, -0.305046439, 0.760516226, 0.001767404));
 
-    // Layer 3: 4 -> 1 (1 float4 mul + sum)
-    NS_F4 outAcc = L2 * NS_F4(-0.199998975, 0.505118191, -0.229397729, -0.235644013);
-    return (NS_F1)0.030873140 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+    // Layer 3: 8 -> 1 (2 float4 muls + sum)
+    NS_F4 outAcc = L2_0 * NS_F4(-0.090365753, -0.633852005, 0.113057695, 0.171001107);
+    outAcc += L2_1 * NS_F4(0.191915110, -0.131783545, -0.064130835, 0.110772520);
+    return (NS_F1)-0.006129048 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
 }
 #endif
 
-NS_F1 RunNeuralFast5(NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4, NS_F1 f5)
-{
-#if NEURAL_SHARPEN_MODEL == 1
-    return RunModelA_Fast5(f0, f1, f2, f3, f4, f5);
-#elif NEURAL_SHARPEN_MODEL == 2
-    return RunModelB_Fast5(f0, f1, f2, f3, f4, f5);
-#else
-    NS_F1 res = (NS_F1)0.0;
-    [branch]
-    if (ModelSelector == 0)
-        res = RunModelA_Fast5(f0, f1, f2, f3, f4, f5);
-    else
-        res = RunModelB_Fast5(f0, f1, f2, f3, f4, f5);
-    return res;
-#endif
-}
-
-#elif NEURAL_SHARPEN_PROFILE == 1
-
-#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 1)
-NS_F1 RunModelA_Fast9(
+// ----------------------------------------------------------------------------
+// Model 3: SDR Fast (Barbatos Balanced D4-distilled 9->4->4->1 | 56 FMAs)
+// ----------------------------------------------------------------------------
+#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 3)
+NS_F1 RunModel_SDR_Fast(
     NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,
     NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)
 {
@@ -556,61 +573,11 @@ NS_F1 RunModelA_Fast9(
 }
 #endif
 
-#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 2)
-NS_F1 RunModelB_Fast9(
-    NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,
-    NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)
-{
-    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)
-    NS_F4 L1 = NS_F4(-0.043293942, 0.400390416, -0.116353638, 0.020093702);
-    L1 += f0 * NS_F4(0.550856352, 0.070300192, -0.156522706, -0.013008763);
-    L1 += f1 * NS_F4(4.360252380, -1.881465673, -0.017534792, 9.729352951);
-    L1 += f2 * NS_F4(-0.539573669, -2.096323729, -0.235640705, -4.499947071);
-    L1 += f3 * NS_F4(-0.642835140, -0.897718787, -2.686426878, 0.083114818);
-    L1 += f4 * NS_F4(1.110328317, 0.050820790, 1.611313581, -0.282710671);
-    L1 += f5 * NS_F4(-0.244483963, -0.488649815, -1.500734448, 0.159409881);
-    L1 += f6 * NS_F4(-0.240425289, -0.234503448, 1.156003237, -0.126181141);
-    L1 += f7 * NS_F4(0.637926877, 0.660809159, 2.168094397, 0.115314506);
-    L1 += f8 * NS_F4(-0.004000456, 0.249163449, 1.148556948, -0.164119169);
-    L1 = PReLU4(L1, NS_F4(-1.050242424, -0.756138861, -0.938530564, -0.242162332));
-
-    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
-    NS_F4 L2 = NS_F4(0.501681566, -0.149832264, -0.566783309, 0.689273655);
-    L2 += L1.x * NS_F4(0.105667859, -0.559347391, 0.398490667, 0.281221420);
-    L2 += L1.y * NS_F4(-1.372257352, 0.243086413, 0.897467256, -1.479187012);
-    L2 += L1.z * NS_F4(0.442376077, 1.213447571, -0.289834768, -0.457043797);
-    L2 += L1.w * NS_F4(-1.711187601, -4.710763454, -1.940149069, -1.514082551);
-    L2 = PReLU4(L2, NS_F4(0.438383222, 0.103595130, -0.154791519, 0.058535647));
-
-    // Layer 3: 4 -> 1 (1 float4 mul + sum)
-    NS_F4 outAcc = L2 * NS_F4(-0.804578483, 0.577563882, -0.618271053, 0.833986282);
-    return (NS_F1)0.006116488 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
-}
-#endif
-
-NS_F1 RunNeuralFast9(
-    NS_F1 f0, NS_F1 f1, NS_F1 f2, NS_F1 f3, NS_F1 f4,
-    NS_F1 f5, NS_F1 f6, NS_F1 f7, NS_F1 f8)
-{
-#if NEURAL_SHARPEN_MODEL == 1
-    return RunModelA_Fast9(f0, f1, f2, f3, f4, f5, f6, f7, f8);
-#elif NEURAL_SHARPEN_MODEL == 2
-    return RunModelB_Fast9(f0, f1, f2, f3, f4, f5, f6, f7, f8);
-#else
-    NS_F1 res = (NS_F1)0.0;
-    [branch]
-    if (ModelSelector == 0)
-        res = RunModelA_Fast9(f0, f1, f2, f3, f4, f5, f6, f7, f8);
-    else
-        res = RunModelB_Fast9(f0, f1, f2, f3, f4, f5, f6, f7, f8);
-    return res;
-#endif
-}
-
-#else
-
-#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 1)
-NS_F1 RunModelA_Exact12(
+// ----------------------------------------------------------------------------
+// Model 4: SDR HQ (Barbatos Exact 12-Channel 9->12->12->1 | 264 FMAs)
+// ----------------------------------------------------------------------------
+#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 4)
+NS_F1 RunModel_SDR_HQ(
     NS_F1 p0, NS_F1 p1, NS_F1 p2,
     NS_F1 p3, NS_F1 p4, NS_F1 p5,
     NS_F1 p6, NS_F1 p7, NS_F1 p8)
@@ -704,125 +671,6 @@ NS_F1 RunModelA_Exact12(
     outAcc += L2_2 * NS_F4(-0.382485956, 0.502349734, -0.833594918, 1.040693045);
     return (NS_F1)0.041042306 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
 }
-#endif
-
-#if (NEURAL_SHARPEN_MODEL == 0) || (NEURAL_SHARPEN_MODEL == 2)
-NS_F1 RunModelB_Exact12(
-    NS_F1 p0, NS_F1 p1, NS_F1 p2,
-    NS_F1 p3, NS_F1 p4, NS_F1 p5,
-    NS_F1 p6, NS_F1 p7, NS_F1 p8)
-{
-    // Layer 1: 3x3 Conv (1 -> 12 channels)
-    NS_F4 L1_0 = NS_F4(0.076806329, -0.002794162, 0.061713792, -0.002923975);
-    NS_F4 L1_1 = NS_F4(0.026175125, -0.153714553, 0.074806444, -0.009952844);
-    NS_F4 L1_2 = NS_F4(-0.002780868, -0.010205056, -0.021362821, 0.022398105);
-
-    L1_0 += p0 * NS_F4(-0.180299282, 0.014662747, 0.062037338, 0.162913963);
-    L1_1 += p0 * NS_F4(-0.096845955, -0.120704472, 0.018369380, 0.099958651);
-    L1_2 += p0 * NS_F4(-0.069051631, 0.084565893, 0.073071629, 0.168920413);
-    L1_0 += p1 * NS_F4(-0.040158097, -0.134107947, 0.069352902, 0.256246716);
-    L1_1 += p1 * NS_F4(-0.170313105, -0.429769307, -0.140258655, -0.072976060);
-    L1_2 += p1 * NS_F4(0.006422973, -0.032386098, 0.088514760, -0.294761181);
-    L1_0 += p2 * NS_F4(-0.186079368, 0.002835276, 0.152039975, 0.139015242);
-    L1_1 += p2 * NS_F4(-0.001664574, 0.045396138, 0.168260053, -0.068442158);
-    L1_2 += p2 * NS_F4(0.247336522, 0.189809218, -0.182572842, 0.225187257);
-    L1_0 += p3 * NS_F4(-0.070876308, 0.080869898, 0.216372654, -0.001347039);
-    L1_1 += p3 * NS_F4(0.298240304, -0.487868726, -0.011222760, 0.326351106);
-    L1_2 += p3 * NS_F4(-0.563833356, 0.083959579, -0.075837053, -0.235026225);
-    L1_0 += p4 * NS_F4(0.436923504, 0.340757638, -0.517588019, 0.083469912);
-    L1_1 += p4 * NS_F4(-0.197693869, 0.114102028, 0.453443885, -0.177208096);
-    L1_2 += p4 * NS_F4(0.035827920, -0.366167694, 0.453837216, 0.398048311);
-    L1_0 += p5 * NS_F4(-0.022785911, -0.090594806, 0.096829072, -0.151360869);
-    L1_1 += p5 * NS_F4(-0.159646124, 0.201200619, -0.038751587, 0.155050546);
-    L1_2 += p5 * NS_F4(0.400151104, -0.125081092, -0.035440426, -0.357304394);
-    L1_0 += p6 * NS_F4(0.123323008, 0.150079280, -0.071160279, -0.032094222);
-    L1_1 += p6 * NS_F4(-0.247537255, 0.395797133, -0.195361555, -0.067078769);
-    L1_2 += p6 * NS_F4(-0.094768256, 0.182795376, -0.047163446, 0.144929826);
-    L1_0 += p7 * NS_F4(0.147065058, 0.056526992, -0.022634532, -0.406054407);
-    L1_1 += p7 * NS_F4(0.090287514, -0.481248379, -0.089255974, -0.089840382);
-    L1_2 += p7 * NS_F4(-0.188313007, 0.200342402, -0.209137321, -0.289527595);
-    L1_0 += p8 * NS_F4(-0.157484218, -0.062786549, 0.087097272, -0.055152047);
-    L1_1 += p8 * NS_F4(-0.246287793, -0.003776026, -0.153421938, 0.065058291);
-    L1_2 += p8 * NS_F4(0.229671970, 0.031603150, 0.160108879, 0.226898223);
-
-    L1_0 = PReLU4(L1_0, NS_F4(-1.442547083, -1.845595598, -1.306786060, -0.781065464));
-    L1_1 = PReLU4(L1_1, NS_F4(-0.109224759, -0.269420534, -0.060583767, 4.149562359));
-    L1_2 = PReLU4(L1_2, NS_F4(-0.792430758, -1.190022588, 0.142513722, 0.115136072));
-
-    // Layer 2: 1x1 Dense (12 -> 12 channels), column-major vector FMAs
-    NS_F4 L2_0 = NS_F4(0.017644040, -0.120309018, -0.029212048, 0.068806812);
-    NS_F4 L2_1 = NS_F4(0.053569581, -0.141184986, 0.036499061, -0.027951837);
-    NS_F4 L2_2 = NS_F4(0.221204460, -0.030860605, 0.061900575, 0.100701667);
-
-    L2_0 += L1_0.x * NS_F4(-0.229082733, 0.480870575, 0.789031744, -0.600302875);
-    L2_1 += L1_0.x * NS_F4(-0.351149797, 0.535218537, 0.165266067, -0.848744035);
-    L2_2 += L1_0.x * NS_F4(-0.475019783, 0.582823992, 0.399218798, -0.224198133);
-    L2_0 += L1_0.y * NS_F4(-0.512871683, 0.391051710, -0.195746094, 0.046118792);
-    L2_1 += L1_0.y * NS_F4(0.594739795, 0.025757920, -0.195548356, -0.241835013);
-    L2_2 += L1_0.y * NS_F4(0.175065041, -0.069464915, 0.489937872, -0.468186438);
-    L2_0 += L1_0.z * NS_F4(0.736965120, -0.417410672, -0.737288594, 0.435882509);
-    L2_1 += L1_0.z * NS_F4(-0.068887308, -0.459538639, -0.235718101, -0.068041831);
-    L2_2 += L1_0.z * NS_F4(0.764335096, -0.495929092, -0.335512757, 0.389229238);
-    L2_0 += L1_0.w * NS_F4(-0.114540882, 0.369169980, -0.646142125, -0.587501466);
-    L2_1 += L1_0.w * NS_F4(0.360132426, 0.198079765, 0.526902139, -0.782595038);
-    L2_2 += L1_0.w * NS_F4(-0.890451252, 0.401011854, -0.769207895, 0.309193313);
-    L2_0 += L1_1.x * NS_F4(0.311843961, 0.009561459, 0.175059706, 0.547766745);
-    L2_1 += L1_1.x * NS_F4(-0.879847527, -0.176006883, -0.411046326, -0.665538311);
-    L2_2 += L1_1.x * NS_F4(0.180819586, 0.271378279, 0.378717065, -0.264145225);
-    L2_0 += L1_1.y * NS_F4(0.229555234, -0.459208190, 0.691861987, 0.373978168);
-    L2_1 += L1_1.y * NS_F4(0.880598426, -0.002988719, -0.018310603, -0.007513349);
-    L2_2 += L1_1.y * NS_F4(-0.296335191, 0.528470814, 0.111551061, 0.326991796);
-    L2_0 += L1_1.z * NS_F4(-0.347491890, 0.736723900, 0.824216008, -0.503097653);
-    L2_1 += L1_1.z * NS_F4(-1.479037523, 0.832145870, 0.489419967, -0.313240737);
-    L2_2 += L1_1.z * NS_F4(-0.511490107, 0.503377557, 0.790561855, -0.568252385);
-    L2_0 += L1_1.w * NS_F4(-0.145946071, 0.021142924, -0.017000724, -0.090789184);
-    L2_1 += L1_1.w * NS_F4(-0.044767305, 0.274749726, -0.265991926, -0.339458108);
-    L2_2 += L1_1.w * NS_F4(0.079025216, 0.125316218, -0.215333298, 0.097437136);
-    L2_0 += L1_2.x * NS_F4(-0.323113024, 0.269746661, -0.435575575, -0.345212072);
-    L2_1 += L1_2.x * NS_F4(0.112935498, -0.025276352, -0.114177100, 0.182142422);
-    L2_2 += L1_2.x * NS_F4(-0.549045265, 0.272755206, -0.553730965, 0.228109702);
-    L2_0 += L1_2.y * NS_F4(0.993536174, -0.397482157, -0.646290779, 0.522237957);
-    L2_1 += L1_2.y * NS_F4(-0.615179121, -0.236055046, -1.120269060, -0.052835885);
-    L2_2 += L1_2.y * NS_F4(0.121311098, -0.557049394, -0.940150917, 0.454378009);
-    L2_0 += L1_2.z * NS_F4(0.120587423, 0.399009675, 0.176628053, -0.069926046);
-    L2_1 += L1_2.z * NS_F4(-0.769895375, 0.435621321, -0.591441274, -0.442020327);
-    L2_2 += L1_2.z * NS_F4(-0.427249581, -0.097753078, 0.235617280, -0.301024586);
-    L2_0 += L1_2.w * NS_F4(0.773548186, 3.502569199, -3.576125145, -1.903903365);
-    L2_1 += L1_2.w * NS_F4(-0.700175762, -1.177589297, -2.321050406, -1.241039634);
-    L2_2 += L1_2.w * NS_F4(0.354185373, -2.256846189, 1.546710849, -3.406354189);
-
-    L2_0 = PReLU4(L2_0, NS_F4(-1.701528668, -2.895941973, -0.477188736, -0.332290858));
-    L2_1 = PReLU4(L2_1, NS_F4(0.147276983, -0.674965382, 0.295771748, -0.229368791));
-    L2_2 = PReLU4(L2_2, NS_F4(-0.975452960, -3.820577860, -1.948044658, -1.310231686));
-
-    // Layer 3: Output projection (12 -> 1)
-    NS_F4 outAcc = L2_0 * NS_F4(-0.875323415, 1.467422843, -1.980630398, -0.803634167);
-    outAcc += L2_1 * NS_F4(-1.479813099, -1.135522127, -0.968504190, 0.906366646);
-    outAcc += L2_2 * NS_F4(-1.197628736, 1.004730344, 1.426059246, -2.517558813);
-    return (NS_F1)0.065220654 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
-}
-#endif
-
-NS_F1 RunNeuralExact12(
-    NS_F1 p0, NS_F1 p1, NS_F1 p2,
-    NS_F1 p3, NS_F1 p4, NS_F1 p5,
-    NS_F1 p6, NS_F1 p7, NS_F1 p8)
-{
-#if NEURAL_SHARPEN_MODEL == 1
-    return RunModelA_Exact12(p0, p1, p2, p3, p4, p5, p6, p7, p8);
-#elif NEURAL_SHARPEN_MODEL == 2
-    return RunModelB_Exact12(p0, p1, p2, p3, p4, p5, p6, p7, p8);
-#else
-    NS_F1 res = (NS_F1)0.0;
-    [branch]
-    if (ModelSelector == 0)
-        res = RunModelA_Exact12(p0, p1, p2, p3, p4, p5, p6, p7, p8);
-    else
-        res = RunModelB_Exact12(p0, p1, p2, p3, p4, p5, p6, p7, p8);
-    return res;
-#endif
-}
-
 #endif
 
 
@@ -1139,44 +987,6 @@ void PS_Apply(
     float3 origColor = tex2Dlod(sBackBufferPoint, float4(uv, 0.0, 0.0)).rgb;
     float p4 = ExtractLuma(origColor, mode);
 
-#if NEURAL_SHARPEN_PROFILE == 0
-    // Ultra Fast 5-Tap Bilinear: 4 half-pixel LINEAR taps cover all 9 pixels of the 3x3 box (4 scalar UV adds).
-    const float hx = 0.5 * px;
-    const float hy = 0.5 * py;
-    float xL = uv.x - hx;
-    float xR = uv.x + hx;
-    float yT = uv.y - hy;
-    float yB = uv.y + hy;
-
-    float q0 = ExtractLuma(tex2Dlod(ReShade::BackBuffer, float4(xL, yT, 0.0, 0.0)).rgb, mode);
-    float q1 = ExtractLuma(tex2Dlod(ReShade::BackBuffer, float4(xR, yT, 0.0, 0.0)).rgb, mode);
-    float q2 = ExtractLuma(tex2Dlod(ReShade::BackBuffer, float4(xL, yB, 0.0, 0.0)).rgb, mode);
-    float q3 = ExtractLuma(tex2Dlod(ReShade::BackBuffer, float4(xR, yB, 0.0, 0.0)).rgb, mode);
-
-    float maxQ = max(max(q0, q1), max(q2, q3));
-    float minQ = min(min(q0, q1), min(q2, q3));
-
-    float rangeQ   = max(maxQ, p4) - min(minQ, p4);
-    float flatMask = saturate((rangeQ - FLAT_SKIP_RANGE) * FLAT_INV_SPAN);
-
-    float localContrast  = (maxQ - minQ) * 1.5;
-    float aliasingSignal = saturate((localContrast - suppressParams.x) * suppressParams.y);
-
-    float spikeIntensity = max(max(0.0, p4 - maxQ), max(0.0, minQ - p4)) * 1.3333333;
-    float fireflySignal  = saturate((spikeIntensity - suppressParams.z) * suppressParams.w);
-
-    float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal) * ArtifactProtection;
-
-    // Exact D4-invariant 5-tap quadrant features reusing maxQ/minQ (44 FMAs, R2=0.92).
-    float avgQDiff = 0.25 * ((q0 + q3) + (q1 + q2)) - p4;
-    float anisoQ   = 0.5  * abs((q0 + q3) - (q1 + q2));
-    float gradQ    = 0.5  * abs((q0 + q1) - (q2 + q3)) + 0.5 * abs((q0 + q2) - (q1 + q3));
-
-    float rawResidual = (float)RunNeuralFast5(
-        (NS_F1)p4, (NS_F1)avgQDiff,
-        (NS_F1)(maxQ - p4), (NS_F1)(minQ - p4),
-        (NS_F1)anisoQ, (NS_F1)gradQ);
-#else
     // 9-Tap POINT sampling with pre-reduced coordinates (4 scalar adds instead of 16).
     float xL = uv.x - px;
     float xR = uv.x + px;
@@ -1208,25 +1018,76 @@ void PS_Apply(
 
     float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal) * ArtifactProtection;
 
-    #if NEURAL_SHARPEN_PROFILE == 1
-        // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag (56 FMAs vs 108, R2=0.974).
+#if NEURAL_SHARPEN_MODEL == 4
+    float rawResidual = (float)RunModel_SDR_HQ(
+        (NS_F1)p0, (NS_F1)p1, (NS_F1)p2,
+        (NS_F1)p3, (NS_F1)p4, (NS_F1)p5,
+        (NS_F1)p6, (NS_F1)p7, (NS_F1)p8);
+#elif (NEURAL_SHARPEN_MODEL == 1) || (NEURAL_SHARPEN_MODEL == 2) || (NEURAL_SHARPEN_MODEL == 3)
+    // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
+    float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
+    float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
+    float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
+    float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
+
+    #if NEURAL_SHARPEN_MODEL == 1
+        float rawResidual = (float)RunModel_HDR_Fast(
+    #elif NEURAL_SHARPEN_MODEL == 2
+        float rawResidual = (float)RunModel_HDR_HQ(
+    #else
+        float rawResidual = (float)RunModel_SDR_Fast(
+    #endif
+            (NS_F1)p4,
+            (NS_F1)avgCrossDiff,    (NS_F1)avgDiagDiff,
+            (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
+            (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
+            (NS_F1)anisoHV,         (NS_F1)anisoDiag);
+#else
+    float rawResidual = 0.0;
+    [branch]
+    if (ModelSelector == 3)
+    {
+        rawResidual = (float)RunModel_SDR_HQ(
+            (NS_F1)p0, (NS_F1)p1, (NS_F1)p2,
+            (NS_F1)p3, (NS_F1)p4, (NS_F1)p5,
+            (NS_F1)p6, (NS_F1)p7, (NS_F1)p8);
+    }
+    else
+    {
         float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
         float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
         float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
         float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
 
-        float rawResidual = (float)RunNeuralFast9(
-            (NS_F1)p4,
-            (NS_F1)avgCrossDiff,   (NS_F1)avgDiagDiff,
-            (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
-            (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
-            (NS_F1)anisoHV,        (NS_F1)anisoDiag);
-    #else
-        float rawResidual = (float)RunNeuralExact12(
-            (NS_F1)p0, (NS_F1)p1, (NS_F1)p2,
-            (NS_F1)p3, (NS_F1)p4, (NS_F1)p5,
-            (NS_F1)p6, (NS_F1)p7, (NS_F1)p8);
-    #endif
+        [branch]
+        if (ModelSelector == 0)
+        {
+            rawResidual = (float)RunModel_HDR_Fast(
+                (NS_F1)p4,
+                (NS_F1)avgCrossDiff,    (NS_F1)avgDiagDiff,
+                (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
+                (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
+                (NS_F1)anisoHV,         (NS_F1)anisoDiag);
+        }
+        else if (ModelSelector == 1)
+        {
+            rawResidual = (float)RunModel_HDR_HQ(
+                (NS_F1)p4,
+                (NS_F1)avgCrossDiff,    (NS_F1)avgDiagDiff,
+                (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
+                (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
+                (NS_F1)anisoHV,         (NS_F1)anisoDiag);
+        }
+        else
+        {
+            rawResidual = (float)RunModel_SDR_Fast(
+                (NS_F1)p4,
+                (NS_F1)avgCrossDiff,    (NS_F1)avgDiagDiff,
+                (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
+                (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
+                (NS_F1)anisoHV,         (NS_F1)anisoDiag);
+        }
+    }
 #endif
 
     float normalizedResidual = saturate(abs(rawResidual) * 2.63); // 2.63 ~ 1 / 0.38
