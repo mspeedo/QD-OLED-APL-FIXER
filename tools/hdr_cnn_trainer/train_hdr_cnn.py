@@ -343,7 +343,8 @@ def export_hlsl(model: D4ConvNet, fn_name: str) -> str:
 
 
 def verify_export_exact(model: D4ConvNet) -> float:
-    """Verify NumPy column-major vector math matches PyTorch Conv2d to < 1e-6."""
+    """Verify NumPy column-major vector math matches PyTorch Conv2d to < 1e-5."""
+    model.eval()
     h = model.hidden
     w1 = model.conv1.weight.detach().cpu().numpy().reshape(h, 9)
     b1 = model.conv1.bias.detach().cpu().numpy().reshape(h)
@@ -414,11 +415,14 @@ def train_architecture(
 
         for epoch in range(1, args.epochs + 1):
             model.train()
-            perm = torch.randperm(n_tr)
+            perm = torch.randperm(n_tr, device=blur_tr.device)
             for i in range(0, n_tr, args.batch_size):
                 idx = perm[i:i + args.batch_size]
-                bx = blur_tr[idx].to(device, non_blocking=True)
-                by = gt_tr[idx].to(device, non_blocking=True)
+                bx = blur_tr[idx]
+                by = gt_tr[idx]
+                if bx.device != device:
+                    bx = bx.to(device, non_blocking=True)
+                    by = by.to(device, non_blocking=True)
                 f_b, p4_b, max_b, min_b = extract_d4_features_2d(bx)
 
                 opt.zero_grad(set_to_none=True)
@@ -523,6 +527,16 @@ def main() -> None:
         sys.exit(1)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        # Disable 10-bit TF32 so CUDA Conv2d matches exact FP32 HLSL shader math (<1e-6 parity).
+        if hasattr(torch.backends.cudnn, "conv") and hasattr(torch.backends.cudnn.conv, "fp32_precision"):
+            torch.backends.cudnn.conv.fp32_precision = "ieee"
+        else:
+            torch.backends.cudnn.allow_tf32 = False
+        if hasattr(torch.backends.cuda.matmul, "fp32_precision"):
+            torch.backends.cuda.matmul.fp32_precision = "ieee"
+        else:
+            torch.backends.cuda.matmul.allow_tf32 = False
     print(f"Device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else " (tip: install CUDA PyTorch for ~10x speedup)"))
 
     blur_all = data["blur_u16"].astype(np.float32) * (1.0 / 65535.0)
@@ -536,6 +550,12 @@ def main() -> None:
 
     blur_tr = torch.from_numpy(blur_all[:n_tr])
     gt_tr   = torch.from_numpy(gt_all[:n_tr]).unsqueeze(1)
+    # Pre-stage training tiles directly in VRAM when under 2 GB (eliminates PCIe copies every epoch!)
+    tr_bytes = blur_tr.element_size() * blur_tr.nelement() + gt_tr.element_size() * gt_tr.nelement()
+    if device.type == "cuda" and tr_bytes < 2 * 1024 * 1024 * 1024:
+        blur_tr = blur_tr.to(device)
+        gt_tr   = gt_tr.to(device)
+
     blur_va = torch.from_numpy(blur_all[n_tr:]).to(device)
     gt_va   = torch.from_numpy(gt_all[n_tr:]).unsqueeze(1).to(device)
 
