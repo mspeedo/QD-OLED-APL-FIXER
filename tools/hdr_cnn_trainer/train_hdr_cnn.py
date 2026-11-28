@@ -185,22 +185,87 @@ def gradient_acuity_loss_2d(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tenso
     return 0.5 * loss_hv + 0.25 * loss_dg
 
 
-def sample_synthetic_guards(n: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    """Generate fresh random flat/OLED-black and 1-px HDR specular firefly 3x3 patches on device."""
-    # Half exact 0.0 OLED black, half uniform 0..0.95 PQ flat surfaces
+def sample_synthetic_guards(
+    n: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Generate fresh synthetic 3x3 guard patches on device:
+    1) Flat & pure OLED black surfaces (zero-DC)
+    2) Isolated 1-px HDR specular fireflies / film grain
+    3) Extreme OLED black-to-bright step edges (cardinal & diagonal, dark & bright sides)
+    4) 1-px thin lines / HUD strokes (cardinal & diagonal, dark & bright)
+    """
+    half = n // 2
+
+    # 1. Half exact 0.0 OLED black, half uniform 0..0.95 PQ flat surfaces
     flat_v = torch.cat([
-        torch.zeros(n // 2, device=device),
-        torch.rand(n - n // 2, device=device) * 0.95,
+        torch.zeros(half, device=device),
+        torch.rand(n - half, device=device) * 0.95,
     ])
     x_flat = flat_v.unsqueeze(1).repeat(1, 9)
 
+    # 2. Isolated 1-px specular firefly / grain spikes
     bg = 0.05 + torch.rand(n, device=device) * 0.50
     spike = 0.09 + torch.rand(n, device=device) * 0.42
     sign = torch.where(torch.rand(n, device=device) > 0.25, 1.0, -1.0)
     x_ff = bg.unsqueeze(1).repeat(1, 9)
     x_ff[:, 4] = torch.clamp(bg + sign * spike, 0.0, 0.98)
 
-    return extract_d4_features_flat(x_flat), extract_d4_features_flat(x_ff)
+    # 3. Extreme OLED high-contrast step edges (lo in 0.0..0.08 vs hi in 0.40..0.95)
+    # Cardinal step: left col {0,3,6} vs center+right {1,2,4,5,7,8}
+    # Diagonal step: corner {0,1,3} vs rest {2,4,5,6,7,8}
+    lo = torch.where(
+        torch.rand(n, device=device) < 0.65,
+        torch.zeros(n, device=device),
+        torch.rand(n, device=device) * 0.08,
+    )
+    hi = 0.40 + torch.rand(n, device=device) * 0.55
+
+    x_oled_dark = lo.unsqueeze(1).repeat(1, 9)
+    x_oled_dark[:half, 0] = hi[:half]
+    x_oled_dark[:half, 3] = hi[:half]
+    x_oled_dark[:half, 6] = hi[:half]
+    x_oled_dark[half:, 0] = hi[half:]
+    x_oled_dark[half:, 1] = hi[half:]
+    x_oled_dark[half:, 3] = hi[half:]
+
+    x_oled_bright = hi.unsqueeze(1).repeat(1, 9)
+    x_oled_bright[:half, 0] = lo[:half]
+    x_oled_bright[:half, 3] = lo[:half]
+    x_oled_bright[:half, 6] = lo[:half]
+    x_oled_bright[half:, 0] = lo[half:]
+    x_oled_bright[half:, 1] = lo[half:]
+    x_oled_bright[half:, 3] = lo[half:]
+
+    # 4. 1-px thin lines / HUD strokes (cardinal {1,4,7} and diagonal {0,4,8})
+    lbg = 0.12 + torch.rand(n, device=device) * 0.65
+    lcon = 0.06 + torch.rand(n, device=device) * 0.38
+    dark_val = torch.clamp(lbg - lcon, 0.0, 1.0)
+    bright_val = torch.clamp(lbg + lcon, 0.0, 1.0)
+
+    x_line_dark = lbg.unsqueeze(1).repeat(1, 9)
+    x_line_dark[:half, 1] = dark_val[:half]
+    x_line_dark[:half, 4] = dark_val[:half]
+    x_line_dark[:half, 7] = dark_val[:half]
+    x_line_dark[half:, 0] = dark_val[half:]
+    x_line_dark[half:, 4] = dark_val[half:]
+    x_line_dark[half:, 8] = dark_val[half:]
+
+    x_line_bright = lbg.unsqueeze(1).repeat(1, 9)
+    x_line_bright[:half, 1] = bright_val[:half]
+    x_line_bright[:half, 4] = bright_val[:half]
+    x_line_bright[:half, 7] = bright_val[:half]
+    x_line_bright[half:, 0] = bright_val[half:]
+    x_line_bright[half:, 4] = bright_val[half:]
+    x_line_bright[half:, 8] = bright_val[half:]
+
+    return (
+        extract_d4_features_flat(x_flat),
+        extract_d4_features_flat(x_ff),
+        extract_d4_features_flat(x_oled_dark),
+        extract_d4_features_flat(x_oled_bright),
+        extract_d4_features_flat(x_line_dark),
+        extract_d4_features_flat(x_line_bright),
+    )
 
 
 def spatial_hdr_loss(
@@ -245,12 +310,33 @@ def spatial_hdr_loss(
     lin_gt   = fast_pq_to_linear_torch(gt)
     tile_drift = torch.abs(lin_pred.mean(dim=(1, 2, 3)) - lin_gt.mean(dim=(1, 2, 3))).mean()
 
-    # 6. Zero-DC OLED pure-black/flat & 1-px specular firefly guard
-    f_flat, f_ff = sample_synthetic_guards(guard_n, feats.device)
-    d_flat = torch.clamp(model.forward_flat(f_flat), -0.5, 0.5) * RESIDUAL_SCALE
-    d_ff   = torch.clamp(model.forward_flat(f_ff),   -0.5, 0.5) * RESIDUAL_SCALE
+    # 6. Synthetic optical safety guards (penalized on unclamped raw so gradients never stall)
+    f_flat, f_ff, f_od, f_ob, f_ld, f_lb = sample_synthetic_guards(guard_n, feats.device)
+    r_flat = model.forward_flat(f_flat)
+    r_ff   = model.forward_flat(f_ff)
+    r_od   = model.forward_flat(f_od)
+    r_ob   = model.forward_flat(f_ob)
+    r_ld   = model.forward_flat(f_ld)
+    r_lb   = model.forward_flat(f_lb)
+
+    d_flat = r_flat * RESIDUAL_SCALE
+    d_ff   = r_ff   * RESIDUAL_SCALE
     loss_flat = torch.abs(d_flat).mean()
     loss_ff   = torch.abs(d_ff).mean()
+
+    # Extreme OLED step edge: dark side must NEVER lift (>0) or explode (<-0.18);
+    # bright side must NEVER invert (<0) or halo (>+0.18).
+    loss_oled = (
+        2.5 * F.relu(r_od).mean() + F.relu(-r_od - 0.18).mean()
+        + 2.5 * F.relu(-r_ob).mean() + F.relu(r_ob - 0.18).mean()
+    ) * RESIDUAL_SCALE
+
+    # 1-px thin lines / HUD strokes: dark lines must NEVER brighten (>0),
+    # bright lines must NEVER darken (<0), and neither should ring excessively (>0.25).
+    loss_line = (
+        2.0 * F.relu(r_ld).mean() + F.relu(-r_ld - 0.25).mean()
+        + 2.0 * F.relu(-r_lb).mean() + F.relu(r_lb - 0.25).mean()
+    ) * RESIDUAL_SCALE
 
     total = (
         loss_charb
@@ -260,6 +346,8 @@ def spatial_hdr_loss(
         + energy_w * tile_drift
         + 4.0 * loss_flat
         + 1.5 * loss_ff
+        + 2.0 * loss_oled
+        + 1.2 * loss_line
     )
     metrics = {
         "in_mae":   float(torch.abs(p4 - gt).mean().item()),
@@ -268,6 +356,7 @@ def spatial_hdr_loss(
         "bright_ov": float(F.relu(pred - max3).mean().item()),
         "flat_max": float(torch.abs(d_flat).max().item()),
         "ff_mae":   float(loss_ff.item()),
+        "oled_err": float((loss_oled + loss_line).item()),
     }
     return total, metrics
 
@@ -375,6 +464,41 @@ def verify_export_exact(model: D4ConvNet) -> float:
     return max_err
 
 
+def print_optical_probe(model: D4ConvNet, label: str) -> None:
+    """Print quick optical stress-test responses (raw CNN output before x0.22)."""
+    model.eval()
+    dev = next(model.parameters()).device
+    patches = [
+        # 0..3: flat fields across OLED black -> 10k nits
+        [0.0] * 9,
+        [0.25] * 9,
+        [0.50] * 9,
+        [0.95] * 9,
+        # 4..5: blurred step edge (bright / dark side)
+        [0.35, 0.43, 0.45, 0.35, 0.43, 0.45, 0.35, 0.43, 0.45],
+        [0.45, 0.37, 0.35, 0.45, 0.37, 0.35, 0.45, 0.37, 0.35],
+        # 6..7: extreme OLED 0.0 <-> 0.85 step edge (bright / dark side)
+        [0.0, 0.85, 0.85, 0.0, 0.85, 0.85, 0.0, 0.85, 0.85],
+        [0.85, 0.0, 0.0, 0.85, 0.0, 0.0, 0.85, 0.0, 0.0],
+        # 8..9: isolated 1-px bright / dark firefly spike (±0.15)
+        [0.30, 0.30, 0.30, 0.30, 0.45, 0.30, 0.30, 0.30, 0.30],
+        [0.30, 0.30, 0.30, 0.30, 0.15, 0.30, 0.30, 0.30, 0.30],
+        # 10..11: 1-px bright / dark thin line (±0.10)
+        [0.35, 0.45, 0.35, 0.35, 0.45, 0.35, 0.35, 0.45, 0.35],
+        [0.45, 0.35, 0.45, 0.45, 0.35, 0.45, 0.45, 0.35, 0.45],
+    ]
+    with torch.no_grad():
+        x = torch.tensor(patches, dtype=torch.float32, device=dev)
+        out = model.forward_flat(extract_d4_features_flat(x)).cpu().numpy()
+    ratio = abs(out[4]) / max(abs(out[5]), 1e-6)
+    print(f"  [{label} Optical Probe (raw CNN)]")
+    print(f"    Flat (0.0/0.25/0.5/0.95): {out[0]:+.5f} / {out[1]:+.5f} / {out[2]:+.5f} / {out[3]:+.5f}")
+    print(f"    Blurred edge (b/d):       {out[4]:+.5f} / {out[5]:+.5f} (|b|/|d|={ratio:.2f}x)")
+    print(f"    OLED 0<->0.85 (b/d):      {out[6]:+.5f} / {out[7]:+.5f}")
+    print(f"    1px spike (b/d):          {out[8]:+.5f} / {out[9]:+.5f}")
+    print(f"    1px thin line (b/d):      {out[10]:+.5f} / {out[11]:+.5f}")
+
+
 def train_architecture(
     arch: str,
     blur_tr: torch.Tensor,
@@ -407,7 +531,7 @@ def train_architecture(
         torch.manual_seed(seed)
         np.random.seed(seed)
         model = D4ConvNet(hidden=hidden).to(device)
-        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=2e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-4)
 
         print(f"\n--- [{arch}] Seed {s_idx + 1}/{args.seeds} (seed={seed}, {sum(p.numel() for p in model.parameters())} params) ---")
@@ -438,7 +562,7 @@ def train_architecture(
                 model.eval()
                 with torch.no_grad():
                     va_losses = []
-                    agg = {"in_mae": 0.0, "pred_mae": 0.0, "ssim": 0.0, "bright_ov": 0.0, "flat_max": 0.0, "ff_mae": 0.0}
+                    agg = {"in_mae": 0.0, "pred_mae": 0.0, "ssim": 0.0, "bright_ov": 0.0, "flat_max": 0.0, "ff_mae": 0.0, "oled_err": 0.0}
                     chunks = 0
                     for vi in range(0, n_val, args.batch_size * 2):
                         vl, m = spatial_hdr_loss(
@@ -470,7 +594,7 @@ def train_architecture(
                     f"  Epoch {epoch:3d}/{args.epochs} ({time.time() - t0:5.1f}s) | "
                     f"val={va_loss:.5f} | MAE: {agg['in_mae']:.5f}->{agg['pred_mae']:.5f} ({gain_pct:+.1f}%) | "
                     f"SSIM={agg['ssim']:.4f} | bright_ov={agg['bright_ov']:.5f} | "
-                    f"flat_max={agg['flat_max']:.5f} | ff={agg['ff_mae']:.5f}"
+                    f"flat={agg['flat_max']:.5f} | ff={agg['ff_mae']:.5f} | oled={agg['oled_err']:.5f}"
                 )
 
     best_model = D4ConvNet(hidden=hidden).to(device)
@@ -484,6 +608,7 @@ def train_architecture(
 
     gain_pct = (1.0 - global_best_metrics["pred_mae"] / max(global_best_metrics["in_mae"], 1e-9)) * 100.0
     print(f"\n[{arch.upper()}] Saved {out_path} (parity max_err={max_parity_err:.2e}, val={global_best_loss:.5f}, MAE {gain_pct:+.1f}%, SSIM={global_best_metrics['ssim']:.4f})")
+    print_optical_probe(best_model, arch.upper())
     return {
         "arch": arch,
         "hidden": hidden,
