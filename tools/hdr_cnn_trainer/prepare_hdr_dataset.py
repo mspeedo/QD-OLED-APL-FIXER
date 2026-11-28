@@ -51,18 +51,50 @@ def pq_to_linear(pq: np.ndarray) -> np.ndarray:
     return np.power(num / den, 1.0 / PQ_M1).astype(np.float32)
 
 
+def _read_exr_rgb_openexr(path: str) -> np.ndarray | None:
+    """Read any .exr (DWAA/PIZ/ZIP/half/float) via the official OpenEXR>=3.3 Python wheel."""
+    try:
+        import OpenEXR  # type: ignore
+    except ImportError:
+        return None
+
+    with OpenEXR.File(path) as f:
+        ch = f.channels()
+        if "RGB" in ch:
+            return ch["RGB"].pixels.astype(np.float32)
+        if "RGBA" in ch:
+            return ch["RGBA"].pixels[..., :3].astype(np.float32)
+        if "R" in ch and "G" in ch and "B" in ch:
+            r = ch["R"].pixels.astype(np.float32)
+            g = ch["G"].pixels.astype(np.float32)
+            b = ch["B"].pixels.astype(np.float32)
+            return np.stack([r, g, b], axis=-1)
+        if "Y" in ch:
+            return ch["Y"].pixels.astype(np.float32)
+    return None
+
+
 def load_linear_exr_luma(path: str, rng: np.random.Generator) -> np.ndarray | None:
     """Load linear .exr/.hdr image, crop equatorial band if 2:1 panorama, normalize exposure to realistic HDR nits."""
-    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if img is None:
-        print(f"  WARN: could not read {path}", file=sys.stderr)
-        return None
-    img = img.astype(np.float32)
-    if img.ndim == 2:
-        luma = np.maximum(img, 0.0)
+    rgb = None
+    if path.lower().endswith(".exr"):
+        try:
+            rgb = _read_exr_rgb_openexr(path)
+        except Exception as e:
+            print(f"  WARN: OpenEXR failed on {path}: {e}", file=sys.stderr)
+
+    if rgb is None:
+        img = cv2.imread(path, cv2.IMREAD_ANYCOLOR | cv2.IMREAD_ANYDEPTH)
+        if img is None:
+            print(f"  WARN: could not read {path}", file=sys.stderr)
+            return None
+        img = img.astype(np.float32)
+        rgb = img if img.ndim == 2 else img[..., :3][..., ::-1]
+
+    if rgb.ndim == 2:
+        luma = np.maximum(rgb, 0.0)
     else:
-        # OpenCV loads BGR
-        rgb = np.maximum(img[..., :3][..., ::-1], 0.0)
+        rgb = np.maximum(rgb[..., :3], 0.0)
         luma = rgb[..., 0] * LUMA_709[0] + rgb[..., 1] * LUMA_709[1] + rgb[..., 2] * LUMA_709[2]
 
     # Replace NaN/Inf safely
@@ -287,14 +319,21 @@ def main() -> None:
     os.makedirs(preview_dir, exist_ok=True)
 
     sources = []
-    if os.path.isdir(args.exr_dir):
-        for ext in ("*.exr", "*.hdr", "*.EXR", "*.HDR"):
-            for p in sorted(glob.glob(os.path.join(args.exr_dir, ext))):
-                sources.append(("exr", p))
-    if os.path.isdir(args.pq_dir):
-        for ext in ("*.png", "*.tif", "*.tiff", "*.PNG"):
-            for p in sorted(glob.glob(os.path.join(args.pq_dir, ext))):
-                sources.append(("pq", p))
+    seen = set()
+
+    def collect(folder: str, kind: str, exts: tuple[str, ...]) -> None:
+        if not os.path.isdir(folder):
+            return
+        for name in sorted(os.listdir(folder)):
+            if name.lower().endswith(exts):
+                p = os.path.join(folder, name)
+                key = os.path.normcase(os.path.abspath(p))
+                if key not in seen and os.path.isfile(p):
+                    seen.add(key)
+                    sources.append((kind, p))
+
+    collect(args.exr_dir, "exr", (".exr", ".hdr"))
+    collect(args.pq_dir, "pq", (".png", ".tif", ".tiff"))
 
     if not sources:
         print(f"No HDR images found in '{args.exr_dir}' or '{args.pq_dir}'.", file=sys.stderr)
@@ -333,6 +372,16 @@ def main() -> None:
         if idx % 5 == 0 or idx == len(sources):
             total_so_far = sum(a.shape[0] for a in all_x)
             print(f"  [{idx:3d}/{len(sources)}] {os.path.basename(path)} -> {total_so_far:,} patches collected")
+
+    if not all_x:
+        print(
+            "\nERROR: 0 images could be decoded.\n"
+            "On Windows, OpenCV disables .exr by default. Fix by installing the official OpenEXR wheel:\n"
+            "  pip install OpenEXR\n"
+            "(or in PowerShell before running: $env:OPENCV_IO_ENABLE_OPENEXR=\"1\")",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     x_real = np.concatenate(all_x, axis=0)
     y_real = np.concatenate(all_y, axis=0)
