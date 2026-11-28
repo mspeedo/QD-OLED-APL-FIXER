@@ -374,81 +374,43 @@ def verify_export_exact(model: D4ConvNet) -> float:
     return max_err
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Train 2D spatial HDR D4-invariant CNN (Fast9 or HQ9) & export HLSL.")
-    parser.add_argument("--data", default="dataset/tiles_stationary.npz", help="Input 2D tile .npz from prepare_hdr_dataset.py")
-    parser.add_argument("--arch", default="hq9", choices=["fast9", "hq9"], help="fast9 (9->4->4->1, 56 FMAs) or hq9 (9->8->8->1, 144 FMAs)")
-    parser.add_argument("--seeds", type=int, default=3, help="Independent random seeds to train (keeps best; default: 3)")
-    parser.add_argument("--epochs", type=int, default=80, help="Epochs per seed (default: 80)")
-    parser.add_argument("--batch-size", type=int, default=64, help="2D tiles per batch (default: 64)")
-    parser.add_argument("--lr", type=float, default=4e-3, help="Initial AdamW learning rate (default: 4e-3)")
-    parser.add_argument("--grad-weight", type=float, default=0.65, help="2D spatial gradient acuity weight (default: 0.65)")
-    parser.add_argument("--ssim-weight", type=float, default=0.15, help="2D SSIM structural weight (default: 0.15)")
-    parser.add_argument("--halo-weight", type=float, default=0.45, help="Asymmetric OLED bright-halo penalty weight (default: 0.45)")
-    parser.add_argument("--energy-weight", type=float, default=1.25, help="Linear-nit per-tile energy conservation weight (default: 1.25)")
-    parser.add_argument("--fn-name", default="RunModelB_Fast9", help="Exported HLSL function name (RunModelA_Fast9 or RunModelB_Fast9)")
-    parser.add_argument("--out", default="", help="Output HLSL file (default: exported_<arch>_hlsl.txt)")
-    parser.add_argument("--base-seed", type=int, default=42, help="Base random seed")
-    args = parser.parse_args()
+def train_architecture(
+    arch: str,
+    blur_tr: torch.Tensor,
+    gt_tr: torch.Tensor,
+    f_va: torch.Tensor,
+    p4_va: torch.Tensor,
+    gt_va: torch.Tensor,
+    max_va: torch.Tensor,
+    min_va: torch.Tensor,
+    ssim_win: torch.Tensor,
+    device: torch.device,
+    args: argparse.Namespace,
+    out_path: str,
+) -> dict:
+    hidden = 4 if arch == "fast9" else 8
+    fmas   = 56 if hidden == 4 else 144
+    n_tr   = blur_tr.shape[0]
+    n_val  = gt_va.shape[0]
 
-    if not args.out:
-        args.out = f"exported_{args.arch}_hlsl.txt"
+    print(f"\n======================================================================")
+    print(f"Training {arch.upper()} (9 -> {hidden} -> {hidden} -> 1 | {fmas} FMAs) -> {out_path}")
+    print(f"======================================================================")
 
-    if not os.path.exists(args.data):
-        print(f"Dataset not found: {args.data}\nRun `python prepare_hdr_dataset.py` first.", file=sys.stderr)
-        sys.exit(1)
-
-    data = np.load(args.data)
-    if "blur_u16" not in data:
-        print(
-            f"ERROR: {args.data} is an older 1D patch file. Re-run the updated `python prepare_hdr_dataset.py` "
-            "to generate 2D spatial tiles (`dataset/tiles_stationary.npz`).",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else " (tip: install CUDA PyTorch for ~10x speedup)"))
-
-    blur_all = data["blur_u16"].astype(np.float32) * (1.0 / 65535.0)
-    gt_all   = data["gt_u16"].astype(np.float32)   * (1.0 / 65535.0)
-    n_total  = blur_all.shape[0]
-    tile_sz  = gt_all.shape[1]
-    n_val    = max(128, n_total // 10)
-    n_tr     = n_total - n_val
-    hidden   = 4 if args.arch == "fast9" else 8
-    fmas     = 56 if hidden == 4 else 144
-
-    print(
-        f"Loaded {n_total:,} 2D HDR tiles ({tile_sz}x{tile_sz} -> {n_total * tile_sz * tile_sz:,} pixels; "
-        f"{n_tr:,} train / {n_val:,} val) | arch={args.arch} (9->{hidden}->{hidden}->1, {fmas} FMAs)"
-    )
-
-    blur_tr = torch.from_numpy(blur_all[:n_tr])
-    gt_tr   = torch.from_numpy(gt_all[:n_tr]).unsqueeze(1)
-    blur_va = torch.from_numpy(blur_all[n_tr:]).to(device)
-    gt_va   = torch.from_numpy(gt_all[n_tr:]).unsqueeze(1).to(device)
-
-    with torch.no_grad():
-        f_va, p4_va, max_va, min_va = extract_d4_features_2d(blur_va)
-    del blur_va
-
-    ssim_win = make_ssim_window(device)
     global_best_loss = 1e9
     global_best_state = None
-    global_best_metrics = {}
+    global_best_metrics: dict[str, float] = {}
 
     for s_idx in range(args.seeds):
-        seed = args.base_seed + s_idx * 101
+        seed = args.base_seed + s_idx * 101 + (0 if hidden == 4 else 17)
         torch.manual_seed(seed)
         np.random.seed(seed)
         model = D4ConvNet(hidden=hidden).to(device)
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-4)
 
-        print(f"\n--- Seed {s_idx + 1}/{args.seeds} (seed={seed}, {sum(p.numel() for p in model.parameters())} params) ---")
+        print(f"\n--- [{arch}] Seed {s_idx + 1}/{args.seeds} (seed={seed}, {sum(p.numel() for p in model.parameters())} params) ---")
         t0 = time.time()
-        seed_best = 1e9
 
         for epoch in range(1, args.epochs + 1):
             model.train()
@@ -471,7 +433,6 @@ def main() -> None:
             if epoch == 1 or epoch % 10 == 0 or epoch == args.epochs:
                 model.eval()
                 with torch.no_grad():
-                    # Chunk validation so large val sets stay VRAM-friendly
                     va_losses = []
                     agg = {"in_mae": 0.0, "pred_mae": 0.0, "ssim": 0.0, "bright_ov": 0.0, "flat_max": 0.0, "ff_mae": 0.0}
                     chunks = 0
@@ -495,8 +456,6 @@ def main() -> None:
                         if k != "flat_max":
                             agg[k] /= max(chunks, 1)
 
-                if va_loss < seed_best:
-                    seed_best = va_loss
                 if va_loss < global_best_loss:
                     global_best_loss = va_loss
                     global_best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -516,17 +475,95 @@ def main() -> None:
     max_parity_err = verify_export_exact(best_model)
 
     hlsl_code = export_hlsl(best_model, args.fn_name)
-    with open(args.out, "w", encoding="utf-8") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         f.write(hlsl_code)
 
     gain_pct = (1.0 - global_best_metrics["pred_mae"] / max(global_best_metrics["in_mae"], 1e-9)) * 100.0
-    print("\n=== Training Complete ===")
-    print(f"Best val_loss : {global_best_loss:.5f} | MAE {global_best_metrics['in_mae']:.5f} -> {global_best_metrics['pred_mae']:.5f} ({gain_pct:+.1f}%) | SSIM={global_best_metrics['ssim']:.4f}")
-    print(f"Guard metrics : avg_bright_ov={global_best_metrics['bright_ov']:.5f} | flat_max={global_best_metrics['flat_max']:.5f} | ff_mae={global_best_metrics['ff_mae']:.5f}")
-    print(f"Export parity : max_err={max_parity_err:.2e} (bit-exact HLSL match)")
-    print(f"Saved HLSL    : {args.out} ({args.arch}: 9->{hidden}->{hidden}->1, {sum(p.numel() for p in best_model.parameters())} params, {fmas} FMAs)")
-    print(f"\nDrop-in usage : Paste {args.fn_name}() directly over the matching function in Shaders/Neural_Sharpen_HDR.fx!")
-    print("                (Tip: export as RunModelB_Fast9 and set NEURAL_SHARPEN_MODEL=0 to A/B live vs Barbatos Model A!)")
+    print(f"\n[{arch.upper()}] Saved {out_path} (parity max_err={max_parity_err:.2e}, val={global_best_loss:.5f}, MAE {gain_pct:+.1f}%, SSIM={global_best_metrics['ssim']:.4f})")
+    return {
+        "arch": arch,
+        "hidden": hidden,
+        "params": sum(p.numel() for p in best_model.parameters()),
+        "fmas": fmas,
+        "val_loss": global_best_loss,
+        "gain_pct": gain_pct,
+        "metrics": global_best_metrics,
+        "out": out_path,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train 2D spatial HDR D4-invariant CNN (Fast9 & HQ9) & export HLSL.")
+    parser.add_argument("--data", default="dataset/tiles_stationary.npz", help="Input 2D tile .npz from prepare_hdr_dataset.py")
+    parser.add_argument("--arch", default="both", choices=["both", "fast9", "hq9"], help="both (default), fast9 (9->4->4->1, 56 FMAs), or hq9 (9->8->8->1, 144 FMAs)")
+    parser.add_argument("--seeds", type=int, default=3, help="Independent random seeds per model (keeps best; default: 3)")
+    parser.add_argument("--epochs", type=int, default=80, help="Epochs per seed (default: 80)")
+    parser.add_argument("--batch-size", type=int, default=64, help="2D tiles per batch (default: 64)")
+    parser.add_argument("--lr", type=float, default=4e-3, help="Initial AdamW learning rate (default: 4e-3)")
+    parser.add_argument("--grad-weight", type=float, default=0.65, help="2D spatial gradient acuity weight (default: 0.65)")
+    parser.add_argument("--ssim-weight", type=float, default=0.15, help="2D SSIM structural weight (default: 0.15)")
+    parser.add_argument("--halo-weight", type=float, default=0.45, help="Asymmetric OLED bright-halo penalty weight (default: 0.45)")
+    parser.add_argument("--energy-weight", type=float, default=1.25, help="Linear-nit per-tile energy conservation weight (default: 1.25)")
+    parser.add_argument("--fn-name", default="RunModelB_Fast9", help="Exported HLSL function name (RunModelA_Fast9 or RunModelB_Fast9)")
+    parser.add_argument("--out", default="", help="Output HLSL file (only for single --arch; default: exported_<arch>_hlsl.txt)")
+    parser.add_argument("--base-seed", type=int, default=42, help="Base random seed")
+    args = parser.parse_args()
+
+    if not os.path.exists(args.data):
+        print(f"Dataset not found: {args.data}\nRun `python prepare_hdr_dataset.py` first.", file=sys.stderr)
+        sys.exit(1)
+
+    data = np.load(args.data)
+    if "blur_u16" not in data:
+        print(
+            f"ERROR: {args.data} is an older 1D patch file. Re-run the updated `python prepare_hdr_dataset.py` "
+            "to generate 2D spatial tiles (`dataset/tiles_stationary.npz`).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else " (tip: install CUDA PyTorch for ~10x speedup)"))
+
+    blur_all = data["blur_u16"].astype(np.float32) * (1.0 / 65535.0)
+    gt_all   = data["gt_u16"].astype(np.float32)   * (1.0 / 65535.0)
+    n_total  = blur_all.shape[0]
+    tile_sz  = gt_all.shape[1]
+    n_val    = max(128, n_total // 10)
+    n_tr     = n_total - n_val
+
+    print(f"Loaded {n_total:,} 2D HDR tiles ({tile_sz}x{tile_sz} -> {n_total * tile_sz * tile_sz:,} pixels; {n_tr:,} train / {n_val:,} val)")
+
+    blur_tr = torch.from_numpy(blur_all[:n_tr])
+    gt_tr   = torch.from_numpy(gt_all[:n_tr]).unsqueeze(1)
+    blur_va = torch.from_numpy(blur_all[n_tr:]).to(device)
+    gt_va   = torch.from_numpy(gt_all[n_tr:]).unsqueeze(1).to(device)
+
+    with torch.no_grad():
+        f_va, p4_va, max_va, min_va = extract_d4_features_2d(blur_va)
+    del blur_va
+
+    ssim_win = make_ssim_window(device)
+    archs = ["fast9", "hq9"] if args.arch == "both" else [args.arch]
+
+    results = []
+    for arch in archs:
+        out_path = args.out if (args.out and len(archs) == 1) else f"exported_{arch}_hlsl.txt"
+        res = train_architecture(
+            arch, blur_tr, gt_tr, f_va, p4_va, gt_va, max_va, min_va, ssim_win, device, args, out_path
+        )
+        results.append(res)
+
+    print("\n======================= Final Summary =======================")
+    for r in results:
+        m = r["metrics"]
+        print(
+            f"  {r['arch']:5s} (9->{r['hidden']}->{r['hidden']}->1, {r['fmas']:3d} FMAs) | "
+            f"val={r['val_loss']:.5f} | MAE {r['gain_pct']:+5.1f}% | SSIM={m['ssim']:.4f} | "
+            f"bright_ov={m['bright_ov']:.5f} | flat={m['flat_max']:.5f} | -> {r['out']}"
+        )
+    print(f"\nDrop-in usage: Paste {args.fn_name}() from either file over the matching function in Shaders/Neural_Sharpen_HDR.fx!")
+    print("               (Set NEURAL_SHARPEN_MODEL=0 in ReShade to toggle live vs Barbatos Model A!)")
 
 
 if __name__ == "__main__":

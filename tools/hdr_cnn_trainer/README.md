@@ -37,11 +37,8 @@ python prepare_hdr_dataset.py
 ## 4. Train (2D Spatial Gradient + SSIM + Asymmetric OLED Halo Loss) & Export HLSL
 
 ```powershell
-# High-quality 9->8->8->1 (144 FMAs), 3 seeds, exported into Model B slot for live A/B vs Barbatos Model A:
-python train_hdr_cnn.py --arch hq9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9
-
-# Or ultra-fast 9->4->4->1 (56 FMAs):
-python train_hdr_cnn.py --arch fast9 --seeds 3 --epochs 80 --fn-name RunModelB_Fast9
+# Trains BOTH fast9 (9->4->4->1, 56 FMAs) and hq9 (9->8->8->1, 144 FMAs), 3 seeds each:
+python train_hdr_cnn.py
 ```
 
-Paste `exported_hq9_hlsl.txt` (or `exported_fast9_hlsl.txt`) directly over `RunModelB_Fast9()` in `Shaders/Neural_Sharpen_HDR.fx` and set `NEURAL_SHARPEN_MODEL=0` in ReShade to toggle live between **Model A (Barbatos)** and **Model B (your HDR-native model)**!
+Outputs `exported_fast9_hlsl.txt` and `exported_hq9_hlsl.txt` with a side-by-side validation summary. Paste `RunModelB_Fast9()` from either file directly over `RunModelB_Fast9()` in `Shaders/Neural_Sharpen_HDR.fx` and set `NEURAL_SHARPEN_MODEL=0` in ReShade to toggle live between **Model A (Barbatos)** and **Model B (your HDR-native model)**!
