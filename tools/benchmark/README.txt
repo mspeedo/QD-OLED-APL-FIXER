@@ -17,7 +17,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
   - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained. A gentle additional 1.2-3.2 m left shoulder (tapered by terrain masks) restores relief without closing the skyline.
   - A continuous distant granite range spans the left skyline, joining the original massif (x=-103 m, z=112 m) with outer-left and inner-left ridges using a smooth terrain envelope. The existing 25-45 m peak-rise scale, central meadow and foreground remain open. It uses the same detailed rock material and continuous terrain geometry, without protruding rock instances.
-  - Static daylight is the default in interactive and automated mode. Other camera and lighting presets remain selectable.
+  - Static daylight is the default in interactive and automated mode. The sole moving camera is a smooth, horizontal figure-eight pan: fixed eye, no roll, 12-second loop, about +/-39 degrees yaw and +/-9 degrees pitch around the static view. Select with C or --camera pan (figure-eight and old apl-sweep/sweep aliases also work).
   - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
@@ -46,14 +46,14 @@ Quick Start
 3. Double-click `BenchmarkHost.exe` for interactive 3D HDR landscape visual
    testing & ReShade setup (120 FPS cap).
 4. Double-click `run_bench.bat` to run the automated benchmark in HDR10 PQ at
-   3440x1440 @ 120 FPS with continuous camera pan.
+   3440x1440 @ 120 FPS with a static daylight camera by default.
 
 Interactive Hotkeys (BenchmarkHost.exe without --bench)
 -------------------------------------------------------
   Home    Open / close ReShade overlay
   F11     Toggle borderless fullscreen
-  Space   Pause / resume camera pan
-  C       Cycle camera mode: Pan -> APL-Sweep -> Static
+  Space   Pause / resume scene animation
+  C       Toggle camera mode: Static <-> Figure-eight pan
   1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
   T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
   O       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
@@ -67,7 +67,7 @@ CLI Arguments for run_bench.bat
 Examples:
   run_bench.bat pq 3440 1440 120 pan sunset high
   run_bench.bat pq 3440 1440 120 static sunset high
-  run_bench.bat pq 3440 1440 120 apl-sweep sunset high
+  run_bench.bat pq 3440 1440 120 figure-eight sunset high
   run_bench.bat scrgb 3440 1440 120 pan daylight high
   run_bench.bat pq 3840 2160 120 pan night medium
   run_bench.bat pq 3440 1440 120 pan daylight high 1600
@@ -75,7 +75,7 @@ Examples:
 Extra BenchmarkHost.exe Flags (for custom CLI runs)
 ---------------------------------------------------
   --peak-nits 100..10000          HDR output peak in nits (default: 1300; PQ and scRGB only)
-  --camera pan|apl-sweep|static   Camera motion mode (default: static)
+  --camera pan|static             Camera motion mode (default: static)
   --lighting sunset|daylight|night Lighting preset (default: daylight)
   --quality low|medium|high       Tree/grass instance density & cloud steps (default: high)
   --no-taa                        Disable Halton depth-reprojected TAA

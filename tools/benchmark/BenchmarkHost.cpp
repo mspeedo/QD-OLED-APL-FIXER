@@ -18,7 +18,7 @@
 //
 // Interactive hotkeys (double-click without --bench):
 //   Home = ReShade overlay | F11 = Fullscreen | Space = Pause/Resume pan
-//   C = Camera (Pan / APL-Sweep / Static)     | 1/2/3 = Sunset / Daylight / Night
+//   C = Camera (Figure-eight / Static)     | 1/2/3 = Sunset / Daylight / Night
 //   T = Toggle real TAA | O = Toggle GTAO + Contact Shadows | B = Toggle Bloom | Q = Quality (High/Med/Low)
 //
 // Builds with: cl /nologo /O2 /EHsc /W3 /std:c++17 BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
@@ -359,7 +359,7 @@ struct WindowState
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
-    int cameraMode = 2;
+    int cameraMode = 1;
     int lightingMode = 1;
     int qualityMode = 2;
     bool titleDirty = false;
@@ -3102,7 +3102,7 @@ static void EnableNativeDpiAwareness()
     SetProcessDPIAware();
 }
 
-static const wchar_t *CameraLabel(int m)   { return (m == 1) ? L"APL-Sweep" : ((m == 2) ? L"Static" : L"Pan"); }
+static const wchar_t *CameraLabel(int m)   { return m == 1 ? L"Static" : L"Figure-eight"; }
 static const wchar_t *LightingLabel(int m) { return (m == 1) ? L"Daylight" : ((m == 2) ? L"Night" : L"Sunset"); }
 static const wchar_t *QualityLabel(int m)  { return (m == 0) ? L"Low" : ((m == 1) ? L"Med" : L"High"); }
 
@@ -3168,7 +3168,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == 'J') { st->freezeJitter = !st->freezeJitter; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
-            if (wParam == 'C')      { st->cameraMode = (st->cameraMode + 1) % 3; st->titleDirty = true; return 0; }
+            if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->titleDirty = true; return 0; }
             if (wParam == '1')      { st->lightingMode = 0; st->titleDirty = true; return 0; }
             if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
             if (wParam == '3')      { st->lightingMode = 2; st->titleDirty = true; return 0; }
@@ -3183,7 +3183,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static int ParseCameraMode(const std::string &s)   { return (s == "apl-sweep" || s == "sweep") ? 1 : ((s == "static" || s == "still") ? 2 : 0); }
+// "pan", "figure-eight" and legacy "apl-sweep"/"sweep" select the same loop.
+static int ParseCameraMode(const std::string &s)   { return (s == "static" || s == "still") ? 1 : 0; }
 static int ParseLightingMode(const std::string &s) { return (s == "daylight" || s == "day") ? 1 : ((s == "night" || s == "dark") ? 2 : 0); }
 static int ParseQualityMode(const std::string &s)  { return (s == "low") ? 0 : ((s == "medium" || s == "med") ? 1 : 2); }
 
@@ -3275,30 +3276,27 @@ static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFl
 static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt)
 {
     const float TAU = 6.2831853f;
-    float baseX = -3.0f, baseZ = -24.0f;
-    float eyeY = std::max(TerrainHeightCPU(baseX, baseZ) + 2.35f, 4.6f);
+    const float baseX = -3.0f, baseZ = -24.0f;
+    const float eyeY = std::max(TerrainHeightCPU(baseX, baseZ) + 2.35f, 4.6f);
+    eye = { baseX, eyeY, baseZ };
 
-    if (cameraMode == 2)
+    if (cameraMode == 1)
     {
-        eye    = { baseX, eyeY, baseZ };
         lookAt = { 2.5f, eyeY - 0.5f, 20.0f };
+        return;
     }
-    else if (cameraMode == 1)
-    {
-        float ph = Fract(timeSec / 12.0f) * TAU;
-        float yaw = std::sin(ph) * 1.10f, pitch = -0.14f + 0.34f * (0.5f - 0.5f * std::cos(ph));
-        eye = { baseX + std::sin(ph * 0.5f) * 2.5f, eyeY, baseZ };
-        Vec3 dir = { std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) };
-        lookAt = eye + dir * 32.0f;
-    }
-    else
-    {
-        float ph = timeSec * (TAU / 8.5f);
-        float yaw = std::sin(ph) * 0.82f, pitch = -0.02f + 0.07f * std::sin(ph * 2.0f + 0.4f);
-        eye = { baseX, eyeY, baseZ };
-        Vec3 dir = { std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) };
-        lookAt = eye + dir * 32.0f;
-    }
+
+    // A horizontal figure eight in angular space (Gerono lemniscate).
+    // Fixed eye position, zero roll, and a 12-second periodic path with
+    // continuous velocity at the crossover and loop seam. Center matches
+    // the static camera, so both lobes traverse the existing landscape.
+    const float ph = Fract(timeSec / 12.0f) * TAU;
+    const float centerYaw = std::atan2(2.5f-baseX,20.0f-baseZ);
+    const float centerPitch = std::atan2(-0.5f,std::sqrt((2.5f-baseX)*(2.5f-baseX)+(20.0f-baseZ)*(20.0f-baseZ)));
+    const float yaw = centerYaw + 0.68f * std::sin(ph);
+    const float pitch = centerPitch + 0.16f * std::sin(2.0f*ph);
+    Vec3 dir = { std::sin(yaw)*std::cos(pitch), std::sin(pitch), std::cos(yaw)*std::cos(pitch) };
+    lookAt = eye + dir*32.0f;
 }
 
 // ============================================================================
