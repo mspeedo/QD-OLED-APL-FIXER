@@ -21,7 +21,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
-  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.62-0.88 m near, 0.82-1.08 m mid, 1.00-1.35 m far), with smooth spatial transitions. Bloom diameter is unchanged. Denser procedural patches and wider meadow coverage increase flower abundance while retaining natural variation. All instances are rendered at the original high quality.
+  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.48-0.82 m near, 0.68-1.02 m mid, 0.85-1.28 m far), with smooth spatial transitions. Bloom diameter is unchanged. Flowers grow in irregular colonies of 1-3 stems with coherent species/color patches, varied heights and natural lean. All instances are rendered at the original high quality.
   - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
@@ -154,3 +154,12 @@ TAA skips depth reprojection when the unjittered view matrix is identical to the
 previous frame, retaining the temporal filter and all neighborhood samples.
 AO-disabled mode skips both AO passes; animation-paused frames reuse identical
 shadow maps until lighting or animation time changes.
+
+Vegetation tiles cull only fully clipped grass/flower groups in each camera or
+light frustum, using conservative wind/lean-expanded bounds. Visible groups
+use full geometry and merged contiguous instance ranges. Flower stem heights
+are precomputed on CPU. Static TAA samples the exact history texel at its
+pixel center (the Catmull-Rom kernel reduces to that texel); moving TAA is
+unchanged. GTAO uses the equivalent squared-distance falloff and contact rays
+stop early only when their maximum possible remaining contribution cannot
+exceed the best hit. No AO, shadow or cloud sample counts are reduced.

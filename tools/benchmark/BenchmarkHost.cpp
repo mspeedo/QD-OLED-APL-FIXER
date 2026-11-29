@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1348,24 +1349,24 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
     float3 p = v.pos * v.posScale.w;
-    // Match the three existing grass height bands using a fixed scene origin,
-    // not the moving camera. Stretch stems, never the flower heads or widths.
-    float dist = length(v.posScale.xz - float2(-3.0, -24.0));
-    float mid = smoothstep(13.0, 34.0, dist);
-    float distant = smoothstep(60.0, 100.0, dist);
     float variation = saturate(v.rotTint.y);
-    float targetHeight = lerp(lerp(0.62, 0.88, variation), lerp(0.82, 1.08, variation), mid);
-    targetHeight = lerp(targetHeight, lerp(1.00, 1.35, variation), distant);
+    float targetHeight = v.rotTint.w; // precomputed per stem on CPU
     float species = fmod(v.rotTint.z,3.0);
     float baseHeight = (species < 0.5 ? 0.58 : (species < 1.5 ? 0.52 : 0.62)) * v.posScale.w;
     float stemStretch = max(1.0, targetHeight / max(baseHeight, 0.001));
     float bend = saturate(v.meta.x);
     p.y += bend * baseHeight * (stemStretch - 1.0);
+    // A fixed random lean rotates the entire stem and bloom about its root,
+    // breaking the uniformly upright appearance while keeping the head rigid.
+    float lean = lerp(-0.24,0.32,variation);
+    float lc=cos(lean), ls=sin(lean);
+    p.xy=float2(p.x*lc+p.y*ls,p.y*lc-p.x*ls);
     float3 r = float3(p.x*c-p.z*s,p.y,p.x*s+p.z*c);
     float3 localN = v.norm;
     if (v.meta.y < 0.5) localN.y /= stemStretch;
+    localN.xy=float2(localN.x*lc+localN.y*ls,localN.y*lc-localN.x*ls);
     N = normalize(float3(localN.x*c-localN.z*s,localN.y,localN.x*s+localN.z*c));
-    float wind = 0.06*sin(g_CamPos.w*2.2+v.rotTint.w+v.posScale.x*0.23)
+    float wind = 0.06*sin(g_CamPos.w*2.2+variation*6.2831853+v.posScale.x*0.23)
                + 0.035*sin(g_CamPos.w*3.7+v.posScale.z*0.17);
     r.x += wind*bend*bend*v.posScale.w;
     r.z += wind*bend*bend*v.posScale.w*0.45;
@@ -1500,6 +1501,7 @@ float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
     float worldRadius = clamp(0.85 + z0 * 0.032, 0.85, 2.8);
     float maxScreenPx = clamp((worldRadius * g_ScreenParams.y * 0.65) / max(z0, 0.5), 6.0, 44.0);
     float occSum = 0.0;
+    float invRadius2=1.0/(worldRadius*worldRadius);
     [unroll]
     for (int sl = 0; sl < 3; ++sl)
     {
@@ -1521,8 +1523,7 @@ float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
                 float3 diff = ReconstructWorldPos(suv, ds) - wp0;
                 float len2 = dot(diff, diff);
                 float invL = rsqrt(max(len2, 1e-6));
-                float dist = len2 * invL;
-                float falloff = saturate(1.0 - (dist / worldRadius) * (dist / worldRadius));
+                float falloff = saturate(1.0 - len2 * invRadius2);
                 float nd = dot(N, diff * invL);
                 maxH = max(maxH, saturate((nd - 0.14) / 0.86) * falloff);
             }
@@ -1554,6 +1555,7 @@ float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
         for (int k = 0; k < 16; ++k)
         {
             float t = (float(k) + rnd2) * (1.0 / 16.0);
+            if(shadowHit>=1.0-t*t) break;
             float2 ruv = lerp(uvStart, uvEnd, t);
             if (ruv.x <= 0.001 || ruv.x >= 0.999 || ruv.y <= 0.001 || ruv.y >= 0.999) break;
             float rZ = lerp(zStart, zEnd, t);
@@ -1711,7 +1713,12 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
     }
     m1 *= (1.0 / 9.0); m2 *= (1.0 / 9.0);
     float3 sigma = sqrt(max(m2 - m1 * m1, 0.0.xxx));
-    float3 histTM = clamp(RGBToYCoCg(SampleHistoryCatmullRom(prevUV)), m1 - sigma * 1.10, m1 + sigma * 1.10);
+    float3 history;
+    [branch] if(g_TestParams.y>0.5)
+        history=TonemapTAA(g_PostTex1.Load(int3(int2(i.pos.xy),0)).rgb);
+    else
+        history=SampleHistoryCatmullRom(prevUV);
+    float3 histTM = clamp(RGBToYCoCg(history), m1 - sigma * 1.10, m1 + sigma * 1.10);
     float3 currTM = RGBToYCoCg(TonemapTAA(currNits));
     float alpha = lerp(0.11, 0.24, saturate(length(velUV * g_ScreenParams.xy) * 0.08));
     return float4(max(InvTonemapTAA(max(YCoCgToRGB(lerp(histTM, currTM, alpha)), 0.0.xxx)), 0.0.xxx), 1.0);
@@ -3085,29 +3092,43 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
         if (sc.farGrass.size() >= 120000) break;
     }
 
-    // Scatter natural species patches over dry grassy terrain. Randomized order
-    // makes the population cap sample the whole meadow, not just one edge.
+    // Organic colony patches: irregular local density and coherent color
+    // families, with several small companion stems rather than a visible grid.
     for(int gz=0;gz<263;++gz)for(int gx=-125;gx<=110;++gx)
     {
         float r0=Hash21CPU(gx*2.71f+3.1f,gz*1.93f+8.4f),r1=Hash21CPU(gx*4.21f+9.7f,gz*3.17f+2.4f);
-        float x=gx*0.85f+(r0-0.5f)*0.80f,z=-17.0f+gz*0.85f+(r1-0.5f)*0.80f;
-        float mask=FrontMeadowMaskCPU(x,z);
-        if(z>224 || x>80 || (z>40 && mask<0.22f))continue;
-        float patch=FbmCPU(x*0.11f+7.3f,z*0.11f+21.4f,3);
-        if(Hash21CPU(x*8.3f+2,z*6.7f)>SmoothstepF(0.28f,0.62f,patch)*0.94f)continue;
-        float y=TerrainHeightCPU(x,z);
-        if(y<0.45f||y>17.0f||TerrainNormalCPU(x,z).y<0.78f)continue;
-        float speciesPatch=FbmCPU(x*0.055f+19.1f,z*0.055f+3.7f,3);
-        int species=speciesPatch<0.38f?0:(speciesPatch<0.54f?1:2);
-        if(r1>0.88f)species=(species+1)%3;
-        float dist=std::sqrt((x-camX)*(x-camX)+(z-camZ)*(z-camZ));
-        GrassInstance g={};
-        g.posScale[0]=x;g.posScale[1]=y-0.04f;g.posScale[2]=z;
-        g.posScale[3]=LerpF(0.62f,0.92f,r0)*LerpF(1.0f,1.12f,SmoothstepF(20.0f,75.0f,dist));
-        g.rotTint[0]=r0*6.2831853f;g.rotTint[1]=Hash21CPU(x+31.7f,z+17.9f);
-        bool vivid = Hash21CPU(x*1.17f+23.1f,z*1.91f+9.7f) < 0.36f;
-        g.rotTint[2]=static_cast<float>(species+(vivid?3:0));g.rotTint[3]=r1*6.2831853f;
-        sc.flowers[species].push_back(g);
+        float cx=gx*0.85f+(r0-0.5f)*0.84f,cz=-17.0f+gz*0.85f+(r1-0.5f)*0.84f;
+        float patch=FbmCPU(cx*0.085f+7.3f,cz*0.085f+21.4f,3);
+        float local=FbmCPU(cx*0.32f+17.2f,cz*0.32f+4.6f,2);
+        float density=SmoothstepF(0.33f,0.63f,patch)*SmoothstepF(0.20f,0.60f,local);
+        if(Hash21CPU(cx*8.3f+2,cz*6.7f)>density*0.82f)continue;
+        int stems=1+(r0>0.40f?1:0)+(r1>0.65f?1:0);
+        float speciesPatch=FbmCPU(cx*0.055f+19.1f,cz*0.055f+3.7f,3);
+        int colonySpecies=speciesPatch<0.38f?0:(speciesPatch<0.54f?1:2);
+        bool colonyVivid=Hash21CPU(std::floor(cx/3.5f)+23.1f,std::floor(cz/3.5f)+9.7f)<0.36f;
+        for(int k=0;k<stems;++k)
+        {
+            float seed=Hash21CPU(cx*3.7f+k*13.1f,cz*4.3f+k*7.9f);
+            float seed2=Hash21CPU(cx*5.3f+k*4.7f,cz*1.7f+k*17.3f);
+            float angle=seed*6.2831853f, radius=k==0?0.0f:LerpF(0.14f,0.34f,seed2);
+            float x=cx+radius*std::cos(angle),z=cz+radius*std::sin(angle);
+            float mask=FrontMeadowMaskCPU(x,z);
+            if(z>224 || x>80 || (z>40 && mask<0.22f))continue;
+            float y=TerrainHeightCPU(x,z);
+            if(y<0.45f||y>17.0f||TerrainNormalCPU(x,z).y<0.78f)continue;
+            int species=seed2>0.93f?(colonySpecies+1)%3:colonySpecies;
+            float dist=std::sqrt((x-camX)*(x-camX)+(z-camZ)*(z-camZ));
+            GrassInstance g={};
+            g.posScale[0]=x;g.posScale[1]=y-0.08f;g.posScale[2]=z;
+            g.posScale[3]=LerpF(0.55f,0.94f,seed)*LerpF(1.0f,1.12f,SmoothstepF(20.0f,75.0f,dist));
+            g.rotTint[0]=angle;g.rotTint[1]=Hash21CPU(x+31.7f,z+17.9f);
+            g.rotTint[2]=static_cast<float>(species+(colonyVivid?3:0));
+            // Bake the stem height once, not for every vertex in every pass.
+            float mid=SmoothstepF(13.0f,34.0f,dist), distant=SmoothstepF(60.0f,100.0f,dist);
+            float v=g.rotTint[1];
+            g.rotTint[3]=LerpF(LerpF(LerpF(0.48f,0.82f,v),LerpF(0.68f,1.02f,v),mid),LerpF(0.85f,1.28f,v),distant);
+            sc.flowers[species].push_back(g);
+        }
     }
     for(auto &flowers:sc.flowers){
         std::sort(flowers.begin(),flowers.end(),[](const GrassInstance &a,const GrassInstance &b){return a.rotTint[1]<b.rotTint[1];});
@@ -3345,6 +3366,51 @@ static bool TreeIntersects(const TreeSphere& s,const std::array<CullPlane,6>& pl
 {
     for(const auto& p:planes)
         if(p.x*s.center.x+p.y*s.center.y+p.z*s.center.z+p.w < -s.radius*p.normalLength) return false;
+    return true;
+}
+
+struct VegetationTile
+{
+    UINT first,count;
+    Vec3 center,extent;
+};
+static std::vector<VegetationTile> BuildVegetationTiles(std::vector<GrassInstance>& instances,float cellSize,float radiusScale,float heightScale,bool flowers=false)
+{
+    auto key=[&](const GrassInstance& a){
+        return std::make_pair(int(std::floor(a.posScale[2]/cellSize)),int(std::floor(a.posScale[0]/cellSize)));
+    };
+    std::stable_sort(instances.begin(),instances.end(),[&](const GrassInstance& a,const GrassInstance& b){return key(a)<key(b);});
+    std::vector<VegetationTile> tiles;
+    for(size_t first=0;first<instances.size();)
+    {
+        size_t last=first;
+        auto cell=key(instances[first]);
+        Vec3 mn={1e9f,1e9f,1e9f},mx={-1e9f,-1e9f,-1e9f};
+        while(last<instances.size() && key(instances[last])==cell)
+        {
+            const auto& a=instances[last++];
+            float s=std::fabs(a.posScale[3]);
+            // Grass card width plus maximum wind displacement; flowers
+            // include stem lean, leaves, bloom and animation at full height.
+            float radius=radiusScale*s+(flowers?0.70f:0.05f);
+            float h=flowers?std::max(a.rotTint[3],0.62f*s)+0.30f:heightScale*s+0.05f;
+            mn.x=std::min(mn.x,a.posScale[0]-radius);mx.x=std::max(mx.x,a.posScale[0]+radius);
+            mn.z=std::min(mn.z,a.posScale[2]-radius);mx.z=std::max(mx.z,a.posScale[2]+radius);
+            mn.y=std::min(mn.y,a.posScale[1]-0.30f*s-0.10f);mx.y=std::max(mx.y,a.posScale[1]+h);
+        }
+        tiles.push_back({static_cast<UINT>(first),static_cast<UINT>(last-first),
+                         (mn+mx)*0.5f,(mx-mn)*0.5f});
+        first=last;
+    }
+    return tiles;
+}
+static bool TileIntersects(const VegetationTile& t,const std::array<CullPlane,6>& planes)
+{
+    for(const auto& p:planes)
+    {
+        float radius=std::fabs(p.x)*t.extent.x+std::fabs(p.y)*t.extent.y+std::fabs(p.z)*t.extent.z;
+        if(p.x*t.center.x+p.y*t.center.y+p.z*t.center.z+p.w < -radius-0.02f*p.normalLength)return false;
+    }
     return true;
 }
 
@@ -3714,6 +3780,11 @@ int main(int argc, char **argv)
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
     SceneInstances inst = GenerateSceneInstances(TreeCrownRadius(bhV), TreeCrownRadius(bfV));
+    const auto nearGrassTiles=BuildVegetationTiles(inst.nearGrass,4.0f,1.25f,1.0f);
+    const auto midGrassTiles=BuildVegetationTiles(inst.midGrass,8.0f,1.35f,1.0f);
+    const auto farGrassTiles=BuildVegetationTiles(inst.farGrass,12.0f,1.35f,1.0f);
+    std::array<std::vector<VegetationTile>,3> flowerTiles;
+    for(int f=0;f<3;++f)flowerTiles[f]=BuildVegetationTiles(inst.flowers[f],8.0f,0.55f,1.0f,true);
     std::array<ComPtr<ID3D11Buffer>,3> vbFlower,ibFlower,vbFlowerInst;
     std::array<UINT,3> flowerIndexCount={};
     for(int f=0;f<3;++f){
@@ -4136,9 +4207,6 @@ int main(int argc, char **argv)
 
         // Always draw the complete high-quality instance populations.
         UINT nBld = static_cast<UINT>(inst.boulders.size());
-        UINT nNG  = static_cast<UINT>(inst.nearGrass.size());
-        UINT nMG  = static_cast<UINT>(inst.midGrass.size());
-        UINT nFG  = static_cast<UINT>(inst.farGrass.size());
 
         ID3D11Buffer *cbs[1] = { cb.Get() };
         ID3D11SamplerState *samps[3] = { sampAniso.Get(), sampLinear.Get(), sampShadow.Get() };
@@ -4180,7 +4248,27 @@ int main(int argc, char **argv)
             draw(inst.broadHero,heroSpheres,vbBH.Get(),ibBH.Get(),static_cast<UINT>(bhI.size()),vbBHI.Get(),vbHeroVisible.Get());
             draw(inst.broadFar,farSpheres,vbBF.Get(),ibBF.Get(),static_cast<UINT>(bfI.size()),vbBFI.Get(),vbFarVisible.Get());
         };
-        auto drawFlowers=[&](bool shadow){
+        // Merge contiguous visible tiles into a single instance range;
+        // no per-frame instance upload, density reduction or distance LOD.
+        auto drawTiles=[&](UINT indexCount,const std::vector<VegetationTile>& tiles,const std::array<CullPlane,6>& planes){
+            UINT first=0,count=0;
+            for(const auto& tile:tiles)
+            {
+                if(TileIntersects(tile,planes))
+                {
+                    if(!count)first=tile.first;
+                    count+=tile.count;
+                }
+                else if(count)
+                {
+                    context->DrawIndexedInstanced(indexCount,count,0,0,first);
+                    count=0;
+                }
+            }
+            if(count)context->DrawIndexedInstanced(indexCount,count,0,0,first);
+        };
+        const auto cameraPlanes=MakeCullPlanes(vpJit), nearPlanes=MakeCullPlanes(lightVPNear), farPlanes=MakeCullPlanes(lightVPFar);
+        auto drawFlowers=[&](bool shadow,const std::array<CullPlane,6>& planes){
             context->IASetInputLayout(ilFlower.Get());
             context->VSSetShader(shadow?vsFlowerSh.Get():vsFlower.Get(),nullptr,0);
             context->PSSetShader(shadow?nullptr:psFlower.Get(),nullptr,0);
@@ -4191,7 +4279,7 @@ int main(int argc, char **argv)
                 ID3D11Buffer *buffers[2]={vbFlower[f].Get(),vbFlowerInst[f].Get()};
                 context->IASetVertexBuffers(0,2,buffers,strides,offs);
                 context->IASetIndexBuffer(ibFlower[f].Get(),DXGI_FORMAT_R32_UINT,0);
-                context->DrawIndexedInstanced(flowerIndexCount[f],count,0,0,0);
+                drawTiles(flowerIndexCount[f],flowerTiles[f],planes);
             }
         };
 
@@ -4228,7 +4316,7 @@ int main(int argc, char **argv)
                 context->IASetInputLayout(ilGrass.Get()); context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
                 context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
                 context->VSSetShader(vsGrassSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-                context->DrawIndexedInstanced(static_cast<UINT>(ngI.size()), nNG, 0, 0, 0);
+                drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,nearPlanes);
             }
             {
                 ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
@@ -4241,7 +4329,7 @@ int main(int argc, char **argv)
                 drawCulledTrees(MakeCullPlanes(lightVPNear));
             }
     
-            drawFlowers(true);
+            drawFlowers(true,nearPlanes);
     
             // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
             fcb.extraParams[2] = 1.0f;
@@ -4277,7 +4365,7 @@ int main(int argc, char **argv)
                 drawCulledTrees(MakeCullPlanes(lightVPFar));
             }
     
-            drawFlowers(true);
+            drawFlowers(true,farPlanes);
             shadowsValid=true;shadowTime=fcb.camPos[3];shadowLighting=winState.lightingMode;
             fcb.extraParams[2]=0.0f;
             uploadCB(fcb);
@@ -4337,20 +4425,20 @@ int main(int argc, char **argv)
             context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
             context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
             context->PSSetShader(psNearGrass.Get(), nullptr, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(ngI.size()), nNG, 0, 0, 0);
+            drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,cameraPlanes);
 
             context->PSSetShader(psMidGrass.Get(), nullptr, 0);
             ID3D11Buffer *vbsM[2] = { vbMG.Get(), vbMGI.Get() };
             context->IASetVertexBuffers(0, 2, vbsM, strides, offs);
             context->IASetIndexBuffer(ibMG.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(mgI.size()), nMG, 0, 0, 0);
+            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,cameraPlanes);
 
             ID3D11Buffer *vbsF[2] = { vbMG.Get(), vbFGI.Get() };
             context->IASetVertexBuffers(0, 2, vbsF, strides, offs);
-            context->DrawIndexedInstanced(static_cast<UINT>(mgI.size()), nFG, 0, 0, 0);
+            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,cameraPlanes);
         }
 
-        drawFlowers(false);
+        drawFlowers(false,cameraPlanes);
 
         // --- PASS 2.5a-c: Screen-Space Ray-Traced GTAO + Contact Shadows -> Bilateral Blur -> Composite ---
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
