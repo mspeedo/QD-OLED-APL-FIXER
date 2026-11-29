@@ -347,6 +347,7 @@ struct HostConfig
     bool enableBloom = true;
     bool enableAo = true;
     bool flushL2 = false;
+    bool freezeAnimation = false, freezeJitter = false, patterns = false, hdrStats = false;
 };
 
 struct WindowState
@@ -354,6 +355,7 @@ struct WindowState
     bool benchMode = false;
     bool isFullscreen = false;
     bool paused = false;
+    bool freezeJitter = false, patterns = false, hdrStats = false;
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
@@ -385,6 +387,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
+    float testParams[4]; // x=reference patterns
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -418,6 +421,7 @@ cbuffer FrameCB : register(b0)
     float4 g_JitterParams;
     float4 g_SunScreen;
     float4 g_ExtraParams;
+    float4 g_TestParams;
 };
 
 Texture2D<float4> g_TexGrassAlbedo   : register(t0);
@@ -1409,6 +1413,7 @@ cbuffer FrameCB : register(b0)
     float4 g_JitterParams;
     float4 g_SunScreen;
     float4 g_ExtraParams;
+    float4 g_TestParams;
 };
 
 Texture2D<float4> g_PostTex0 : register(t0);
@@ -1751,6 +1756,56 @@ float3 MapHDRPeak(float3 nits, float peakNits)
     return nits * (mapped / maxRGB);
 }
 
+// Scene RGB and HDR reference patterns use linear BT.2020 primaries.
+// scRGB is extended linear BT.709; negative channels are legal and necessary
+// for wide-gamut colors. Never clamp them in the HDR path.
+float3 BT2020To709(float3 rgb)
+{
+    return float3(dot(rgb,float3(1.660491,-0.587641,-0.072850)),
+                  dot(rgb,float3(-0.124550,1.132900,-0.008349)),
+                  dot(rgb,float3(-0.018151,-0.100579,1.118730)));
+}
+
+float3 ReferenceNits(float2 uv, float2 pixel, float peak)
+{
+    // Four horizontal bands. All values are display-referred, before PQ/scRGB
+    // encoding and deliberately bypass scene TAA, bloom and peak shoulder.
+    float x=saturate(uv.x), y=saturate(uv.y);
+    if(y<0.25)
+    {
+        // Log shadow ramp, midtone ramp, linear highlight ramp, peak steps.
+        if(x<0.25) return (x<0.012?0.0:0.01*pow(1000.0,saturate(x*4.0))).xxx;
+        if(x<0.50) return lerp(10.0,min(200.0,peak),frac(x*4.0)).xxx;
+        if(x<0.75) return lerp(min(200.0,peak),peak,frac(x*4.0)).xxx;
+        float stepId=min(9.0,floor(frac(x*4.0)*10.0));
+        return (peak*(0.55+0.05*stepId)).xxx;
+    }
+    if(y<0.50)
+    {
+        // One-, two-, four- and eight-pixel neutral checkerboards.
+        float period=exp2(floor(min(x*4.0,3.0)));
+        float check=fmod(floor(pixel.x/period)+floor(pixel.y/period),2.0);
+        return lerp(2.0,y<0.375?min(200.0,peak):peak,check).xxx;
+    }
+    if(y<0.75)
+    {
+        // Six wide-gamut hue strips with saturation and intensity gradients.
+        float sector=min(5.0,floor(x*6.0)), sat=frac(x*6.0);
+        float3 hue=sector<1.0?float3(1,0,0):sector<2.0?float3(1,1,0):
+                   sector<3.0?float3(0,1,0):sector<4.0?float3(0,1,1):
+                   sector<5.0?float3(0,0,1):float3(1,0,1);
+        float level=lerp(min(40.0,peak),peak,saturate((y-0.50)*4.0));
+        return lerp(1.0.xxx,hue,sat)*level;
+    }
+    // Near-white texture patches: progressively smaller local contrast
+    // (20%, 10%, 4%, 1%) at 80-100% of peak, with multiscale detail.
+    float band=min(3.0,floor(x*4.0));
+    float contrast=band<1.0?0.20:band<2.0?0.10:band<3.0?0.04:0.01;
+    float detail=0.5+0.25*sin(pixel.x*0.21)*cos(pixel.y*0.17)
+                    +0.15*sin(pixel.x*0.83+pixel.y*0.49);
+    return (peak*(1.0-contrast*saturate(detail))).xxx;
+}
+
 float4 PSPresent(FullscreenPSIn i) : SV_Target
 {
     float3 nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
@@ -1758,10 +1813,12 @@ float4 PSPresent(FullscreenPSIn i) : SV_Target
         nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * 0.40;
 
     int modeId = int(g_SunColorNits.w + 0.5);
-    if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
+    if (g_TestParams.x > 0.5)
+        nits = ReferenceNits(i.uv,i.pos.xy,modeId==0?100.0:g_ExtraParams.w);
+    else if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
     if (modeId == 2)      return float4(LinearToPQ(nits / 10000.0), 1.0);
-    else if (modeId == 1) return float4(nits / 80.0, 1.0);
-    else                  return float4(LinearToSRGB(ACESFilm(nits / 200.0)), 1.0);
+    else if (modeId == 1) return float4(BT2020To709(nits) / 80.0, 1.0);
+    else                  return float4(LinearToSRGB(ACESFilm(max(BT2020To709(nits),0.0.xxx) / 200.0)), 1.0);
 }
 )HLSL";
 
@@ -3052,13 +3109,14 @@ static const wchar_t *QualityLabel(int m)  { return (m == 0) ? L"Low" : ((m == 1
 static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
 {
     if (st.benchMode) return;
-    wchar_t buf[256];
+    wchar_t buf[384];
     std::swprintf(
-        buf, 256,
-        L"QD-OLED 3D HDR Landscape [%s%s | %s | Q:%s | TAA:%s | AO:%s | Bloom:%s] - Home:ReShade F11:FS Space:Pause C:Cam 1-3:Light T:TAA O:AO B:Bloom Q:Qual",
+        buf, 384,
+        L"QD-OLED HDR [%s%s | %s | Q:%s | TAA:%s | AO:%s | Bloom:%s | Jitter:%s | Patterns:%s] - F:Freeze J:Jitter P:Patterns H:Stats",
         CameraLabel(st.cameraMode), st.paused ? L"(Paused)" : L"",
         LightingLabel(st.lightingMode), QualityLabel(st.qualityMode),
-        st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF");
+        st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
+        st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -3106,6 +3164,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
             if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
+            if (wParam == 'F') { bool freeze = !(st->paused && st->freezeJitter); st->paused = freeze; st->freezeJitter = freeze; st->titleDirty = true; return 0; }
+            if (wParam == 'J') { st->freezeJitter = !st->freezeJitter; st->titleDirty = true; return 0; }
+            if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
+            if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'C')      { st->cameraMode = (st->cameraMode + 1) % 3; st->titleDirty = true; return 0; }
             if (wParam == '1')      { st->lightingMode = 0; st->titleDirty = true; return 0; }
             if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
@@ -3139,6 +3201,11 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
+        else if (std::strcmp(argv[i], "--freeze") == 0) { cfg.freezeAnimation = true; cfg.freezeJitter = true; }
+        else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
+        else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.freezeJitter = true;
+        else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
+        else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
         else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--height") == 0 && i + 1 < argc)   cfg.height = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--done-file") == 0 && i + 1 < argc) cfg.doneFile = argv[++i];
@@ -3238,6 +3305,67 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
 // 8. MAIN ENTRY POINT
 // ============================================================================
 
+static float DecodePQ10(unsigned int code)
+{
+    double p=std::pow(code/1023.0,1.0/78.84375);
+    return static_cast<float>(10000.0*std::pow(std::max(p-0.8359375,0.0)/std::max(18.8515625-18.6875*p,1e-10),1.0/0.1593017578125));
+}
+
+static float DecodeHalf(uint16_t v)
+{
+    int exp=(v>>10)&31, mant=v&1023;
+    if(exp==31) return 0.0f;
+    float value=exp==0?std::ldexp(float(mant),-24):std::ldexp(float(1024+mant),exp-25);
+    return (v&0x8000)?-value:value;
+}
+
+static void FormatHDRStats(const D3D11_MAPPED_SUBRESOURCE &map,UINT width,UINT height,int mode,float peak,wchar_t *out,size_t outCount)
+{
+    static const auto pq=[](){std::array<float,1024> t={};for(unsigned i=0;i<t.size();++i)t[i]=DecodePQ10(i);return t;}();
+    static const auto half=[](){std::array<float,65536> t={};for(unsigned i=0;i<t.size();++i)t[i]=80.0f*DecodeHalf(static_cast<uint16_t>(i));return t;}();
+    std::array<uint64_t,10001> hist={};
+    uint64_t thresholds[4]={}, nearPeak=0, rgbPeak=0;
+    double sum=0.0; float maxY=0.0f;
+    const uint64_t count=uint64_t(width)*height;
+    for(UINT y=0;y<height;++y)
+    {
+        const auto *row=static_cast<const uint8_t*>(map.pData)+size_t(y)*map.RowPitch;
+        for(UINT x=0;x<width;++x)
+        {
+            float r,g,b,Y,maxRGB;
+            if(mode==2)
+            {
+                uint32_t v=reinterpret_cast<const uint32_t*>(row)[x];
+                r=pq[v&1023];g=pq[(v>>10)&1023];b=pq[(v>>20)&1023];
+                Y=0.2627f*r+0.6780f*g+0.0593f*b;
+                maxRGB=std::max(r,std::max(g,b));
+            }
+            else
+            {
+                const uint16_t *v=reinterpret_cast<const uint16_t*>(row)+size_t(x)*4;
+                r=half[v[0]];g=half[v[1]];b=half[v[2]];
+                Y=0.2126f*r+0.7152f*g+0.0722f*b;
+                // Return to BT.2020 for a comparable channel-peak statistic.
+                float rr=0.627404f*r+0.329283f*g+0.043313f*b;
+                float gg=0.069097f*r+0.919540f*g+0.011362f*b;
+                float bb=0.016391f*r+0.088013f*g+0.895595f*b;
+                maxRGB=std::max(rr,std::max(gg,bb));
+            }
+            Y=std::max(Y,0.0f);sum+=Y;maxY=std::max(maxY,Y);
+            ++hist[static_cast<size_t>(std::min(10000.0f,Y))];
+            thresholds[0]+=Y>=400.0f; thresholds[1]+=Y>=800.0f;
+            thresholds[2]+=Y>=1000.0f; thresholds[3]+=Y>=1200.0f;
+            nearPeak+=Y>=0.98f*peak; rgbPeak+=maxRGB>=0.98f*peak;
+        }
+    }
+    auto percentile=[&](double p){uint64_t total=0,target=static_cast<uint64_t>(std::ceil(p*count));
+        for(size_t i=0;i<hist.size();++i){total+=hist[i];if(total>=target)return double(i);}return 10000.0;};
+    const double factor=100.0/std::max<uint64_t>(1,count),avg=sum/std::max<uint64_t>(1,count);
+    std::swprintf(out,outCount,L"HOST HDR (pre-ReShade) | Peak %.0f nits\nAPL %.2f%% (mean / peak) | Mean %.1f | Max Y %.1f nits\nP95 %.0f | P99 %.0f nits (1-nit bins)\n>=400: %.2f%% | >=800: %.2f%% | >=1000: %.2f%% | >=1200: %.2f%%\nNear peak (98%%): Y %.2f%% | max RGB %.2f%%",
+        peak,avg*100.0/peak,avg,double(maxY),percentile(0.95),percentile(0.99),
+        thresholds[0]*factor,thresholds[1]*factor,thresholds[2]*factor,thresholds[3]*factor,nearPeak*factor,rgbPeak*factor);
+}
+
 int main(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
@@ -3326,6 +3454,10 @@ int main(int argc, char **argv)
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
+    winState.paused = cfg.freezeAnimation;
+    winState.freezeJitter = cfg.freezeJitter;
+    winState.patterns = cfg.patterns;
+    winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
     UpdateInteractiveTitle(hwnd, winState);
     ShowWindow(hwnd, SW_SHOW);
@@ -3727,6 +3859,7 @@ int main(int argc, char **argv)
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     int taaWriteIdx = 0;
+    bool lastFreezeJitter = winState.freezeJitter, lastTaaEnabled = winState.enableTaa;
 
     if (cfg.fpsLimit > 0) timeBeginPeriod(1);
 
@@ -3739,6 +3872,14 @@ int main(int argc, char **argv)
         }
     };
 
+    ComPtr<ID3D11Texture2D> statsStaging;
+    bool statsPending=false;
+    ULONGLONG lastStatsTick=0;
+    UINT statsWidth=0,statsHeight=0;
+    // Separate non-activating tool window: no diagnostic text enters the
+    // rendered HDR frame or affects the shader's own APL measurement.
+    HWND statsWindow=nullptr;
+    wchar_t statsText[512]=L"Waiting for HDR frame...";
     while (running)
     {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
@@ -3778,8 +3919,17 @@ int main(int argc, char **argv)
         QueryPerformanceCounter(&curQpc);
         double realDt = std::min(0.1, std::max(0.0, static_cast<double>(curQpc.QuadPart - prevFrameTime.QuadPart) / qpcFreq.QuadPart));
         prevFrameTime = curQpc;
-        if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
-        else if (!winState.paused) animTimeSec += realDt;
+        if (!winState.paused)
+        {
+            if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
+            else animTimeSec += realDt;
+        }
+        if (lastFreezeJitter != winState.freezeJitter || lastTaaEnabled != winState.enableTaa)
+        {
+            resetTaaHistory = true;
+            lastFreezeJitter = winState.freezeJitter;
+            lastTaaEnabled = winState.enableTaa;
+        }
 
         Vec3 sunDir, sunCol, zenith, horizon, fogCol;
         if (winState.lightingMode == 1)
@@ -3820,7 +3970,7 @@ int main(int argc, char **argv)
         Mat4 vpNoJit = MulMat(view, projNoJit);
 
         float jitX = 0.0f, jitY = 0.0f;
-        if (winState.enableTaa)
+        if (winState.enableTaa && !winState.freezeJitter)
         {
             const float *h = kHalton[frameCount & 7u];
             jitX = (h[0] - 0.5f) * (2.0f / static_cast<float>(curW));
@@ -3854,7 +4004,7 @@ int main(int argc, char **argv)
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
         fcb.sunDir[0] = sunDir.x; fcb.sunDir[1] = sunDir.y; fcb.sunDir[2] = sunDir.z; fcb.sunDir[3] = static_cast<float>(winState.lightingMode);
         fcb.sunColorNits[0] = sunCol.x; fcb.sunColorNits[1] = sunCol.y; fcb.sunColorNits[2] = sunCol.z; fcb.sunColorNits[3] = static_cast<float>(modeId);
-        fcb.zenithNits[0]   = zenith.x; fcb.zenithNits[1]   = zenith.y; fcb.zenithNits[2]   = zenith.z; fcb.zenithNits[3]   = winState.enableTaa ? 1.0f : 0.0f;
+        fcb.zenithNits[0]   = zenith.x; fcb.zenithNits[1]   = zenith.y; fcb.zenithNits[2]   = zenith.z; fcb.zenithNits[3]   = (winState.enableTaa && !winState.freezeJitter) ? 1.0f : 0.0f;
         fcb.horizonNits[0]  = horizon.x; fcb.horizonNits[1] = horizon.y; fcb.horizonNits[2] = horizon.z; fcb.horizonNits[3] = winState.enableBloom ? 1.0f : 0.0f;
         fcb.fogNits[0]      = fogCol.x; fcb.fogNits[1]      = fogCol.y; fcb.fogNits[2]      = fogCol.z; fcb.fogNits[3]      = resetTaaHistory ? 1.0f : 0.0f;
         fcb.screenParams[0] = static_cast<float>(curW); fcb.screenParams[1] = static_cast<float>(curH);
@@ -3863,9 +4013,10 @@ int main(int argc, char **argv)
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
         fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
-        fcb.extraParams[1] = static_cast<float>(frameCount & 63u);
+        fcb.extraParams[1] = winState.freezeJitter ? 0.0f : static_cast<float>(frameCount & 63u);
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
+        fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
         uploadCB(fcb);
 
         auto scaleCount = [&](size_t total, float medFrac, float lowFrac) -> UINT {
@@ -4183,6 +4334,68 @@ int main(int argc, char **argv)
             context->CSSetShader(nullptr, nullptr, 0);
         }
 
+        // Optional signal statistics: copy before Present (ReShade runs on
+        // Present), then try a nonblocking map on subsequent frames.
+        // Never allocate/copy/map in automated performance benchmarks.
+        if (!cfg.benchMode && modeId!=0 && winState.hdrStats)
+        {
+            if (!statsWindow)
+            {
+                statsWindow=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,
+                    L"STATIC",statsText,WS_POPUP|WS_BORDER|SS_LEFT,0,0,640,112,hwnd,nullptr,hInst,nullptr);
+            }
+            if(statsPending)
+            {
+                D3D11_MAPPED_SUBRESOURCE map={};
+                HRESULT hr=context->Map(statsStaging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map);
+                if(SUCCEEDED(hr))
+                {
+                    FormatHDRStats(map,statsWidth,statsHeight,modeId,cfg.peakNits,statsText,512);
+                    context->Unmap(statsStaging.Get(),0);
+                    statsPending=false;
+                    if(statsWindow)SetWindowTextW(statsWindow,statsText);
+                }
+                else if(hr!=DXGI_ERROR_WAS_STILL_DRAWING)statsPending=false;
+            }
+            ULONGLONG tick=GetTickCount64();
+            if(!statsPending && tick-lastStatsTick>=1000)
+            {
+                lastStatsTick=tick;
+                ComPtr<ID3D11Texture2D> back;
+                if(SUCCEEDED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back))))
+                {
+                    if(!statsStaging || statsWidth!=curW || statsHeight!=curH)
+                    {
+                        statsStaging.Reset();
+                        D3D11_TEXTURE2D_DESC desc={};back->GetDesc(&desc);
+                        desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.MiscFlags=0;
+                        if(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&statsStaging)))
+                        {statsWidth=desc.Width;statsHeight=desc.Height;}
+                    }
+                    if(statsStaging)
+                    {
+                        context->OMSetRenderTargets(0,nullptr,nullptr);
+                        context->CopyResource(statsStaging.Get(),back.Get());
+                        statsPending=true;
+                    }
+                }
+            }
+            if(statsWindow)
+            {
+                if(GetForegroundWindow()==hwnd && !IsIconic(hwnd))
+                {
+                    POINT p={12,12};ClientToScreen(hwnd,&p);
+                    SetWindowPos(statsWindow,HWND_TOPMOST,p.x,p.y,640,112,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+                }
+                else ShowWindow(statsWindow,SW_HIDE);
+            }
+        }
+        else
+        {
+            if(statsWindow)ShowWindow(statsWindow,SW_HIDE);
+            statsPending=false;statsStaging.Reset();
+        }
+
         UINT presentFlags = (cfg.benchMode && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
         swapChain1->Present(0, presentFlags);
 
@@ -4208,6 +4421,7 @@ int main(int argc, char **argv)
     }
 
     if (cfg.fpsLimit > 0) timeEndPeriod(1);
+    if(statsWindow)DestroyWindow(statsWindow);
     DestroyWindow(hwnd);
     return exitCode;
 }

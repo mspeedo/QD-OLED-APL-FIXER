@@ -97,3 +97,37 @@ and contrast above the knee are necessarily compressed. Source values above
 10000 nits share the same output ceiling. PQ remains absolute ST.2084 (10000-nit
 reference); scRGB remains 80 nits per unit. SDR output is unchanged. HDR10
 10-bit quantization may cause small deviations from the nominal ceiling.
+
+HDR VISUAL VALIDATION (interactive mode)
+----------------------------------------
+  F       Complete freeze/unfreeze: animation and temporal jitter together.
+  Space   Pause/resume animation independently (camera motion, wind, water, clouds).
+  J       Freeze temporal sampling independently (zero projection jitter, fixed AO noise, TAA history bypassed).
+  P       Toggle full-screen HDR reference chart; normal scene is default.
+  H       Toggle HDR statistics in a separate non-activating window (PQ/scRGB only).
+
+  --freeze             Freeze animation and temporal sampling at startup.
+  --freeze-animation   Pause animation only.
+  --freeze-jitter      Freeze temporal sampling only.
+  --patterns           Start with reference chart.
+  --hdr-stats          Start with signal statistics (ignored in --bench and SDR).
+
+Reference chart (four equal-height horizontal bands, top to bottom):
+  1: Black/log shadow ramp (0.01-10 nits), 10-200 nit ramp, 200-to-peak ramp,
+     ten steps from 55% to 100% of peak (left to right; ranges limited by peak).
+  2: 1/2/4/8-pixel checkerboards, 2 nits vs 200 nits (upper half) or peak (lower half).
+  3: BT.2020 red/yellow/green/cyan/blue/magenta strips, saturation left to right,
+     brightness from 40 nits to peak top to bottom; levels are maximum RGB, not Y.
+  4: Near-peak textured neutral patches (20%, 10%, 4%, 1% contrast left to right).
+Patterns bypass scene peak shoulder, TAA and bloom; output transfer remains active.
+SDR preview is tone-mapped, not a calibrated HDR reference.
+
+The scene is authored in linear BT.2020. PQ encodes those primaries directly;
+scRGB converts to linear BT.709 and divides by 80 nits (signed channels retained).
+SDR converts to BT.709, clips negative components and uses the existing ACES curve.
+HDR statistics sample the actual host swap-chain signal before Present once per
+second using nonblocking staging readback. APL = mean luminance / configured peak;
+max and percentiles are luminance Y (percentiles quantized to 1 nit). Also reports
+threshold coverage and pixels within/above 98% of peak by Y and maximum BT.2020 RGB.
+This is not a measurement of physical panel luminance, nor a post-ReShade capture.
+The statistics tool window is outside the scene and disabled during --bench.
