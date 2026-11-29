@@ -346,7 +346,7 @@ struct HostConfig
     bool enableBloom = true;
     bool enableAo = true;
     bool flushL2 = false;
-    bool freezeAnimation = false, freezeJitter = false, patterns = false, hdrStats = false;
+    bool freezeAnimation = false, patterns = false, hdrStats = false;
 };
 
 struct WindowState
@@ -354,7 +354,7 @@ struct WindowState
     bool benchMode = false;
     bool isFullscreen = false;
     bool paused = false;
-    bool freezeJitter = false, patterns = false, hdrStats = false;
+    bool patterns = false, hdrStats = false;
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
@@ -3140,10 +3140,10 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | Space:Anim %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | P:Patterns %s | H:Stats %s | Space:Anim %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
-        st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF",
+        st.patterns ? L"ON" : L"OFF",
         st.hdrStats ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
     SetWindowTextW(hwnd, buf);
 }
@@ -3192,7 +3192,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
             if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
-            if (wParam == 'J') { st->freezeJitter = !st->freezeJitter; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->titleDirty = true; return 0; }
@@ -3229,7 +3228,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
-        else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.freezeJitter = true;
+        else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
         else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
         else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
         else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
@@ -3549,7 +3548,6 @@ int main(int argc, char **argv)
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
     winState.paused = cfg.freezeAnimation;
-    winState.freezeJitter = cfg.freezeJitter;
     winState.patterns = cfg.patterns;
     winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
@@ -3973,7 +3971,7 @@ int main(int argc, char **argv)
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     int taaWriteIdx = 0;
-    bool lastFreezeJitter = winState.freezeJitter, lastTaaEnabled = winState.enableTaa;
+    bool lastTaaEnabled = winState.enableTaa;
     bool shadowsValid=false;
     float shadowTime=0.0f;
     int shadowLighting=-1;
@@ -4041,10 +4039,9 @@ int main(int argc, char **argv)
             if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
             else animTimeSec += realDt;
         }
-        if (lastFreezeJitter != winState.freezeJitter || lastTaaEnabled != winState.enableTaa)
+        if (lastTaaEnabled != winState.enableTaa)
         {
             resetTaaHistory = true;
-            lastFreezeJitter = winState.freezeJitter;
             lastTaaEnabled = winState.enableTaa;
         }
 
@@ -4087,7 +4084,7 @@ int main(int argc, char **argv)
         Mat4 vpNoJit = MulMat(view, projNoJit);
 
         float jitX = 0.0f, jitY = 0.0f;
-        if (winState.enableTaa && !winState.freezeJitter)
+        if (winState.enableTaa)
         {
             const float *h = kHalton[frameCount & 7u];
             jitX = (h[0] - 0.5f) * (2.0f / static_cast<float>(curW));
@@ -4121,7 +4118,7 @@ int main(int argc, char **argv)
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
         fcb.sunDir[0] = sunDir.x; fcb.sunDir[1] = sunDir.y; fcb.sunDir[2] = sunDir.z; fcb.sunDir[3] = static_cast<float>(winState.lightingMode);
         fcb.sunColorNits[0] = sunCol.x; fcb.sunColorNits[1] = sunCol.y; fcb.sunColorNits[2] = sunCol.z; fcb.sunColorNits[3] = static_cast<float>(modeId);
-        fcb.zenithNits[0]   = zenith.x; fcb.zenithNits[1]   = zenith.y; fcb.zenithNits[2]   = zenith.z; fcb.zenithNits[3]   = (winState.enableTaa && !winState.freezeJitter) ? 1.0f : 0.0f;
+        fcb.zenithNits[0]   = zenith.x; fcb.zenithNits[1]   = zenith.y; fcb.zenithNits[2]   = zenith.z; fcb.zenithNits[3]   = winState.enableTaa ? 1.0f : 0.0f;
         fcb.horizonNits[0]  = horizon.x; fcb.horizonNits[1] = horizon.y; fcb.horizonNits[2] = horizon.z; fcb.horizonNits[3] = winState.enableBloom ? 1.0f : 0.0f;
         fcb.fogNits[0]      = fogCol.x; fcb.fogNits[1]      = fogCol.y; fcb.fogNits[2]      = fogCol.z; fcb.fogNits[3]      = resetTaaHistory ? 1.0f : 0.0f;
         fcb.screenParams[0] = static_cast<float>(curW); fcb.screenParams[1] = static_cast<float>(curH);
@@ -4130,7 +4127,7 @@ int main(int argc, char **argv)
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
         fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
-        fcb.extraParams[1] = winState.freezeJitter ? 0.0f : static_cast<float>(frameCount & 63u);
+        fcb.extraParams[1] = winState.enableTaa ? static_cast<float>(frameCount & 63u) : 0.0f;
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;

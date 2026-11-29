@@ -55,7 +55,8 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   Space   Pause / resume scene animation
   C       Toggle camera mode: Static <-> Figure-eight pan
   1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
-  T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
+  T       Toggle TAA, camera jitter and temporal AO/contact-shadow noise together.
+          OFF + Space (pause animation) provides a stationary input for shader comparisons.
   A       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
   All shortcuts and toggle states are shown in the interactive window title.
@@ -81,7 +82,7 @@ Extra BenchmarkHost.exe Flags (for custom CLI runs)
   --camera pan|static             Camera motion mode (default: static)
   --lighting sunset|daylight|night Lighting preset (default: daylight)
   High quality is fixed. Legacy --quality arguments are accepted but ignored.
-  --no-taa                        Disable Halton depth-reprojected TAA
+  --no-taa                        Disable TAA and camera jitter; fix AO/contact-shadow sampling
   --no-ao                         Disable Screen-Space Ray-Traced GTAO + Contact Shadows
   --no-bloom                      Disable 1/4-res separable HDR bloom
   --flush-l2                      Flush 64 MB L2 cache right before ReShade (worst-case cold-VRAM test)
@@ -110,12 +111,11 @@ reference); scRGB remains 80 nits per unit. SDR output is unchanged. HDR10
 HDR VISUAL VALIDATION (interactive mode)
 ----------------------------------------
   Space   Pause/resume animation independently (camera motion, wind, water, clouds).
-  J       Freeze temporal sampling independently (zero projection jitter, fixed AO noise, TAA history bypassed).
   P       Toggle full-screen HDR reference chart; normal scene is default.
   H       Toggle HDR statistics in a separate non-activating window (PQ/scRGB only).
 
   --freeze-animation   Pause animation only.
-  --freeze-jitter      Freeze temporal sampling only.
+  --freeze-jitter      Legacy alias for --no-taa.
   --patterns           Start with reference chart.
   --hdr-stats          Start with signal statistics (ignored in --bench and SDR).
 
