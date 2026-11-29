@@ -4,10 +4,9 @@ QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
   - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, dual-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
-  - ~2,740 instanced multi-species 2-LOD real 3D trees (NO crossing 2D sprite blobs!):
+  - ~1,850 instanced 2-LOD real 3D broadleaf leaf trees (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
-      * Hero/Mid Conifers: 273 real 3D boughs + compact 3D volumetric bottle-brush needle sprigs extending up into rocky mountain foothills
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
   - 2-Cascade Directional Shadow Maps:
       * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows

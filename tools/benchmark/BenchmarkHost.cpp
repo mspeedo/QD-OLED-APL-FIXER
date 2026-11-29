@@ -2133,51 +2133,9 @@ static void Scatter3DLeafCluster(
     }
 }
 
-// Compact 3D crossed bottle-brush conifer sprig (two 3D angled small needle shoots -> volumetric from every angle!)
-static void Append3DConiferSprig(
-    std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices,
-    Vec3 origin, Vec3 dir, float len, float halfW, Vec3 crownCenter, float ao, float hashV, float maxTreeH)
-{
-    Vec3 fwd = Normalize(dir);
-    Vec3 refUp = (std::fabs(fwd.y) < 0.92f) ? Vec3{ 0, 1, 0 } : Vec3{ 1, 0, 0 };
-    Vec3 right0 = Normalize(Cross(refUp, fwd));
-    Vec3 up0 = Cross(fwd, right0);
-    Vec3 crownN = Normalize(origin - crownCenter + Vec3{ 0.0f, 0.35f, 0.0f });
-    float hFrac = ClampF(origin.y / maxTreeH, 0.0f, 1.0f);
-
-    // 2 crossed planes tilted at +/-55 deg around the shoot axis (compact 3D bottle-brush volume!)
-    for (int plane = 0; plane < 2; ++plane)
-    {
-        float ang = (plane == 0) ? 0.55f : -0.95f;
-        Vec3 rVec = right0 * std::cos(ang) + up0 * std::sin(ang);
-        Vec3 uVec = up0 * std::cos(ang) - right0 * std::sin(ang);
-        Vec3 n = Normalize(LerpV(uVec, crownN, 0.72f));
-
-        Vec3 p0 = origin - rVec * halfW;
-        Vec3 p1 = origin + rVec * halfW;
-        Vec3 p2 = origin + fwd * len - rVec * (halfW * 0.85f) - Vec3{ 0.0f, len * 0.12f, 0.0f };
-        Vec3 p3 = origin + fwd * len + rVec * (halfW * 0.85f) - Vec3{ 0.0f, len * 0.12f, 0.0f };
-
-        uint32_t base = static_cast<uint32_t>(verts.size());
-        Vec3 pts[4] = { p0, p1, p2, p3 };
-        float uvs[4][2] = { { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f } };
-        for (int k = 0; k < 4; ++k)
-        {
-            TreeVertex tv = {};
-            tv.pos[0] = pts[k].x; tv.pos[1] = pts[k].y; tv.pos[2] = pts[k].z;
-            tv.norm[0] = n.x; tv.norm[1] = n.y; tv.norm[2] = n.z;
-            tv.uv[0] = uvs[k][0]; tv.uv[1] = uvs[k][1];
-            tv.part[0] = 2.0f; tv.part[1] = ao; tv.part[2] = hashV; tv.part[3] = hFrac;
-            verts.push_back(tv);
-        }
-        indices.push_back(base + 0); indices.push_back(base + 2); indices.push_back(base + 1);
-        indices.push_back(base + 1); indices.push_back(base + 2); indices.push_back(base + 3);
-    }
-}
-
-// 1. REAL 3D INDIVIDUAL-LEAF BROADLEAF TREE (ZERO 2D SPRITE BLOBS!)
-//    Hero LOD: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D LEAVES (10-16cm each!)
-//    Far  LOD: 54 real 3D branches + ~2,800 REAL INDIVIDUAL 3D LEAVES (20-30cm each for full distant canopy!)
+// REAL 3D INDIVIDUAL-LEAF BROADLEAF TREE (ZERO 2D SPRITE BLOBS!)
+// Hero LOD: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D LEAVES (10-16cm each!)
+// Far  LOD: 54 real 3D branches + ~2,800 REAL INDIVIDUAL 3D LEAVES (20-30cm each for full distant canopy!)
 static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
 {
     const float maxH = 9.4f;
@@ -2287,73 +2245,6 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
     }
 }
 
-// 2. VOLUMETRIC 3D BOTTLE-BRUSH CONIFER SPRUCE (NO GIANT FLAT 2D SPRITES!)
-//    Hero LOD: 273 real 3D boughs & sub-boughs + ~1,050 compact 3D crossed bottle-brush needle sprigs!
-static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
-{
-    const float maxH = 9.8f;
-    const Vec3 crownCenter = { 0.0f, 5.2f, 0.0f };
-    const float GOLDEN = 2.3999632f;
-
-    int trunkRings = heroLod ? 10 : 6;
-    std::vector<Vec3> trunkPts; std::vector<float> trunkRads;
-    for (int r = 0; r < trunkRings; ++r)
-    {
-        float t = static_cast<float>(r) / (trunkRings - 1);
-        trunkPts.push_back({ std::sin(t * 2.2f) * 0.09f, LerpF(-0.35f, 9.0f, t), 0.0f });
-        trunkRads.push_back(LerpF(0.34f, 0.032f, std::pow(t, 0.78f)) + ((r == 0) ? 0.10f : 0.0f));
-    }
-    AppendWoodTube(verts, indices, trunkPts, trunkRads, heroLod ? 10 : 7, maxH);
-
-    int whorls = heroLod ? 15 : 11;
-    for (int w = 0; w < whorls; ++w)
-    {
-        float f = static_cast<float>(w) / std::max(1, whorls - 1);
-        float yBase = LerpF(2.15f, 8.85f, f), bLen = LerpF(2.85f, 0.55f, std::pow(f, 0.80f));
-        int inWhorl = heroLod ? ((w < 8) ? 5 : 4) : ((w < 6) ? 5 : 4);
-        float aoWhorl = LerpF(0.26f, 0.92f, f);
-
-        for (int k = 0; k < inWhorl; ++k)
-        {
-            float r0 = Hash21CPU(w * 9.7f + k * 3.1f, 2.4f), r1 = Hash21CPU(w * 4.3f + k * 8.9f, 6.1f);
-            float az = (static_cast<float>(k) / inWhorl) * 6.2831853f + w * GOLDEN + (r0 - 0.5f) * 0.26f;
-            float droopAng = LerpF(-0.14f, 0.34f, f) + (r1 - 0.5f) * 0.10f;
-            Vec3 bDir = Normalize({ std::cos(az) * std::cos(droopAng), std::sin(droopAng), std::sin(az) * std::cos(droopAng) });
-
-            Vec3 p0 = { 0.0f, yBase + (r0 - 0.5f) * 0.18f, 0.0f };
-            Vec3 p1 = p0 + bDir * (bLen * 0.52f) - Vec3{ 0.0f, 0.10f * (1.0f - f), 0.0f };
-            Vec3 p2 = p0 + bDir * (bLen * 0.92f) - Vec3{ 0.0f, 0.04f * (1.0f - f), 0.0f };
-            float br0 = 0.068f * (1.0f - 0.55f * f);
-
-            if (heroLod || w < 7)
-                AppendWoodTube(verts, indices, { p0, p1, p2 }, { br0, br0 * 0.58f, 0.012f }, 4, maxH);
-
-            // Pack compact 3D crossed bottle-brush needle sprigs all along the bough & its sub-boughs!
-            int sprigCount = heroLod ? 7 : 3;
-            for (int sp = 0; sp < sprigCount; ++sp)
-            {
-                float st = LerpF(0.18f, 0.95f, static_cast<float>(sp) / std::max(1, sprigCount - 1));
-                Vec3 so = (st < 0.5f) ? LerpV(p0, p1, st * 2.0f) : LerpV(p1, p2, (st - 0.5f) * 2.0f);
-                float rS = Hash21CPU(w * 17.3f + k * 7.1f + sp * 3.7f, 4.9f);
-                float side = (sp == sprigCount - 1) ? 0.0f : ((sp & 1) ? 1.0f : -1.0f);
-                float sAz = az + side * LerpF(0.45f, 0.88f, rS);
-                Vec3 sDir = Normalize({ std::cos(sAz) * 0.92f, droopAng * 0.45f + LerpF(0.05f, 0.35f, rS), std::sin(sAz) * 0.92f });
-                float spLen = LerpF(0.55f, 0.95f, 1.0f - f * 0.55f) * (heroLod ? 0.82f : 1.25f);
-                if (heroLod && sp < 3)
-                    AppendWoodTube(verts, indices, { so, so + sDir * (spLen * 0.65f) }, { br0 * 0.42f, 0.008f }, 3, maxH);
-                Append3DConiferSprig(verts, indices, so, sDir, spLen, spLen * 0.48f, crownCenter,
-                                     ClampF(aoWhorl + st * 0.22f, 0.22f, 0.98f), rS, maxH);
-            }
-        }
-    }
-    for (int s = 0; s < 5; ++s)
-    {
-        float a = s * 1.2566f;
-        Append3DConiferSprig(verts, indices, { 0.0f, 8.5f, 0.0f }, Normalize({ std::cos(a) * 0.25f, 0.96f, std::sin(a) * 0.25f }),
-                             1.25f, 0.42f, crownCenter, 0.95f, s * 0.2f, maxH);
-    }
-}
-
 static void BuildNearGrassClumpMesh(std::vector<GrassVertex> &verts, std::vector<uint32_t> &indices)
 {
     const float TAU = 6.2831853f;
@@ -2448,7 +2339,6 @@ static void BuildWaterMesh(std::vector<Vec3> &verts, std::vector<uint32_t> &indi
 struct SceneInstances
 {
     std::vector<TreeInstance> broadHero, broadFar;
-    std::vector<TreeInstance> conifHero, conifFar;
     std::vector<BoulderInstance> boulders;
     std::vector<GrassInstance> nearGrass, midGrass, farGrass;
 };
@@ -2458,17 +2348,17 @@ static SceneInstances GenerateSceneInstances()
     SceneInstances sc;
     const float camX = -3.0f, camZ = -24.0f;
 
-    // 1. Hand-placed Hero Foreground Trees (showcasing 10,800 REAL 3D leaves + 307 branches!)
-    struct HeroSpec { float x, z, scale, tint; bool isBroad; };
+    // 1. Hand-placed Hero Foreground Broadleaf Trees (10,800 REAL 3D leaves + 307 branches each!)
+    struct HeroSpec { float x, z, scale, tint; };
     const HeroSpec heroes[] = {
-        { -13.0f, -12.5f, 1.28f, 0.84f, true  },
-        {  10.2f, -11.0f, 1.34f, 0.28f, true  },
-        { -16.8f,  -4.5f, 1.26f, 0.22f, false },
-        {  14.2f,  -2.0f, 1.30f, 0.78f, true  },
-        { -11.0f,   5.5f, 1.20f, 0.42f, true  },
-        {  16.5f,   7.0f, 1.35f, 0.35f, false },
-        { -20.5f, -19.5f, 1.18f, 0.18f, false },
-        {  13.5f, -20.5f, 1.14f, 0.90f, true  },
+        { -13.0f, -12.5f, 1.28f, 0.84f },
+        {  10.2f, -11.0f, 1.34f, 0.28f },
+        { -16.8f,  -4.5f, 1.26f, 0.22f },
+        {  14.2f,  -2.0f, 1.30f, 0.78f },
+        { -11.0f,   5.5f, 1.20f, 0.42f },
+        {  16.5f,   7.0f, 1.35f, 0.35f },
+        { -20.5f, -19.5f, 1.18f, 0.18f },
+        {  13.5f, -20.5f, 1.14f, 0.90f },
     };
     for (size_t i = 0; i < sizeof(heroes) / sizeof(heroes[0]); ++i)
     {
@@ -2477,13 +2367,11 @@ static SceneInstances GenerateSceneInstances()
         TreeInstance ti = {};
         ti.posScale[0] = heroes[i].x; ti.posScale[1] = y - 0.18f; ti.posScale[2] = heroes[i].z; ti.posScale[3] = heroes[i].scale;
         ti.rotTint[0]  = i * 1.17f; ti.rotTint[1] = 1.04f; ti.rotTint[2] = heroes[i].tint; ti.rotTint[3] = i * 0.93f;
-        if (heroes[i].isBroad) sc.broadHero.push_back(ti);
-        else                   sc.conifHero.push_back(ti);
+        sc.broadHero.push_back(ti);
     }
 
-    // 2. Multi-Species Forest extending into hardy high-altitude mountain foothill pines (up to y = 25m!)
-    sc.broadHero.reserve(180); sc.broadFar.reserve(1050);
-    sc.conifHero.reserve(200); sc.conifFar.reserve(1450);
+    // 2. Lush Broadleaf Forest across the valley & lower mountain slopes (leaf trees only!)
+    sc.broadHero.reserve(210); sc.broadFar.reserve(1680);
     for (int gz = -18; gz <= 96; ++gz)
     {
         for (int gx = -56; gx <= 56; ++gx)
@@ -2496,16 +2384,14 @@ static SceneInstances GenerateSceneInstances()
             if (z > -22.0f && z < 8.0f && std::fabs(x + 1.5f) < 8.5f) continue;
 
             float y = TerrainHeightCPU(x, z);
-            if (y < 0.70f || y > 24.5f) continue;
-            if (TerrainNormalCPU(x, z).y < 0.66f) continue;
+            if (y < 0.70f || y > 19.5f) continue;
+            if (TerrainNormalCPU(x, z).y < 0.68f) continue;
 
             float grove = FbmCPU(x * 0.052f + 7.2f, z * 0.052f + 3.1f, 3);
-            float minGrove = (y > 16.5f) ? 0.50f : 0.42f;
+            float minGrove = (y > 14.0f) ? 0.50f : 0.42f;
             if (grove < minGrove || Hash21CPU(x * 0.73f, z * 0.91f) > SmoothstepF(minGrove, 0.72f, grove) * 0.85f) continue;
 
-            // Above 16m, only hardy alpine spruce conifers grow on the rocky mountain flanks!
-            bool isBroad = (y < 16.0f) && (Hash21CPU(x * 1.91f + 3.0f, z * 2.47f + 5.0f) < (SmoothstepF(13.0f, 3.0f, y) * 0.68f + 0.14f));
-            float altShrink = (y > 16.0f) ? LerpF(0.85f, 0.52f, (y - 16.0f) / 8.5f) : 1.0f;
+            float altShrink = (y > 13.5f) ? LerpF(0.92f, 0.60f, (y - 13.5f) / 6.0f) : 1.0f;
             TreeInstance inst = {};
             inst.posScale[0] = x; inst.posScale[1] = y - 0.15f; inst.posScale[2] = z;
             inst.posScale[3] = LerpF(0.76f, 1.44f, Hash21CPU(x + 19.0f, z + 3.0f)) * altShrink;
@@ -2513,8 +2399,8 @@ static SceneInstances GenerateSceneInstances()
             inst.rotTint[2]  = Hash21CPU(x * 0.31f + 4.0f, z * 0.31f + 8.0f); inst.rotTint[3] = r1 * 6.2831853f;
 
             bool isNear = (dCam < 48.0f);
-            if (isBroad) { if (isNear && sc.broadHero.size() < 160) sc.broadHero.push_back(inst); else if (!isNear && sc.broadFar.size() < 1000) sc.broadFar.push_back(inst); }
-            else         { if (isNear && sc.conifHero.size() < 180) sc.conifHero.push_back(inst); else if (!isNear && sc.conifFar.size() < 1400) sc.conifFar.push_back(inst); }
+            if (isNear && sc.broadHero.size() < 200)       sc.broadHero.push_back(inst);
+            else if (!isNear && sc.broadFar.size() < 1650) sc.broadFar.push_back(inst);
         }
     }
 
@@ -3088,8 +2974,6 @@ int main(int argc, char **argv)
     std::vector<BoulderVertex> bldV;  std::vector<uint32_t> bldI;  BuildBoulderMesh(bldV, bldI);
     std::vector<TreeVertex>    bhV;   std::vector<uint32_t> bhI;   BuildBroadleafTreeMesh(bhV, bhI, true);
     std::vector<TreeVertex>    bfV;   std::vector<uint32_t> bfI;   BuildBroadleafTreeMesh(bfV, bfI, false);
-    std::vector<TreeVertex>    chV;   std::vector<uint32_t> chI;   BuildConiferTreeMesh(chV, chI, true);
-    std::vector<TreeVertex>    cfV;   std::vector<uint32_t> cfI;   BuildConiferTreeMesh(cfV, cfI, false);
     std::vector<GrassVertex>   ngV;   std::vector<uint32_t> ngI;   BuildNearGrassClumpMesh(ngV, ngI);
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
@@ -3106,12 +2990,6 @@ int main(int argc, char **argv)
     auto vbBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, bfV);
     auto ibBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  bfI);
     auto vbBFI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.broadFar);
-    auto vbCH   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, chV);
-    auto ibCH   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  chI);
-    auto vbCHI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.conifHero);
-    auto vbCF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, cfV);
-    auto ibCF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  cfI);
-    auto vbCFI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.conifFar);
     auto vbNG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, ngV);
     auto ibNG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  ngI);
     auto vbNGI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.nearGrass);
@@ -3459,8 +3337,6 @@ int main(int argc, char **argv)
         };
         UINT nBH = scaleCount(inst.broadHero.size(), 0.70f, 0.40f);
         UINT nBF = scaleCount(inst.broadFar.size(),  0.60f, 0.30f);
-        UINT nCH = scaleCount(inst.conifHero.size(), 0.70f, 0.40f);
-        UINT nCF = scaleCount(inst.conifFar.size(),  0.60f, 0.30f);
         UINT nBld = scaleCount(inst.boulders.size(), 0.70f, 0.40f);
         UINT nNG  = scaleCount(inst.nearGrass.size(), 0.55f, 0.25f);
         UINT nMG  = scaleCount(inst.midGrass.size(),  0.60f, 0.30f);
@@ -3523,7 +3399,6 @@ int main(int argc, char **argv)
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
-            drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
         }
 
         // --- PASS 1b: 4096x4096 CASCADE 1 SHADOW MAP (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
@@ -3555,8 +3430,6 @@ int main(int argc, char **argv)
             context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
-            drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
-            drawTreeBatch(vbCF.Get(), ibCF.Get(), static_cast<UINT>(cfI.size()), vbCFI.Get(), nCF);
         }
 
         // --- PASS 2: Main High-Res Opaque MRT (DirectLit + AmbientLit + Depth) ---
@@ -3601,8 +3474,6 @@ int main(int argc, char **argv)
             context->VSSetShader(vsTree.Get(), nullptr, 0); context->PSSetShader(psTree.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
-            drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
-            drawTreeBatch(vbCF.Get(), ibCF.Get(), static_cast<UINT>(cfI.size()), vbCFI.Get(), nCF);
         }
         {
             UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
