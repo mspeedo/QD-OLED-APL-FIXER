@@ -3126,7 +3126,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
             // Bake the stem height once, not for every vertex in every pass.
             float mid=SmoothstepF(13.0f,34.0f,dist), distant=SmoothstepF(60.0f,100.0f,dist);
             float v=g.rotTint[1];
-            g.rotTint[3]=LerpF(LerpF(LerpF(0.48f,0.82f,v),LerpF(0.68f,1.02f,v),mid),LerpF(0.85f,1.28f,v),distant);
+            g.rotTint[3]=LerpF(LerpF(LerpF(0.56f,0.90f,v),LerpF(0.68f,1.02f,v),mid),LerpF(0.78f,1.16f,v),distant);
             sc.flowers[species].push_back(g);
         }
     }
