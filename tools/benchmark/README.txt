@@ -3,19 +3,17 @@ QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 
 Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
-  - 512x512 (524k tris) alpine valley terrain with 1024x1024 16x-aniso PBR textures & tri-planar granite cliffs
-  - 3,300 instanced multi-species 2-LOD recursively branching 3D trees:
-      * Hero/Mid Broadleaf: 307 real 3D branches + 320 domed 1024x1024 normal-mapped leaf clusters x ~480 tiny crisp veined leaves/card (~150,000 small dense leaves/tree with per-leaf GGX sun specular highlights)
-      * Hero/Mid Conifers: 273 real 3D boughs + 260 feathered 1024x1024 normal-mapped frond shells (~1,100 fine needles/card)
-      * Far Detailed LODs (62-165m): full 1024x1024 normal-mapped crowns + alpha-coverage-preserved mips
+  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, dual-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
+  - ~2,740 instanced multi-species 2-LOD real 3D trees (NO crossing 2D sprite blobs!):
+      * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
+      * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
+      * Hero/Mid Conifers: 273 real 3D boughs + compact 3D volumetric bottle-brush needle sprigs extending up into rocky mountain foothills
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
-  - 700 instanced sculpted mossy granite boulders along cliffs, meadows & shoreline
   - 2-Cascade Directional Shadow Maps:
-      * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), 480-leaf alpha-cutout trees, boulders & terrain cast real-time shadows
-      * Cascade 1 (2048x2048): full valley & all 3,300 trees
-  - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows (zero-bias micro-shadows on every grass blade & leaf!) + Depth-Aware Bilateral Blur
-  - High-contrast OLED HDR lighting (deep cool shadows, zero milky foreground haze)
-  - Depth-aware animated alpine lake, HDR volumetric sky/clouds, sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
+      * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
+      * Cascade 1 (2048x2048): full valley, mountain outcrops & all trees
+  - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
+  - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
