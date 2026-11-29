@@ -542,6 +542,21 @@ float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float 
     return nearValid ? lerp(sh0, sh1, smoothstep(0.43, 0.495, edge0)) : sh1;
 }
 
+// Approximate indirect hemispherical skylight and diffuse ground bounce.
+// Only supplement surfaces missing direct light; never lift the output black
+// level, bypass the shadow map, or add white light to material colors.
+float3 EvalShadowFill(float3 N, float sunVisibility, float diffuse, float materialAO)
+{
+    if (g_SunDir.w > 1.5) return 0.0.xxx; // preserve the night preset
+    float up = saturate(N.y * 0.5 + 0.5);
+    float shade = 1.0 - saturate(sunVisibility * diffuse);
+    float3 sky = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, 0.35 + 0.45 * up);
+    // Small broad sky term plus reflected terrain light, strongest on side faces.
+    float3 bounce = g_HorizonNits.rgb * float3(0.90, 1.0, 0.73) * (0.035 * (1.0 - up));
+    float cavity = lerp(0.32, 1.0, saturate(materialAO));
+    return (sky * 0.14 + bounce) * (shade * cavity);
+}
+
 float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
 {
     if (g_SunDir.w < 1.5) return 0.0.xxx;
@@ -819,7 +834,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float3 direct = albedo * g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * (specGGX * 0.72);
     float3 ambSky = lerp(g_HorizonNits.rgb * 0.045, g_ZenithNits.rgb * 0.145, saturate(detailN.y * 0.5 + 0.5)) * ao;
     float3 bounce = g_HorizonNits.rgb * (0.022 * saturate(-detailN.y * 0.5 + 0.5) * ao);
-    float3 ambient = albedo * (ambSky + bounce) + EvalNightLights(wp, detailN, albedo);
+    float3 ambient = albedo * (ambSky + bounce + EvalShadowFill(detailN, sh, ndl, ao)) + EvalNightLights(wp, detailN, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -885,7 +900,8 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
 
     float3 direct  = albedo * g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * (specGGX * 0.72);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, saturate(rockN.y * 0.5 + 0.5));
-    float3 ambient = albedo * ambSky * lerp(0.55, 1.0, crev) + EvalNightLights(wp, rockN, albedo);
+    float rockAO = lerp(0.55, 1.0, crev);
+    float3 ambient = albedo * (ambSky * rockAO + EvalShadowFill(rockN, sh, ndl, rockAO)) + EvalNightLights(wp, rockN, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -1026,8 +1042,10 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
 
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * float3(1.08, 1.24, 0.44) * (backLit * 1.00))
                    + g_SunColorNits.rgb * (specGGX * specScale);
-    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.036, g_ZenithNits.rgb * 0.135, saturate(N.y * 0.5 + 0.5)) * ao * lerp(lerp(0.56, 0.38, distant), 1.0, sh);
-    float3 ambient = albedo * ambSky + EvalNightLights(wp, N, albedo);
+    // Direct sun is blocked by the canopy, but diffuse sky arrives from other directions.
+    float skyShadowFloor = g_SunDir.w > 1.5 ? lerp(0.56, 0.38, distant) : lerp(0.68, 0.56, distant);
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.036, g_ZenithNits.rgb * 0.135, saturate(N.y * 0.5 + 0.5)) * ao * lerp(skyShadowFloor, 1.0, sh);
+    float3 ambient = albedo * (ambSky + EvalShadowFill(N, sh, ndl, ao) * 0.85) + EvalNightLights(wp, N, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -1097,7 +1115,7 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * float3(1.06, 1.22, 0.40) * (backLit * 1.05))
                    + g_SunColorNits.rgb * specTint * (specGGX * 0.78);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.140, tip) * ao;
-    float3 ambient = albedo * ambSky + EvalNightLights(wp, diffN, albedo);
+    float3 ambient = albedo * (ambSky + EvalShadowFill(diffN, sh, ndl, ao)) + EvalNightLights(wp, diffN, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -1278,7 +1296,8 @@ SceneMRT PSFlowerMain(FlowerPSIn i)
     float3 sky=lerp(g_HorizonNits.rgb*0.055,g_ZenithNits.rgb*0.16,saturate(N.y*0.5+0.5));
     SceneMRT o;
     o.direct=float4(max(direct,0.0.xxx),1);
-    o.ambient=float4(max(albedo*sky*lerp(0.45,1.0,i.meta.x)+EvalNightLights(i.wp,N,albedo),0.0.xxx),1);
+    float flowerAO=lerp(0.45,1.0,i.meta.x);
+    o.ambient=float4(max(albedo*(sky*flowerAO+EvalShadowFill(N,sh,diffuse,flowerAO)*0.85)+EvalNightLights(i.wp,N,albedo),0.0.xxx),1);
     return o;
 }
 )HLSL";
@@ -1471,7 +1490,10 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     float3 ambient = g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
     float2 aoSh    = g_PostTex2.SampleLevel(g_LinearClamp, i.uv, 0).rg;
 
-    float gtao      = pow(saturate(aoSh.x), 1.45);
+    float aoRaw = saturate(aoSh.x);
+    // Keep tight crevices and contact shadows, but avoid multiplying an already
+    // occluded indirect-light term by a second overly aggressive AO response.
+    float gtao = g_SunDir.w > 1.5 ? pow(aoRaw, 1.45) : lerp(0.08, 1.0, pow(aoRaw, 1.20));
     float contactSh = saturate(aoSh.y);
     float3 colNits  = direct * contactSh + ambient * gtao;
 
