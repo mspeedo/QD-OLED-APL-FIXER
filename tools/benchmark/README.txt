@@ -109,13 +109,11 @@ reference); scRGB remains 80 nits per unit. SDR output is unchanged. HDR10
 
 HDR VISUAL VALIDATION (interactive mode)
 ----------------------------------------
-  F       Complete freeze/unfreeze: animation and temporal jitter together.
   Space   Pause/resume animation independently (camera motion, wind, water, clouds).
   J       Freeze temporal sampling independently (zero projection jitter, fixed AO noise, TAA history bypassed).
   P       Toggle full-screen HDR reference chart; normal scene is default.
   H       Toggle HDR statistics in a separate non-activating window (PQ/scRGB only).
 
-  --freeze             Freeze animation and temporal sampling at startup.
   --freeze-animation   Pause animation only.
   --freeze-jitter      Freeze temporal sampling only.
   --patterns           Start with reference chart.

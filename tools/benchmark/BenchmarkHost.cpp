@@ -3128,11 +3128,11 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | F:Freeze %s | Space:Anim %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | Space:Anim %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
         st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF",
-        st.hdrStats ? L"ON" : L"OFF", (st.paused && st.freezeJitter) ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
+        st.hdrStats ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -3180,7 +3180,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
             if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
-            if (wParam == 'F') { bool freeze = !(st->paused && st->freezeJitter); st->paused = freeze; st->freezeJitter = freeze; st->titleDirty = true; return 0; }
             if (wParam == 'J') { st->freezeJitter = !st->freezeJitter; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
@@ -3217,7 +3216,6 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
-        else if (std::strcmp(argv[i], "--freeze") == 0) { cfg.freezeAnimation = true; cfg.freezeJitter = true; }
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
         else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.freezeJitter = true;
         else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
