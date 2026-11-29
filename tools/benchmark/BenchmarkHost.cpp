@@ -256,7 +256,8 @@ static float TerrainHeightCPU(float x, float z)
         float baseRise = mtnMask * (16.0f + r0 * r0 * 24.0f + crags - (1.0f - gully) * 4.5f);
         // Subtle geological stepped rock cliff strata ledges
         float strata = std::sin((h + baseRise) * 0.72f + nMid * 3.4f) * 1.05f * mtnMask;
-        h += baseRise + strata;
+        // Open up the skyline without flattening the valley or changing lake level.
+        h += 0.80f * (baseRise + strata);
     }
     return h;
 }
@@ -538,7 +539,81 @@ float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
     return acc;
 }
 
-float3 EvalSkyNits(float3 rd, int cloudSteps)
+// World-space cumulus volume. 3D lattice noise avoids the stacked 2D
+// noise appearance and gives the sun ray the same cloud geometry as the view.
+static const float CLOUD_BASE = 62.0;
+static const float CLOUD_TOP = 100.0;
+static const float CLOUD_EXTINCTION = 0.16;
+
+float4 CloudHash4(float4 n)
+{
+    n = frac(n * 0.1031);
+    n *= n + 33.33;
+    n *= n + n;
+    return frac(n);
+}
+
+float CloudNoise3D(float3 p)
+{
+    float3 ip = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n = dot(ip, float3(1.0, 157.0, 113.0));
+    float4 a = CloudHash4(n + float4(0.0, 1.0, 157.0, 158.0));
+    float4 b = CloudHash4(n + float4(113.0, 114.0, 270.0, 271.0));
+    float4 z = lerp(a, b, f.z);
+    return lerp(lerp(z.x, z.y, f.x), lerp(z.z, z.w, f.x), f.y);
+}
+
+float CloudDensity(float3 p, bool detailed)
+{
+    float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float2 wind = float2(0.65, 0.24) * g_CamPos.w;
+    float2 advected = p.xz + wind;
+    float weather = Noise2D(advected * 0.009 + float2(13.1, 8.7));
+    float cover = lerp(0.41, 0.56, weather);
+    float profile = smoothstep(0.0, 0.13, h) * (1.0 - smoothstep(0.60, 1.0, h));
+    float3 q = float3(advected.x * 0.028, (p.y - CLOUD_BASE) * 0.048, advected.y * 0.028);
+    float shape = 0.64 * CloudNoise3D(q)
+                + 0.26 * CloudNoise3D(q * 2.07 + float3(7.2, 3.4, 9.1))
+                + 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
+    float density = saturate((shape - cover) * 4.2) * profile;
+    // High-frequency erosion breaks up the cloud edges instead of adding
+    // artificial contrast to the opaque cloud core.
+    if (detailed && density > 0.001)
+    {
+        float detail = 0.65 * CloudNoise3D(q * 8.2 + 19.3)
+                     + 0.35 * CloudNoise3D(q * 16.1 + 37.6);
+        density = max(0.0, density - (1.0 - detail) * 0.20 * (1.0 - density));
+    }
+    return density;
+}
+
+float CloudSunTransmittance(float3 p, int lightSteps)
+{
+    // Integrate optical depth toward the sun across the remaining cloud layer.
+    // A cheaper coarse density field is sufficient for soft volumetric shadows.
+    float distanceToTop = (CLOUD_TOP - p.y) / max(g_SunDir.y, 0.05);
+    float ds = distanceToTop / float(lightSteps);
+    float opticalDepth = 0.0;
+    [loop]
+    for (int j = 0; j < lightSteps; ++j)
+    {
+        float3 sp = p + g_SunDir.xyz * ((float(j) + 0.5) * ds);
+        opticalDepth += CloudDensity(sp, false) * ds * CLOUD_EXTINCTION;
+        if (opticalDepth > 7.0) break;
+    }
+    return exp(-opticalDepth);
+}
+
+float CloudPhaseHG(float mu, float g)
+{
+    float d = max(1.0 + g * g - 2.0 * g * mu, 0.01);
+    return (1.0 - g * g) / (d * sqrt(d)); // normalized relative to isotropic
+}
+
+float3 EvalSkyNits(float3 origin, float3 rd, int cloudSteps, int lightSteps)
 {
     float elev = saturate(rd.y);
     float3 sky = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(elev, 0.46));
@@ -565,38 +640,40 @@ float3 EvalSkyNits(float3 rd, int cloudSteps)
         }
     }
 
-    if (rd.y > 0.03 && cloudSteps > 0)
+    if (rd.y > 0.035 && cloudSteps > 0)
     {
-        float t0 = 26.0 / max(rd.y, 0.03);
-        float t1 = min(41.0 / max(rd.y, 0.03), t0 + 70.0);
-        float dt = (t1 - t0) / float(cloudSteps);
-        float trans = 1.0;
-        float3 cLight = 0.0.xxx;
-        float hg = 0.32 + 1.95 * pow(saturate(sunCos), 6.0);
-        float cov = (g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.46 : 0.42;
-
-        for (int i = 0; i < cloudSteps; ++i)
+        float t0 = max(0.0, (CLOUD_BASE - origin.y) / rd.y);
+        float t1 = min((CLOUD_TOP - origin.y) / rd.y, 1100.0);
+        if (t1 > t0)
         {
-            float tc = t0 + (float(i) + 0.5) * dt;
-            float3 cp = rd * tc;
-            float2 wind = float2(g_CamPos.w * 0.52, g_CamPos.w * 0.20);
-            float hFrac = saturate((cp.y - 26.0) / 15.0);
-            float vMask = smoothstep(0.0, 0.28, hFrac) * smoothstep(1.0, 0.52, hFrac);
-            float dNoise = Fbm4(cp.xz * 0.019 + wind + float2(hFrac * 1.2, -hFrac * 0.8));
-            float dens = saturate((dNoise - cov) * 3.1) * vMask;
-            if (dens > 0.005)
+            float dt = (t1 - t0) / float(cloudSteps);
+            float trans = 1.0;
+            float3 cLight = 0.0.xxx;
+            // A restrained forward lobe creates silver linings while an
+            // isotropic component keeps the cloud body luminous in daylight.
+            float phase = 0.68 + 0.24 * CloudPhaseHG(sunCos, 0.55)
+                               + 0.08 * CloudPhaseHG(sunCos, -0.25);
+            float3 ambient = lerp(g_ZenithNits.rgb, g_HorizonNits.rgb, 0.60) * 0.70;
+            [loop]
+            for (int i = 0; i < cloudSteps; ++i)
             {
-                float3 spSun = cp + g_SunDir.xyz * 4.5;
-                float dSun = Fbm4(spSun.xz * 0.019 + wind + float2(hFrac * 1.2, -hFrac * 0.8));
-                float powder = exp(-saturate((dSun - cov) * 3.1) * 2.7);
-                float3 lit = g_ZenithNits.rgb * 0.38 + g_SunColorNits.rgb * (0.28 + 1.55 * powder * hg);
-                float a = 1.0 - exp(-dens * dt * 0.095);
-                cLight += trans * lit * a;
-                trans *= (1.0 - a);
-                if (trans < 0.04) break;
+                float3 cp = origin + rd * (t0 + (float(i) + 0.5) * dt);
+                float dens = CloudDensity(cp, true);
+                if (dens > 0.002)
+                {
+                    float sunT = CloudSunTransmittance(cp, lightSteps);
+                    // Broad multiple-scattering approximation keeps shaded
+                    // cloud interiors from becoming unnaturally black.
+                    float multi = 0.18 * sqrt(sunT) + 0.10;
+                    float3 lit = ambient + g_SunColorNits.rgb * (0.90 * phase * sunT + multi);
+                    float a = 1.0 - exp(-dens * dt * CLOUD_EXTINCTION);
+                    cLight += trans * lit * a;
+                    trans *= (1.0 - a);
+                    if (trans < 0.012) break;
+                }
             }
+            sky = lerp(sky, sky * trans + cLight, smoothstep(0.035, 0.13, rd.y));
         }
-        sky = lerp(sky, sky * trans + cLight, smoothstep(0.03, 0.16, rd.y));
     }
     return max(sky, 0.0.xxx);
 }
@@ -1040,8 +1117,9 @@ float4 PSSky(FullscreenPSIn i) : SV_Target
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
     float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
-    int cloudSteps = (g_JitterParams.z < 0.5) ? 6 : ((g_JitterParams.z < 1.5) ? 10 : 14);
-    return float4(EvalSkyNits(rd, cloudSteps), 1.0);
+    int cloudSteps = (g_JitterParams.z < 0.5) ? 16 : ((g_JitterParams.z < 1.5) ? 32 : 48);
+    int lightSteps = (g_JitterParams.z < 0.5) ? 3 : ((g_JitterParams.z < 1.5) ? 5 : 8);
+    return float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0);
 }
 
 // ============================================================================
@@ -1083,8 +1161,9 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
     reflDir.y = abs(reflDir.y);
     float fresnel = 0.035 + 0.965 * pow(1.0 - saturate(dot(V, wn)), 4.6);
 
-    int reflClouds = (g_JitterParams.z < 0.5) ? 3 : 6;
-    float3 reflSky = EvalSkyNits(reflDir, reflClouds);
+    int reflClouds = (g_JitterParams.z < 0.5) ? 8 : ((g_JitterParams.z < 1.5) ? 12 : 20);
+    int reflLightSteps = (g_JitterParams.z < 0.5) ? 2 : ((g_JitterParams.z < 1.5) ? 3 : 4);
+    float3 reflSky = EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps);
 
     float3 H = normalize(g_SunDir.xyz + V);
     float spec = pow(saturate(dot(wn, H)), 340.0);
@@ -2392,6 +2471,8 @@ static SceneInstances GenerateSceneInstances()
         sc.broadHero.push_back(ti);
     }
 
+    const size_t heroCount = sc.broadHero.size();
+
     // 2. Lush Broadleaf Forest across the valley & lower mountain slopes (leaf trees only!)
     sc.broadHero.reserve(210); sc.broadFar.reserve(1680);
     for (int gz = -18; gz <= 96; ++gz)
@@ -2425,6 +2506,24 @@ static SceneInstances GenerateSceneInstances()
             else if (!isNear && sc.broadFar.size() < 1650) sc.broadFar.push_back(inst);
         }
     }
+
+    // Halve each LOD's instance population after generation, preserving coverage
+    // over the full original scan area and keeping the hand-placed hero trees.
+    auto halveTrees = [](std::vector<TreeInstance> &trees, size_t keepFirst) {
+        const size_t target = trees.size() / 2;
+        keepFirst = std::min(keepFirst, target);
+        const size_t remaining = trees.size() - keepFirst;
+        const size_t wanted = target - keepFirst;
+        for (size_t j = 0; j < wanted; ++j)
+        {
+            // Midpoint of each evenly spaced bucket (no first-half spatial bias).
+            const size_t src = keepFirst + ((2 * j + 1) * remaining) / (2 * wanted);
+            trees[keepFirst + j] = trees[src];
+        }
+        trees.resize(target);
+    };
+    halveTrees(sc.broadHero, heroCount);
+    halveTrees(sc.broadFar, 0);
 
     // 3. 2,200 Sculpted 3D Granite Boulders, Shoreline Rocks & Distant Mountain Scree / Crag Outcrops!
     sc.boulders.reserve(2250);

@@ -4,7 +4,7 @@ QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
   - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, dual-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
-  - ~1,850 instanced 2-LOD real 3D broadleaf leaf trees (NO conifers, NO crossing 2D sprite blobs!):
+  - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
@@ -13,6 +13,9 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
       * Cascade 1 (4096x4096): full 290m mountain amphitheater, valley outcrops & all trees
   - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
   - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
+  - Mountain rise reduced by 20% to reveal more sky while retaining valley terrain and crag detail.
+  - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
+    Sky view/light samples by quality: Low 16/3, Medium 32/5, High 48/8. Water uses reduced sample counts.
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
@@ -42,11 +45,11 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   F11     Toggle borderless fullscreen
   Space   Pause / resume camera pan
   C       Cycle camera mode: Pan -> APL-Sweep -> Static
-  1/2/3   Switch lighting: 1=Sunset (~16% APL), 2=Daylight (~30% APL), 3=Night (~4% APL + campfires/stars)
+  1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
   T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
   O       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
-  Q       Cycle scene density & cloud quality: High (3,300 300-branch trees / 420k grass clumps) -> Med -> Low
+  Q       Cycle scene density & cloud quality: High (up to ~925 trees / 420k grass clumps; 48-step clouds) -> Med -> Low
 
 CLI Arguments for run_bench.bat
 -------------------------------
