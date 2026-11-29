@@ -3289,9 +3289,9 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
     // Reparameterize by spherical arc length so that the camera does not
     // slow down at the outer turns, where yaw velocity approaches zero.
     // The table is constructed once; each frame needs only a binary search.
-    constexpr int segments = 2048;
-    constexpr double tau = 6.28318530717958647692;
-    constexpr double yawAmplitude = 0.68, pitchAmplitude = 0.16;
+    static constexpr int segments = 2048;
+    static constexpr double tau = 6.28318530717958647692;
+    static constexpr double yawAmplitude = 0.68, pitchAmplitude = 0.16;
     const double centerPitch = std::atan2(-0.5,std::sqrt(5.5*5.5+44.0*44.0));
     static const auto arc = [centerPitch]() {
         std::array<double,segments+1> distances{};
