@@ -19,7 +19,7 @@
 // Interactive hotkeys (double-click without --bench):
 //   Home = ReShade overlay | F11 = Fullscreen | Space = Pause/Resume pan
 //   C = Camera (Figure-eight / Static)     | 1/2/3 = Sunset / Daylight / Night
-//   T = Toggle real TAA | O = Toggle GTAO + Contact Shadows | B = Toggle Bloom | Q = Quality (High/Med/Low)
+//   T = Toggle real TAA | A = Toggle GTAO + Contact Shadows | B = Toggle Bloom
 //
 // Builds with: cl /nologo /O2 /EHsc /W3 /std:c++17 BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
 
@@ -335,7 +335,6 @@ struct HostConfig
     std::string mode = "pq";
     std::string camera = "static";
     std::string lighting = "daylight";
-    std::string quality = "high";
     int width = 0;
     int height = 0;
     std::string doneFile = "bench_done.flag";
@@ -361,7 +360,6 @@ struct WindowState
     bool enableAo = true;
     int cameraMode = 1;
     int lightingMode = 1;
-    int qualityMode = 2;
     bool titleDirty = false;
     bool needsResize = false;
     UINT pendingWidth = 0;
@@ -1262,8 +1260,8 @@ float4 PSSky(FullscreenPSIn i) : SV_Target
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
     float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
-    int cloudSteps = (g_JitterParams.z < 0.5) ? 16 : ((g_JitterParams.z < 1.5) ? 32 : 48);
-    int lightSteps = (g_JitterParams.z < 0.5) ? 3 : ((g_JitterParams.z < 1.5) ? 5 : 8);
+    const int cloudSteps = 48;
+    const int lightSteps = 8;
     return float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0);
 }
 
@@ -1307,8 +1305,8 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
     reflDir.y = abs(reflDir.y);
     float fresnel = 0.035 + 0.965 * pow(1.0 - saturate(dot(V, wn)), 4.6);
 
-    int reflClouds = (g_JitterParams.z < 0.5) ? 8 : ((g_JitterParams.z < 1.5) ? 12 : 20);
-    int reflLightSteps = (g_JitterParams.z < 0.5) ? 2 : ((g_JitterParams.z < 1.5) ? 3 : 4);
+    const int reflClouds = 20;
+    const int reflLightSteps = 4;
     float3 reflSky = EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps);
 
     float3 H = normalize(g_SunDir.xyz + V);
@@ -2810,7 +2808,7 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
         accepted.push_back({t.posScale[0], t.posScale[2], radius});
         (c.isFar ? farKeep : nearKeep)[c.index] = 1;
     }
-    // Keep original instance ordering so quality presets remain consistent.
+    // Keep original instance ordering for deterministic rendering.
     auto compact = [](std::vector<TreeInstance> &trees, const std::vector<uint8_t> &keep) {
         size_t out = 0;
         for (size_t i = 0; i < trees.size(); ++i)
@@ -3076,7 +3074,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
     }
 
     // Scatter natural species patches over dry grassy terrain. Randomized order
-    // makes reduced quality modes sample the whole meadow, not just one edge.
+    // makes the population cap sample the whole meadow, not just one edge.
     for(int gz=0;gz<263;++gz)for(int gx=-125;gx<=110;++gx)
     {
         float r0=Hash21CPU(gx*2.71f+3.1f,gz*1.93f+8.4f),r1=Hash21CPU(gx*4.21f+9.7f,gz*3.17f+2.4f);
@@ -3123,7 +3121,6 @@ static void EnableNativeDpiAwareness()
 
 static const wchar_t *CameraLabel(int m)   { return m == 1 ? L"Static" : L"Figure-eight"; }
 static const wchar_t *LightingLabel(int m) { return (m == 1) ? L"Daylight" : ((m == 2) ? L"Night" : L"Sunset"); }
-static const wchar_t *QualityLabel(int m)  { return (m == 0) ? L"Low" : ((m == 1) ? L"Med" : L"High"); }
 
 static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
 {
@@ -3131,11 +3128,11 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR [%s%s | %s | Q:%s | TAA:%s | AO:%s | Bloom:%s | Jitter:%s | Patterns:%s] - F:Freeze J:Jitter P:Patterns H:Stats",
-        CameraLabel(st.cameraMode), st.paused ? L"(Paused)" : L"",
-        LightingLabel(st.lightingMode), QualityLabel(st.qualityMode),
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | F:Freeze %s | Space:Anim %s | Home:ReShade | F11:Fullscreen",
+        CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
-        st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF");
+        st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF",
+        st.hdrStats ? L"ON" : L"OFF", (st.paused && st.freezeJitter) ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -3192,9 +3189,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
             if (wParam == '3')      { st->lightingMode = 2; st->titleDirty = true; return 0; }
             if (wParam == 'T')      { st->enableTaa = !st->enableTaa; st->titleDirty = true; return 0; }
-            if (wParam == 'O')      { st->enableAo = !st->enableAo; st->titleDirty = true; return 0; }
+            if (wParam == 'A')      { st->enableAo = !st->enableAo; st->titleDirty = true; return 0; }
             if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->titleDirty = true; return 0; }
-            if (wParam == 'Q')      { st->qualityMode = (st->qualityMode + 1) % 3; st->titleDirty = true; return 0; }
         }
         break;
     default: break;
@@ -3205,7 +3201,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 // "pan", "figure-eight" and legacy "apl-sweep"/"sweep" select the same loop.
 static int ParseCameraMode(const std::string &s)   { return (s == "static" || s == "still") ? 1 : 0; }
 static int ParseLightingMode(const std::string &s) { return (s == "daylight" || s == "day") ? 1 : ((s == "night" || s == "dark") ? 2 : 0); }
-static int ParseQualityMode(const std::string &s)  { return (s == "low") ? 0 : ((s == "medium" || s == "med") ? 1 : 2); }
 
 static HostConfig ParseArgs(int argc, char **argv)
 {
@@ -3216,7 +3211,8 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc)     cfg.mode = argv[++i];
         else if (std::strcmp(argv[i], "--camera") == 0 && i + 1 < argc)   cfg.camera = argv[++i];
         else if (std::strcmp(argv[i], "--lighting") == 0 && i + 1 < argc) cfg.lighting = argv[++i];
-        else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc)  cfg.quality = argv[++i];
+        // Consume old quality arguments for script compatibility; always render high.
+        else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc) ++i;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -3488,7 +3484,6 @@ int main(int argc, char **argv)
     winState.benchMode    = cfg.benchMode;
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
-    winState.qualityMode  = ParseQualityMode(cfg.quality);
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
@@ -4047,7 +4042,7 @@ int main(int argc, char **argv)
         fcb.fogNits[0]      = fogCol.x; fcb.fogNits[1]      = fogCol.y; fcb.fogNits[2]      = fogCol.z; fcb.fogNits[3]      = resetTaaHistory ? 1.0f : 0.0f;
         fcb.screenParams[0] = static_cast<float>(curW); fcb.screenParams[1] = static_cast<float>(curH);
         fcb.screenParams[2] = 1.0f / curW; fcb.screenParams[3] = 1.0f / curH;
-        fcb.jitterParams[2] = static_cast<float>(winState.qualityMode);
+        fcb.jitterParams[2] = 0.0f; // reserved; cloud quality is fixed
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
         fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
@@ -4057,17 +4052,13 @@ int main(int argc, char **argv)
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
         uploadCB(fcb);
 
-        auto scaleCount = [&](size_t total, float medFrac, float lowFrac) -> UINT {
-            if (winState.qualityMode == 0) return static_cast<UINT>(total * lowFrac);
-            if (winState.qualityMode == 1) return static_cast<UINT>(total * medFrac);
-            return static_cast<UINT>(total);
-        };
-        UINT nBH = scaleCount(inst.broadHero.size(), 0.70f, 0.40f);
-        UINT nBF = scaleCount(inst.broadFar.size(),  0.60f, 0.30f);
-        UINT nBld = scaleCount(inst.boulders.size(), 0.70f, 0.40f);
-        UINT nNG  = scaleCount(inst.nearGrass.size(), 0.55f, 0.25f);
-        UINT nMG  = scaleCount(inst.midGrass.size(),  0.60f, 0.30f);
-        UINT nFG  = scaleCount(inst.farGrass.size(),  0.55f, 0.25f);
+        // Always draw the complete high-quality instance populations.
+        UINT nBH = static_cast<UINT>(inst.broadHero.size());
+        UINT nBF = static_cast<UINT>(inst.broadFar.size());
+        UINT nBld = static_cast<UINT>(inst.boulders.size());
+        UINT nNG  = static_cast<UINT>(inst.nearGrass.size());
+        UINT nMG  = static_cast<UINT>(inst.midGrass.size());
+        UINT nFG  = static_cast<UINT>(inst.farGrass.size());
 
         ID3D11Buffer *cbs[1] = { cb.Get() };
         ID3D11SamplerState *samps[3] = { sampAniso.Get(), sampLinear.Get(), sampShadow.Get() };
@@ -4091,7 +4082,7 @@ int main(int argc, char **argv)
             context->VSSetShader(shadow?vsFlowerSh.Get():vsFlower.Get(),nullptr,0);
             context->PSSetShader(shadow?nullptr:psFlower.Get(),nullptr,0);
             for(int f=0;f<3;++f){
-                UINT count=scaleCount(inst.flowers[f].size(),0.60f,0.30f);
+                UINT count=static_cast<UINT>(inst.flowers[f].size());
                 if(!count)continue;
                 UINT strides[2]={sizeof(GrassVertex),sizeof(GrassInstance)},offs[2]={0,0};
                 ID3D11Buffer *buffers[2]={vbFlower[f].Get(),vbFlowerInst[f].Get()};

@@ -25,7 +25,6 @@ set HEIGHT=1440
 set FPS=120
 set CAMERA=static
 set LIGHTING=daylight
-set QUALITY=high
 set PEAK_NITS=1300
 
 if not "%~1"=="" set MODE=%~1
@@ -34,8 +33,16 @@ if not "%~3"=="" set HEIGHT=%~3
 if not "%~4"=="" set FPS=%~4
 if not "%~5"=="" set CAMERA=%~5
 if not "%~6"=="" set LIGHTING=%~6
-if not "%~7"=="" set QUALITY=%~7
+rem Support legacy quality tokens without changing the peak position for old scripts.
+if /I "%~7"=="high" goto legacy_quality
+if /I "%~7"=="medium" goto legacy_quality
+if /I "%~7"=="med" goto legacy_quality
+if /I "%~7"=="low" goto legacy_quality
+if not "%~7"=="" set "PEAK_NITS=%~7"
+goto quality_done
+:legacy_quality
 if not "%~8"=="" set "PEAK_NITS=%~8"
+:quality_done
 
 echo ===================================================================
 echo  QD-OLED EOTF Boost 3D HDR Landscape Shader Benchmark
@@ -43,7 +50,7 @@ echo  Shader:     Shaders\EOTF_Boost_X36.fx
 echo  Mode:       %MODE%  ^(pq ^| scrgb ^| sdr^)
 echo  Resolution: %WIDTH%x%HEIGHT% @ %FPS% FPS
 echo  HDR peak:   %PEAK_NITS% nits
-echo  Scene:      camera=%CAMERA%  lighting=%LIGHTING%  quality=%QUALITY%
+echo  Scene:      camera=%CAMERA%  lighting=%LIGHTING%  quality=high (fixed)
 echo  Press ESC in the test window at any time to abort.
 echo ===================================================================
 echo.
@@ -51,7 +58,7 @@ echo.
 del /Q "results.txt" 2>nul
 del /Q "bench_done.flag" 2>nul
 
-BenchmarkHost.exe --bench --mode %MODE% --width %WIDTH% --height %HEIGHT% --fps %FPS% --camera %CAMERA% --lighting %LIGHTING% --quality %QUALITY% --peak-nits "%PEAK_NITS%" --done-file bench_done.flag --timeout 240
+BenchmarkHost.exe --bench --mode %MODE% --width %WIDTH% --height %HEIGHT% --fps %FPS% --camera %CAMERA% --lighting %LIGHTING% --peak-nits "%PEAK_NITS%" --done-file bench_done.flag --timeout 240
 if errorlevel 1 (
     echo.
     echo [ERROR] Benchmark aborted or failed. Check ReShade.log for details.

@@ -21,10 +21,10 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
-  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.62-0.88 m near, 0.82-1.08 m mid, 1.00-1.35 m far), with smooth spatial transitions. Bloom diameter is unchanged. Denser procedural patches and wider meadow coverage increase flower abundance while retaining natural variation. Quality presets reduce population consistently.
+  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.62-0.88 m near, 0.82-1.08 m mid, 1.00-1.35 m far), with smooth spatial transitions. Bloom diameter is unchanged. Denser procedural patches and wider meadow coverage increase flower abundance while retaining natural variation. All instances are rendered at the original high quality.
   - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
-    Sky view/light samples by quality: Low 16/3, Medium 32/5, High 48/8. Water uses reduced sample counts.
+    Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
@@ -56,28 +56,31 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   C       Toggle camera mode: Static <-> Figure-eight pan
   1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
   T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
-  O       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
+  A       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
-  Q       Cycle scene density & cloud quality: High (up to ~925 trees / 420k grass clumps; 48-step clouds) -> Med -> Low
+  All shortcuts and toggle states are shown in the interactive window title.
 
 CLI Arguments for run_bench.bat
 -------------------------------
-  run_bench.bat [mode] [width] [height] [fps] [camera] [lighting] [quality] [peak_nits]
+  run_bench.bat [mode] [width] [height] [fps] [camera] [lighting] [peak_nits]
+
+Legacy batch calls with a quality word in argument 7 also work; quality is ignored
+and argument 8 remains the peak in that case.
 
 Examples:
-  run_bench.bat pq 3440 1440 120 pan sunset high
-  run_bench.bat pq 3440 1440 120 static sunset high
-  run_bench.bat pq 3440 1440 120 figure-eight sunset high
-  run_bench.bat scrgb 3440 1440 120 pan daylight high
-  run_bench.bat pq 3840 2160 120 pan night medium
-  run_bench.bat pq 3440 1440 120 pan daylight high 1600
+  run_bench.bat pq 3440 1440 120 pan sunset
+  run_bench.bat pq 3440 1440 120 static sunset
+  run_bench.bat pq 3440 1440 120 figure-eight sunset
+  run_bench.bat scrgb 3440 1440 120 pan daylight
+  run_bench.bat pq 3840 2160 120 pan night
+  run_bench.bat pq 3440 1440 120 pan daylight 1600
 
 Extra BenchmarkHost.exe Flags (for custom CLI runs)
 ---------------------------------------------------
   --peak-nits 100..10000          HDR output peak in nits (default: 1300; PQ and scRGB only)
   --camera pan|static             Camera motion mode (default: static)
   --lighting sunset|daylight|night Lighting preset (default: daylight)
-  --quality low|medium|high       Tree/grass instance density & cloud steps (default: high)
+  High quality is fixed. Legacy --quality arguments are accepted but ignored.
   --no-taa                        Disable Halton depth-reprojected TAA
   --no-ao                         Disable Screen-Space Ray-Traced GTAO + Contact Shadows
   --no-bloom                      Disable 1/4-res separable HDR bloom
