@@ -385,7 +385,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
-    float testParams[4]; // x=reference patterns
+    float testParams[4]; // x=reference patterns, y=identical unjittered view
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -647,6 +647,13 @@ float CloudDensity(float3 p, bool detailed)
 {
     float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
     if (h <= 0.0 || h >= 1.0) return 0.0;
+    float opening=1.0;
+    if (g_SunDir.w > 0.5 && g_SunDir.w < 1.5)
+    {
+        float2 solarAxis = float2(-3.0,-24.0) + g_SunDir.xz * ((p.y-4.6)/max(g_SunDir.y,0.05));
+        opening=smoothstep(10.0,25.0,length(p.xz-solarAxis));
+        [branch] if(opening<=0.0) return 0.0;
+    }
     float2 wind = float2(0.65, 0.24) * g_CamPos.w;
     float2 advected = p.xz + wind;
     float weather = Noise2D(advected * 0.009 + float2(13.1, 8.7));
@@ -659,22 +666,13 @@ float CloudDensity(float3 p, bool detailed)
     float density = saturate((shape - cover) * 4.2) * profile;
     // High-frequency erosion breaks up the cloud edges instead of adding
     // artificial contrast to the opaque cloud core.
-    if (detailed && density > 0.001)
+    if (detailed && density > 0.001 && density < 1.0)
     {
         float detail = 0.65 * CloudNoise3D(q * 8.2 + 19.3)
                      + 0.35 * CloudNoise3D(q * 16.1 + 37.6);
         density = max(0.0, density - (1.0 - detail) * 0.20 * (1.0 - density));
     }
-    // Keep a small, soft opening in the daylight cloud field along the
-    // solar sightline from the benchmark's fixed camera origin. This is
-    // anchored in world space, not screen space, so pans and reflections
-    // remain coherent and the calibration highlight is not lost to cloud cover.
-    if (g_SunDir.w > 0.5 && g_SunDir.w < 1.5)
-    {
-        float2 solarAxis = float2(-3.0,-24.0) + g_SunDir.xz * ((p.y-4.6)/max(g_SunDir.y,0.05));
-        density *= smoothstep(10.0,25.0,length(p.xz-solarAxis));
-    }
-    return density;
+    return density*opening;
 }
 
 float CloudSunTransmittance(float3 p, int lightSteps)
@@ -1026,10 +1024,11 @@ TreeShadowPSIn VSTreeShadow(TreeVSIn v)
 
 void PSTreeShadow(TreeShadowPSIn i)
 {
-    float aLeaf  = g_TexSingleLeafAlb.Sample(g_AnisoWrap, i.uv).a;
-    float aConif = g_TexConiferAlb.Sample(g_AnisoWrap, i.uv).a;
-    float a = (i.kind > 1.5) ? aConif : ((i.kind > 0.5) ? aLeaf : 1.0);
-    clip(a - 0.40);
+    // Only bark and broadleaf geometry exist. Compute gradients before
+    // branching to retain exactly the original anisotropic mip selection.
+    float2 du=ddx(i.uv), dv=ddy(i.uv);
+    [branch] if(i.kind>0.5)
+        clip(g_TexSingleLeafAlb.SampleGrad(g_AnisoWrap,i.uv,du,dv).a-0.40);
 }
 
 TreePSIn VSTreeMain(TreeVSIn v)
@@ -1050,31 +1049,49 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
     float3 V    = normalize(g_CamPos.xyz - wp);
     float  kind = i.meta.x;
 
-    float4 leafAlb  = g_TexSingleLeafAlb.Sample(g_AnisoWrap, i.uv);
-    float4 leafNrm  = g_TexSingleLeafNrm.Sample(g_AnisoWrap, i.uv);
-    float4 conifAlb = g_TexConiferAlb.Sample(g_AnisoWrap, i.uv);
-    float4 conifNrm = g_TexConiferNrm.Sample(g_AnisoWrap, i.uv);
-    float3 barkAlb  = g_TexBarkAlbedo.Sample(g_AnisoWrap, i.uv * float2(1.0, 3.5)).rgb;
-    float3 barkNrm  = g_TexBarkNormal.Sample(g_AnisoWrap, i.uv * float2(1.0, 3.5)).xyz * 2.0 - 1.0;
-
-    float3 baseN     = normalize(i.worldNrm);
-    float3 faceN     = isFrontFace ? baseN : -baseN;
-    float3 leafGeoN  = PerturbNormalCotangent(faceN, wp, i.uv, leafNrm.xyz * 2.0 - 1.0, 0.90);
-    float3 conifGeoN = PerturbNormalCotangent(baseN, wp, i.uv, conifNrm.xyz * 2.0 - 1.0, 0.88);
-    float3 barkGeoN  = PerturbNormalCotangent(faceN, wp, i.uv * float2(1.0, 3.5), barkNrm, 0.88);
+    float3 baseN = normalize(i.worldNrm);
+    float3 faceN = isFrontFace ? baseN : -baseN;
+    // Derivatives must be computed before divergent material branches.
+    float3 dp1=ddx(wp), dp2=ddy(wp);
+    float2 du1=ddx(i.uv), du2=ddy(i.uv);
+    float3 dp2perp=cross(dp2,faceN), dp1perp=cross(faceN,dp1);
+    float3 tangent=dp2perp*du1.x+dp1perp*du2.x;
+    float3 bitangent=dp2perp*du1.y+dp1perp*du2.y;
+    float3 leafGeoN=faceN;
 
     float3 N = baseN, specN = baseN, albedo;
     float  sssWeight = 0.0, roughness = 0.72, specScale = 0.30;
 
-    if (kind < 0.5)
+    [branch] if (kind < 0.5)
     {
+        float2 scale=float2(1.0,3.5);
+        float2 uv=i.uv*scale;
+        float3 barkAlb=g_TexBarkAlbedo.SampleGrad(g_AnisoWrap,uv,du1*scale,du2*scale).rgb;
+        float3 barkNrm=g_TexBarkNormal.SampleGrad(g_AnisoWrap,uv,du1*scale,du2*scale).xyz*2.0-1.0;
+        float3 B=bitangent*3.5;
+        float maxL=max(dot(tangent,tangent),dot(B,B));
+        float3 barkGeoN=faceN;
+        if(maxL>=1e-10)
+        {
+            float invmax=rsqrt(maxL);
+            barkGeoN=normalize(faceN+(tangent*(barkNrm.x*invmax)+B*(barkNrm.y*invmax))*0.88);
+        }
         N = barkGeoN; specN = barkGeoN;
         albedo = barkAlb * float3(0.62, 0.52, 0.42);
         roughness = 0.80; specScale = 0.22;
     }
-    else if (kind < 1.5) // REAL INDIVIDUAL 3D GEOMETRIC LEAF!
+    else // REAL INDIVIDUAL 3D GEOMETRIC LEAF!
     {
+        float4 leafAlb=g_TexSingleLeafAlb.SampleGrad(g_AnisoWrap,i.uv,du1,du2);
         clip(leafAlb.a - 0.40);
+        float4 leafNrm=g_TexSingleLeafNrm.SampleGrad(g_AnisoWrap,i.uv,du1,du2);
+        float maxL=max(dot(tangent,tangent),dot(bitangent,bitangent));
+        if(maxL>=1e-10)
+        {
+            float invmax=rsqrt(maxL);
+            float3 mapN=leafNrm.xyz*2.0-1.0;
+            leafGeoN=normalize(faceN+(tangent*(mapN.x*invmax)+bitangent*(mapN.y*invmax))*0.90);
+        }
         // True 3D individual leaf face + vein normal for sparkling specular & crisp self-shading!
         N = normalize(lerp(baseN, leafGeoN, 0.65));
         specN = leafGeoN;
@@ -1086,17 +1103,6 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
         sssWeight = 0.82;
         roughness = lerp(0.36, 0.20, leafNrm.a);
         specScale = 1.15;
-    }
-    else // Compact 3D Volumetric Conifer Needle Sprig!
-    {
-        clip(conifAlb.a - 0.40);
-        N = normalize(lerp(baseN, conifGeoN, 0.55));
-        specN = conifGeoN;
-        float3 deepSpruce = lerp(float3(0.24, 0.46, 0.26), float3(0.46, 0.68, 0.32), saturate(i.leafVar * 0.4 + i.meta.w * 0.7));
-        albedo    = conifAlb.rgb * lerp(deepSpruce, float3(0.62, 0.56, 0.28), smoothstep(0.76, 1.0, i.meta.z) * 0.28);
-        sssWeight = 0.52;
-        roughness = lerp(0.42, 0.24, conifNrm.a);
-        specScale = 0.92;
     }
 
     float sh  = SampleShadowCSM(wp, baseN, i.pos.xy, 0.75);
@@ -1598,7 +1604,8 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
 
     float3 direct  = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
     float3 ambient = g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-    float2 aoSh    = g_PostTex2.SampleLevel(g_LinearClamp, i.uv, 0).rg;
+    float2 aoSh = 1.0.xx;
+    [branch] if(g_ExtraParams.x>0.5) aoSh=g_PostTex2.SampleLevel(g_LinearClamp,i.uv,0).rg;
 
     float aoRaw = saturate(aoSh.x);
     // Keep tight crevices and contact shadows, but avoid multiplying an already
@@ -1661,27 +1668,32 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
     if (g_ZenithNits.w < 0.5 || g_FogNits.w > 0.5) return float4(currNits, 1.0);
 
     float2 px = g_ScreenParams.zw;
-    float bestDepth = 1.0;
-    float2 bestUV = i.uv;
-    [unroll]
-    for (int dy = -1; dy <= 1; ++dy)
+    float2 velUV=0.0.xx, prevUV=i.uv;
+    // Identical unjittered matrices produce exactly zero reprojection motion.
+    [branch] if(g_TestParams.y<0.5)
     {
+        float bestDepth = 1.0;
+        float2 bestUV = i.uv;
         [unroll]
-        for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
         {
-            float2 suv = i.uv + float2(dx, dy) * px;
-            float d = g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r;
-            if (d < bestDepth) { bestDepth = d; bestUV = suv; }
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                float2 suv = i.uv + float2(dx, dy) * px;
+                float d = g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r;
+                if (d < bestDepth) { bestDepth = d; bestUV = suv; }
+            }
         }
+    
+        float3 wp = ReconstructWorldPos(bestUV, bestDepth);
+        float4 currClip = mul(float4(wp, 1.0), g_ViewProjNoJit);
+        float4 prevClip = mul(float4(wp, 1.0), g_PrevViewProjNoJit);
+        float2 currN = currClip.xy / max(currClip.w, 1e-5);
+        float2 prevN = prevClip.xy / max(prevClip.w, 1e-5);
+        velUV = float2((currN.x - prevN.x) * 0.5, (prevN.y - currN.y) * 0.5);
+        prevUV = i.uv - velUV;
     }
-
-    float3 wp = ReconstructWorldPos(bestUV, bestDepth);
-    float4 currClip = mul(float4(wp, 1.0), g_ViewProjNoJit);
-    float4 prevClip = mul(float4(wp, 1.0), g_PrevViewProjNoJit);
-    float2 currN = currClip.xy / max(currClip.w, 1e-5);
-    float2 prevN = prevClip.xy / max(prevClip.w, 1e-5);
-    float2 velUV = float2((currN.x - prevN.x) * 0.5, (prevN.y - currN.y) * 0.5);
-    float2 prevUV = i.uv - velUV;
 
     if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0)
         return float4(currNits, 1.0);
@@ -3286,6 +3298,57 @@ static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFl
     return buf;
 }
 
+// Conservative world-space bounds for fully animated broadleaf meshes.
+// The radius covers all rotations, vertical stretch, sway and leaf flutter.
+struct TreeMeshBounds { float radial, minY, maxY; };
+static TreeMeshBounds MeasureTreeBounds(const std::vector<TreeVertex>& mesh)
+{
+    TreeMeshBounds b={0.0f,mesh.front().pos[1],mesh.front().pos[1]};
+    for(const auto& v:mesh)
+    {
+        b.radial=std::max(b.radial,std::sqrt(v.pos[0]*v.pos[0]+v.pos[2]*v.pos[2]));
+        b.minY=std::min(b.minY,v.pos[1]); b.maxY=std::max(b.maxY,v.pos[1]);
+    }
+    return b;
+}
+struct TreeSphere { Vec3 center; float radius; };
+static std::vector<TreeSphere> BuildTreeSpheres(const std::vector<TreeInstance>& instances,const TreeMeshBounds& b)
+{
+    std::vector<TreeSphere> result; result.reserve(instances.size());
+    for(const auto& t:instances)
+    {
+        float s=std::fabs(t.posScale[3]), sy=t.posScale[3]*t.rotTint[1];
+        float halfY=0.5f*(b.maxY-b.minY)*std::fabs(sy);
+        float radial=b.radial*s;
+        result.push_back({{t.posScale[0],t.posScale[1]+0.5f*(b.maxY+b.minY)*sy,t.posScale[2]},
+                          std::sqrt(radial*radial+halfY*halfY)+0.50f*s+0.05f});
+    }
+    return result;
+}
+struct CullPlane { float x,y,z,w,normalLength; };
+static std::array<CullPlane,6> MakeCullPlanes(const Mat4& m)
+{
+    // Row-vector D3D clip convention: -w<=x,y<=w, 0<=z<=w.
+    std::array<CullPlane,6> p={};
+    for(int k=0;k<6;++k)
+    {
+        float a[4]={};
+        for(int j=0;j<4;++j)
+        {
+            if(k<4) a[j]=m.m[j][3]+((k&1)?-1.0f:1.0f)*m.m[j][k/2];
+            else a[j]=k==4?m.m[j][2]:m.m[j][3]-m.m[j][2];
+        }
+        p[k]={a[0],a[1],a[2],a[3],std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2])};
+    }
+    return p;
+}
+static bool TreeIntersects(const TreeSphere& s,const std::array<CullPlane,6>& planes)
+{
+    for(const auto& p:planes)
+        if(p.x*s.center.x+p.y*s.center.y+p.z*s.center.z+p.w < -s.radius*p.normalLength) return false;
+    return true;
+}
+
 static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt)
 {
     const float baseX = -3.0f, baseZ = -24.0f;
@@ -3677,6 +3740,26 @@ int main(int argc, char **argv)
     auto vbBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, bfV);
     auto ibBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  bfI);
     auto vbBFI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.broadFar);
+    // Two small streaming buffers are reused with WRITE_DISCARD for each
+    // pass. Original immutable instance buffers remain a safe fallback.
+    const auto heroSpheres=BuildTreeSpheres(inst.broadHero,MeasureTreeBounds(bhV));
+    const auto farSpheres=BuildTreeSpheres(inst.broadFar,MeasureTreeBounds(bfV));
+    auto makeCullBuffer=[&](size_t count) {
+        ComPtr<ID3D11Buffer> result;
+        if(count)
+        {
+            D3D11_BUFFER_DESC bd={};
+            bd.ByteWidth=static_cast<UINT>(count*sizeof(TreeInstance));
+            bd.Usage=D3D11_USAGE_DYNAMIC;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+            bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            device->CreateBuffer(&bd,nullptr,&result);
+        }
+        return result;
+    };
+    auto vbHeroVisible=makeCullBuffer(inst.broadHero.size());
+    auto vbFarVisible=makeCullBuffer(inst.broadFar.size());
+    std::vector<TreeInstance> visibleTrees;
+    visibleTrees.reserve(std::max(inst.broadHero.size(),inst.broadFar.size()));
     auto vbNG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, ngV);
     auto ibNG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  ngI);
     auto vbNGI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.nearGrass);
@@ -3891,6 +3974,9 @@ int main(int argc, char **argv)
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     int taaWriteIdx = 0;
     bool lastFreezeJitter = winState.freezeJitter, lastTaaEnabled = winState.enableTaa;
+    bool shadowsValid=false;
+    float shadowTime=0.0f;
+    int shadowLighting=-1;
 
     if (cfg.fpsLimit > 0) timeBeginPeriod(1);
 
@@ -4048,11 +4134,10 @@ int main(int argc, char **argv)
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
+        fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
         uploadCB(fcb);
 
         // Always draw the complete high-quality instance populations.
-        UINT nBH = static_cast<UINT>(inst.broadHero.size());
-        UINT nBF = static_cast<UINT>(inst.broadFar.size());
         UINT nBld = static_cast<UINT>(inst.boulders.size());
         UINT nNG  = static_cast<UINT>(inst.nearGrass.size());
         UINT nMG  = static_cast<UINT>(inst.midGrass.size());
@@ -4075,6 +4160,29 @@ int main(int argc, char **argv)
             context->DrawIndexedInstanced(idxCount, instCount, 0, 0, 0);
         };
 
+        auto drawCulledTrees=[&](const std::array<CullPlane,6>& planes) {
+            auto draw=[&](const std::vector<TreeInstance>& instances,const std::vector<TreeSphere>& spheres,
+                          ID3D11Buffer* mesh,ID3D11Buffer* indices,UINT indexCount,ID3D11Buffer* original,ID3D11Buffer* filtered) {
+                visibleTrees.clear();
+                for(size_t i=0;i<instances.size();++i)
+                    if(TreeIntersects(spheres[i],planes)) visibleTrees.push_back(instances[i]);
+                if(visibleTrees.empty()) return;
+                if(filtered && visibleTrees.size()!=instances.size())
+                {
+                    D3D11_MAPPED_SUBRESOURCE mapped={};
+                    if(SUCCEEDED(context->Map(filtered,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))
+                    {
+                        std::memcpy(mapped.pData,visibleTrees.data(),visibleTrees.size()*sizeof(TreeInstance));
+                        context->Unmap(filtered,0);
+                        drawTreeBatch(mesh,indices,indexCount,filtered,static_cast<UINT>(visibleTrees.size()));
+                        return;
+                    }
+                }
+                drawTreeBatch(mesh,indices,indexCount,original,static_cast<UINT>(instances.size()));
+            };
+            draw(inst.broadHero,heroSpheres,vbBH.Get(),ibBH.Get(),static_cast<UINT>(bhI.size()),vbBHI.Get(),vbHeroVisible.Get());
+            draw(inst.broadFar,farSpheres,vbBF.Get(),ibBF.Get(),static_cast<UINT>(bfI.size()),vbBFI.Get(),vbFarVisible.Get());
+        };
         auto drawFlowers=[&](bool shadow){
             context->IASetInputLayout(ilFlower.Get());
             context->VSSetShader(shadow?vsFlowerSh.Get():vsFlower.Get(),nullptr,0);
@@ -4090,89 +4198,97 @@ int main(int argc, char **argv)
             }
         };
 
-        // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + 1.2M Swaying Grass Blades + Real 3D Leaf Trees!) ---
-        context->PSSetShaderResources(0, 15, nullSrvs);
-        context->OMSetRenderTargets(0, nullptr, shDsvNear.Get());
-        context->ClearDepthStencilView(shDsvNear.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-        D3D11_VIEWPORT vpSh0 = { 0.0f, 0.0f, (float)kShadowNear, (float)kShadowNear, 0.0f, 1.0f };
-        context->RSSetViewports(1, &vpSh0);
-        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-        context->OMSetDepthStencilState(dsDefault.Get(), 0);
-        context->RSSetState(rsShadowNear.Get());
-
+        if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode)
         {
-            UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
-            context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
-            context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-            context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+            // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + 1.2M Swaying Grass Blades + Real 3D Leaf Trees!) ---
+            context->PSSetShaderResources(0, 15, nullSrvs);
+            context->OMSetRenderTargets(0, nullptr, shDsvNear.Get());
+            context->ClearDepthStencilView(shDsvNear.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+            D3D11_VIEWPORT vpSh0 = { 0.0f, 0.0f, (float)kShadowNear, (float)kShadowNear, 0.0f, 1.0f };
+            context->RSSetViewports(1, &vpSh0);
+            context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            context->OMSetDepthStencilState(dsDefault.Get(), 0);
+            context->RSSetState(rsShadowNear.Get());
+    
+            {
+                UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
+                context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+                context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
+                context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
+                context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+            }
+            {
+                UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
+                ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
+                context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
+                context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
+                context->VSSetShader(vsBldSh.Get(), nullptr, 0);
+                context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
+            }
+            {
+                UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
+                ID3D11Buffer *vbsN[2] = { vbNG.Get(), vbNGI.Get() };
+                context->IASetInputLayout(ilGrass.Get()); context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
+                context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
+                context->VSSetShader(vsGrassSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
+                context->DrawIndexedInstanced(static_cast<UINT>(ngI.size()), nNG, 0, 0, 0);
+            }
+            {
+                ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
+                ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
+                context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
+                context->RSSetState(rsShadowFoliage.Get());
+                context->IASetInputLayout(ilTree.Get());
+                context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
+                // Cull against the LIGHT frustum, not the camera: offscreen casters remain.
+                drawCulledTrees(MakeCullPlanes(lightVPNear));
+            }
+    
+            drawFlowers(true);
+    
+            // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
+            fcb.extraParams[2] = 1.0f;
+            uploadCB(fcb);
+            context->OMSetRenderTargets(0, nullptr, shDsvFar.Get());
+            context->ClearDepthStencilView(shDsvFar.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+            D3D11_VIEWPORT vpSh1 = { 0.0f, 0.0f, (float)kShadowFar, (float)kShadowFar, 0.0f, 1.0f };
+            context->RSSetViewports(1, &vpSh1);
+            context->RSSetState(rsShadowFar.Get());
+    
+            {
+                UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
+                context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+                context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
+                context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
+                context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+            }
+            {
+                UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
+                ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
+                context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
+                context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
+                context->VSSetShader(vsBldSh.Get(), nullptr, 0);
+                context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
+            }
+            {
+                ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
+                ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
+                context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
+                context->RSSetState(rsShadowFoliage.Get());
+                context->IASetInputLayout(ilTree.Get());
+                context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
+                drawCulledTrees(MakeCullPlanes(lightVPFar));
+            }
+    
+            drawFlowers(true);
+            shadowsValid=true;shadowTime=fcb.camPos[3];shadowLighting=winState.lightingMode;
+            fcb.extraParams[2]=0.0f;
+            uploadCB(fcb);
         }
-        {
-            UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
-            ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-            context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsBldSh.Get(), nullptr, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
-        }
-        {
-            UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
-            ID3D11Buffer *vbsN[2] = { vbNG.Get(), vbNGI.Get() };
-            context->IASetInputLayout(ilGrass.Get()); context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
-            context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsGrassSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(ngI.size()), nNG, 0, 0, 0);
-        }
-        {
-            ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
-            ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
-            context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
-            context->RSSetState(rsShadowFoliage.Get());
-            context->IASetInputLayout(ilTree.Get());
-            context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
-            drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
-            // Far casters can project into the near cascade when the sun is low.
-            drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
-        }
-
-        drawFlowers(true);
-
-        // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
-        fcb.extraParams[2] = 1.0f;
-        uploadCB(fcb);
-        context->OMSetRenderTargets(0, nullptr, shDsvFar.Get());
-        context->ClearDepthStencilView(shDsvFar.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-        D3D11_VIEWPORT vpSh1 = { 0.0f, 0.0f, (float)kShadowFar, (float)kShadowFar, 0.0f, 1.0f };
-        context->RSSetViewports(1, &vpSh1);
-        context->RSSetState(rsShadowFar.Get());
-
-        {
-            UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
-            context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
-            context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-            context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
-        }
-        {
-            UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
-            ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-            context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsBldSh.Get(), nullptr, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
-        }
-        {
-            ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
-            ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
-            context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
-            context->RSSetState(rsShadowFoliage.Get());
-            context->IASetInputLayout(ilTree.Get());
-            context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
-            drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
-            drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
-        }
-
-        drawFlowers(true);
+        // Restore main-pass state even when the cached shadow maps were reused.
+        context->PSSetShaderResources(0,15,nullSrvs);
+        context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFF);
+        context->OMSetDepthStencilState(dsDefault.Get(),0);
 
         // --- PASS 2: Main High-Res Opaque MRT (DirectLit + AmbientLit + Depth) ---
         D3D11_VIEWPORT vpMain = { 0.0f, 0.0f, (float)curW, (float)curH, 0.0f, 1.0f };
@@ -4214,8 +4330,7 @@ int main(int argc, char **argv)
         {
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTree.Get(), nullptr, 0); context->PSSetShader(psTree.Get(), nullptr, 0);
-            drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
-            drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
+            drawCulledTrees(MakeCullPlanes(vpJit));
         }
         {
             UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
@@ -4246,25 +4361,28 @@ int main(int argc, char **argv)
         context->PSSetShaderResources(0, 15, nullSrvs);
         context->VSSetShader(vsFs.Get(), nullptr, 0);
 
-        ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
-        context->OMSetRenderTargets(1, aoOut0, nullptr);
-        ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
-        context->PSSetShaderResources(0, 3, aoIn0);
-        context->PSSetShader(psAo.Get(), nullptr, 0);
-        context->Draw(3, 0);
-        context->PSSetShaderResources(0, 3, nullSrvs);
-
-        ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
-        context->OMSetRenderTargets(1, aoOut1, nullptr);
-        ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
-        context->PSSetShaderResources(0, 3, aoIn1);
-        context->PSSetShader(psAoBlur.Get(), nullptr, 0);
-        context->Draw(3, 0);
-        context->PSSetShaderResources(0, 3, nullSrvs);
+        if(winState.enableAo)
+        {
+            ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
+            context->OMSetRenderTargets(1, aoOut0, nullptr);
+            ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
+            context->PSSetShaderResources(0, 3, aoIn0);
+            context->PSSetShader(psAo.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            context->PSSetShaderResources(0, 3, nullSrvs);
+    
+            ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
+            context->OMSetRenderTargets(1, aoOut1, nullptr);
+            ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
+            context->PSSetShaderResources(0, 3, aoIn1);
+            context->PSSetShader(psAoBlur.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            context->PSSetShaderResources(0, 3, nullSrvs);
+        }
 
         ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
         context->OMSetRenderTargets(1, scOut, nullptr);
-        ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), aoSrv[1].Get() };
+        ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), winState.enableAo ? aoSrv[1].Get() : nullptr };
         context->PSSetShaderResources(0, 4, compIn);
         context->PSSetShader(psComp.Get(), nullptr, 0);
         context->Draw(3, 0);

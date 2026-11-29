@@ -138,3 +138,19 @@ max and percentiles are luminance Y (percentiles quantized to 1 nit). Also repor
 threshold coverage and pixels within/above 98% of peak by Y and maximum BT.2020 RGB.
 This is not a measurement of physical panel luminance, nor a post-ReShade capture.
 The statistics tool window is outside the scene and disabled during --bench.
+
+Performance optimizations (full high quality)
+--------------------------------------------
+Conservative animated tree bounds cull instances independently for the camera
+and each light frustum. Offscreen shadow casters are retained if they intersect
+the light volume. Visible instance order, geometry, LODs, shadow map sizes and
+filter taps are unchanged. Small dynamic instance buffers fall back to original
+immutable buffers if allocation or mapping fails. The tree shaders evaluate only
+the active bark/broadleaf material, with explicit texture gradients preserving
+anisotropic sampling. The removed conifer geometry is no longer shaded.
+The clear solar opening skips cloud noise when density is exactly zero; detailed
+noise is skipped at exactly unit density. Cloud sample counts remain unchanged.
+TAA skips depth reprojection when the unjittered view matrix is identical to the
+previous frame, retaining the temporal filter and all neighborhood samples.
+AO-disabled mode skips both AO passes; animation-paused frames reuse identical
+shadow maps until lighting or animation time changes.
