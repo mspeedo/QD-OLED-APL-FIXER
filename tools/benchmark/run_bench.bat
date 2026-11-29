@@ -23,8 +23,8 @@ set MODE=pq
 set WIDTH=3440
 set HEIGHT=1440
 set FPS=120
-set CAMERA=pan
-set LIGHTING=sunset
+set CAMERA=static
+set LIGHTING=daylight
 set QUALITY=high
 set PEAK_NITS=1300
 

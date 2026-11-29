@@ -3,7 +3,7 @@ QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 
 Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
-  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
+  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and embedded 3D boulders and sparse shelf scree
   - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
@@ -15,7 +15,9 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
   - Daylight/sunset shadows use material-colored indirect skylight and subtle ground bounce; less aggressive compounded ambient occlusion preserves canopy and grass detail without lifting the output black level. Night, direct sunlight, shadow maps, specular BRDF and peak mapping are unchanged.
   - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
-  - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained.
+  - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained. A gentle additional 1.2-3.2 m left shoulder (tapered by terrain masks) restores relief without closing the skyline.
+  - Static daylight is the default in interactive and automated mode. Other camera and lighting presets remain selectable.
+  - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
   - Up to 24,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights are approximately 0.32-0.64 m after instance scaling; distance enlargement is limited to 12%. Quality presets reduce population consistently.
@@ -71,8 +73,8 @@ Examples:
 Extra BenchmarkHost.exe Flags (for custom CLI runs)
 ---------------------------------------------------
   --peak-nits 100..10000          HDR output peak in nits (default: 1300; PQ and scRGB only)
-  --camera pan|apl-sweep|static   Camera motion mode (default: pan)
-  --lighting sunset|daylight|night Lighting preset (default: sunset)
+  --camera pan|apl-sweep|static   Camera motion mode (default: static)
+  --lighting sunset|daylight|night Lighting preset (default: daylight)
   --quality low|medium|high       Tree/grass instance density & cloud steps (default: high)
   --no-taa                        Disable Halton depth-reprojected TAA
   --no-ao                         Disable Screen-Space Ray-Traced GTAO + Contact Shadows

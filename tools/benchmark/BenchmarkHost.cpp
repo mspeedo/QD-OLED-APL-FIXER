@@ -280,6 +280,10 @@ static float TerrainHeightCPU(float x, float z)
     float rolling = 2.0f + 10.0f * nMacro + 6.0f * hillNoise + 2.0f * nMid;
     float meadowHeight = -2.3f + (rolling + 2.3f) * lakeBasin;
     h = LerpF(h, std::min(h, meadowHeight), frontMeadow);
+    // A low rolling shoulder on the left restores gentle elevation without
+    // rebuilding a mountain or changing the lake basin and camera platform.
+    float leftRise = leftOpening * lakeBasin * (1.0f - SmoothstepF(-12.0f, 0.0f, x));
+    h += leftRise * (1.2f + 2.0f * hillNoise);
     return h;
 }
 
@@ -300,8 +304,8 @@ static Vec3 TerrainNormalCPU(float x, float z)
 struct HostConfig
 {
     std::string mode = "pq";
-    std::string camera = "pan";
-    std::string lighting = "sunset";
+    std::string camera = "static";
+    std::string lighting = "daylight";
     std::string quality = "high";
     int width = 0;
     int height = 0;
@@ -324,8 +328,8 @@ struct WindowState
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
-    int cameraMode = 0;
-    int lightingMode = 0;
+    int cameraMode = 2;
+    int lightingMode = 1;
     int qualityMode = 2;
     bool titleDirty = false;
     bool needsResize = false;
@@ -2768,11 +2772,21 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
             float y = TerrainHeightCPU(x, z);
             if (y < -0.45f || y > 18.0f) continue;
             bool nearShore = (y > -0.45f && y < 1.6f);
-            if (!nearShore && TerrainNormalCPU(x, z).y > 0.86f && r1 < 0.65f) continue;
+            Vec3 groundN = TerrainNormalCPU(x, z);
+            // Loose boulders settle on the valley floor and gentle ledges,
+            // not on steep cliff faces where round rocks look glued on.
+            if (groundN.y < 0.76f) continue;
+            if (!nearShore && groundN.y > 0.86f && r1 < 0.65f) continue;
 
-            float bScale = LerpF(0.45f, nearShore ? 1.85f : 2.35f, Hash21CPU(x * 0.9f, z * 1.3f));
+            float bScale = LerpF(0.45f, nearShore ? 1.85f : 2.0f, Hash21CPU(x * 0.9f, z * 1.3f));
+            // Reject ledge-straddling stones; bury the lower part against the
+            // lowest adjacent ground rather than suspending it on a slope.
+            float support = bScale * 0.65f;
+            float bed = std::min(y, std::min(std::min(TerrainHeightCPU(x-support,z),TerrainHeightCPU(x+support,z)),
+                                          std::min(TerrainHeightCPU(x,z-support),TerrainHeightCPU(x,z+support))));
+            if (y-bed > 0.50f*bScale) continue;
             BoulderInstance bi = {};
-            bi.posScale[0] = x; bi.posScale[1] = y - bScale * 0.24f; bi.posScale[2] = z; bi.posScale[3] = bScale;
+            bi.posScale[0] = x; bi.posScale[1] = bed - bScale * 0.24f; bi.posScale[2] = z; bi.posScale[3] = bScale;
             bi.rotTint[0]  = r0 * 6.2831853f; bi.rotTint[1] = (r1 - 0.5f) * 0.55f;
             bi.rotTint[2]  = (y > 0.35f) ? LerpF(0.35f, 0.95f, r1) : 0.08f; bi.rotTint[3] = Hash21CPU(x + 3.0f, z + 11.0f);
             sc.boulders.push_back(bi);
@@ -2780,25 +2794,34 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
         }
         if (sc.boulders.size() >= 700) break;
     }
-    // 3b. Distant Mountain Rocks, Cliff Scree Fields & Rocky Crag Outcrops (~1,500 rocks across far mountains!)
+    // 3b. Sparse embedded scree on stable mountain shelves; exposed cliffs use the terrain mesh.
     for (int gz = 10; gz <= 98; ++gz)
     {
         for (int gx = -56; gx <= 56; ++gx)
         {
             float r0 = Hash21CPU(gx * 5.23f + 2.1f, gz * 3.77f + 7.9f);
-            if (r0 < 0.72f) continue;
+            if (r0 < 0.86f) continue;
             float r1 = Hash21CPU(gx * 2.91f + 6.3f, gz * 6.13f + 1.7f);
             float x = gx * 2.35f + (r0 - 0.5f) * 2.1f, z = gz * 2.35f + (r1 - 0.5f) * 2.1f;
             float dCenter = std::sqrt((x - 4.0f) * (x - 4.0f) + (z - 22.0f) * (z - 22.0f));
             if (dCenter < 48.0f || FrontMeadowMaskCPU(x,z)>0.55f) continue;
             float y = TerrainHeightCPU(x, z);
             if (y < 9.0f || y > 56.0f) continue;
-            // Mix of small mountain scree rocks (0.8-2.2m) and dramatic jagged cliff rock outcrops (2.5-5.5m)!
-            float bScale = (r1 > 0.78f) ? LerpF(2.4f, 5.2f, Hash21CPU(x * 1.1f, z * 1.7f))
-                                        : LerpF(0.85f, 2.2f, Hash21CPU(x * 1.9f, z * 0.8f));
+            // Keep the steep rock wall continuous: its existing eroded terrain
+            // mesh and tri-planar strata supply the exposed cliff detail.
+            // Discrete scree stones are confined to stable, gentler shelves.
+            Vec3 groundN = TerrainNormalCPU(x, z);
+            if (groundN.y < 0.88f) continue;
+            float screePatch = FbmCPU(x * 0.10f + 13.2f, z * 0.10f + 7.1f, 3);
+            if (screePatch < 0.46f) continue;
+            float bScale = LerpF(0.42f, 1.30f, Hash21CPU(x * 1.9f, z * 0.8f));
+            float support = bScale * 0.65f;
+            float bed = std::min(y, std::min(std::min(TerrainHeightCPU(x-support,z),TerrainHeightCPU(x+support,z)),
+                                          std::min(TerrainHeightCPU(x,z-support),TerrainHeightCPU(x,z+support))));
+            if (y-bed > 0.35f*bScale) continue;
             BoulderInstance bi = {};
-            bi.posScale[0] = x; bi.posScale[1] = y - bScale * 0.28f; bi.posScale[2] = z; bi.posScale[3] = bScale;
-            bi.rotTint[0]  = r0 * 6.2831853f; bi.rotTint[1] = (r1 - 0.5f) * 0.85f;
+            bi.posScale[0] = x; bi.posScale[1] = bed - bScale * 0.32f; bi.posScale[2] = z; bi.posScale[3] = bScale;
+            bi.rotTint[0]  = r0 * 6.2831853f; bi.rotTint[1] = (r1 - 0.5f) * 0.24f;
             bi.rotTint[2]  = SmoothstepF(22.0f, 11.0f, y) * 0.65f;
             bi.rotTint[3]  = Hash21CPU(x + 9.0f, z + 5.0f);
             sc.boulders.push_back(bi);
