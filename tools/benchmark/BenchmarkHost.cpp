@@ -259,6 +259,16 @@ static float TerrainHeightCPU(float x, float z)
         // Open up the skyline without flattening the valley or changing lake level.
         h += 0.80f * (baseRise + strata);
     }
+
+    // Camera faces +Z, so the negative-X ridge occupies the left skyline.
+    // Replace that ridge with gently rolling foothills, preserving the lake
+    // basin, foreground meadow and right-hand mountain. A broad smooth
+    // transition avoids a visible cut or a cliff at the edge of the opening.
+    float leftOpening = 1.0f - SmoothstepF(-30.0f, 8.0f, x);
+    float cameraDist = std::sqrt((x + 3.0f) * (x + 3.0f) + (z + 24.0f) * (z + 24.0f));
+    leftOpening *= SmoothstepF(18.0f, 45.0f, cameraDist);
+    float foothill = 3.0f + std::max(h - 3.0f, 0.0f) * 0.10f;
+    h = LerpF(h, std::min(h, foothill), leftOpening);
     return h;
 }
 

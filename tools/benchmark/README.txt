@@ -13,7 +13,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
       * Cascade 1 (8192x8192, 4096 fallback): full 290m mountain amphitheater, valley outcrops & all trees; tighter foliage bias and sharper filtering
   - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
   - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
-  - Mountain rise reduced by 20% to reveal more sky while retaining valley terrain and crag detail.
+  - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples by quality: Low 16/3, Medium 32/5, High 48/8. Water uses reduced sample counts.
 
