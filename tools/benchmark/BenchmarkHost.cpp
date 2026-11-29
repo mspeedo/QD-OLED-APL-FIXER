@@ -2534,9 +2534,9 @@ static void BuildWaterMesh(std::vector<Vec3> &verts, std::vector<uint32_t> &indi
 // Instanced geometry: tapered stem, two folded leaves, cupped individual petals and raised pollen disk.
 static void BuildWildflowerMesh(std::vector<GrassVertex> &verts,std::vector<uint32_t> &indices,int species)
 {
-    const float tau=6.2831853f, height=species==2?0.94f:(species==1?0.79f:0.87f);
+    const float tau=6.2831853f, height=species==2?0.62f:(species==1?0.52f:0.58f);
     const int petals=species==0?10:(species==1?5:6);
-    const float radius=species==0?0.17f:(species==1?0.14f:0.16f);
+    const float radius=species==0?0.12f:(species==1?0.10f:0.11f);
     auto vertex=[&](Vec3 p,Vec3 n,float u,float v,float part)->uint32_t {
         GrassVertex g={}; n=Normalize(n);
         g.pos[0]=p.x;g.pos[1]=p.y;g.pos[2]=p.z;
@@ -2600,7 +2600,7 @@ static float TreeCrownRadius(const std::vector<TreeVertex> &vertices)
     float radiusSq = 0.0f;
     for (const auto &v : vertices)
         radiusSq = std::max(radiusSq, v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]);
-    return 0.88f * std::sqrt(radiusSq);
+    return 0.72f * std::sqrt(radiusSq);
 }
 
 static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
@@ -2627,7 +2627,7 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
     add(nearTrees, handPlacedCount, false);
     add(farTrees, 0, true);
     // Fixed seed derived from world coordinates; avoids scan-line bias and
-    // applies the same spacing rule across the near/isFar LOD boundary.
+    // applies the same spacing rule across the near/far LOD boundary.
     std::stable_sort(order.begin(), order.end(), [](const Candidate &a, const Candidate &b) {
         return a.priority < b.priority;
     });
@@ -2639,7 +2639,7 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
         for (const auto &a : accepted)
         {
             float dx = t.posScale[0] - a.x, dz = t.posScale[2] - a.z;
-            float minSpacing = std::max(5.5f, radius + a.radius + 0.50f);
+            float minSpacing = std::max(4.25f, radius + a.radius + 0.15f);
             if (dx * dx + dz * dz < minSpacing * minSpacing) { clear = false; break; }
         }
         if (!clear) continue;
@@ -2910,7 +2910,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
         float dist=std::sqrt((x-camX)*(x-camX)+(z-camZ)*(z-camZ));
         GrassInstance g={};
         g.posScale[0]=x;g.posScale[1]=y-0.04f;g.posScale[2]=z;
-        g.posScale[3]=LerpF(0.95f,1.45f,r0)*LerpF(1.0f,1.75f,SmoothstepF(20.0f,75.0f,dist));
+        g.posScale[3]=LerpF(0.62f,0.92f,r0)*LerpF(1.0f,1.12f,SmoothstepF(20.0f,75.0f,dist));
         g.rotTint[0]=r0*6.2831853f;g.rotTint[1]=Hash21CPU(x+31.7f,z+17.9f);
         g.rotTint[2]=static_cast<float>(species);g.rotTint[3]=r1*6.2831853f;
         sc.flowers[species].push_back(g);

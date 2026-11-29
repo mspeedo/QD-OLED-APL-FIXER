@@ -7,7 +7,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
-  - Deterministic size-aware tree spacing across both LODs: at least 5.5 m between trunks, or 88% of both measured crown radii plus 0.5 m, whichever is larger. Hand-placed foreground trees have priority; overlapping groups are thinned without moving retained trees.
+  - Deterministic size-aware tree spacing across both LODs: at least 4.25 m between trunks, or 72% of both measured crown radii plus 0.15 m, whichever is larger. Hand-placed foreground trees have priority; overlapping groups are thinned without moving retained trees.
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
   - 2-Cascade Directional Shadow Maps:
       * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
@@ -18,7 +18,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained.
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
-  - Up to 24,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Quality presets reduce population consistently.
+  - Up to 24,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights are approximately 0.32-0.64 m after instance scaling; distance enlargement is limited to 12%. Quality presets reduce population consistently.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples by quality: Low 16/3, Medium 32/5, High 48/8. Water uses reduced sample counts.
 
