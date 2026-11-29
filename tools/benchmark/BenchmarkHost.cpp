@@ -219,6 +219,11 @@ static float TileNoiseCPU(float u, float v, float period)
     return LerpF(LerpF(a, b, ux), LerpF(c, d, ux), uy);
 }
 
+static float FrontMeadowMaskCPU(float x, float z)
+{
+    return SmoothstepF(22.0f, 68.0f, z) * (1.0f - SmoothstepF(40.0f, 82.0f, x));
+}
+
 static float TerrainHeightCPU(float x, float z)
 {
     float valleyX = std::sin(z * 0.026f) * 15.0f + std::cos(z * 0.014f) * 9.0f;
@@ -269,6 +274,12 @@ static float TerrainHeightCPU(float x, float z)
     leftOpening *= SmoothstepF(18.0f, 45.0f, cameraDist);
     float foothill = 3.0f + std::max(h - 3.0f, 0.0f) * 0.10f;
     h = LerpF(h, std::min(h, foothill), leftOpening);
+    // Replace the forward mountain mass with rounded, grass-covered hills.
+    float frontMeadow = FrontMeadowMaskCPU(x, z);
+    float hillNoise = FbmCPU(x * 0.023f + 11.0f, z * 0.023f + 19.0f, 3);
+    float rolling = 2.0f + 10.0f * nMacro + 6.0f * hillNoise + 2.0f * nMid;
+    float meadowHeight = -2.3f + (rolling + 2.3f) * lakeBasin;
+    h = LerpF(h, std::min(h, meadowHeight), frontMeadow);
     return h;
 }
 
@@ -776,11 +787,18 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float snowMask   = smoothstep(19.0, 29.0, wp.y + snowNoise) * smoothstep(0.46, 0.76, slope + (rockN.y - N.y) * 0.35);
     float autumnMask = smoothstep(0.50, 0.78, i.meta.y) * smoothstep(0.70, 0.90, slope) * smoothstep(11.0, 2.0, wp.y);
 
+    float frontMeadow = smoothstep(22.0, 68.0, wp.z) * (1.0 - smoothstep(40.0, 82.0, wp.x));
+    rockMask *= lerp(1.0, 0.13, frontMeadow);
+    screeMask *= lerp(1.0, 0.10, frontMeadow);
+    snowMask *= 1.0 - frontMeadow;
+    autumnMask *= lerp(1.0, 0.45, frontMeadow);
     float3 detailN = normalize(lerp(gWorldN, rockN, max(rockMask, screeMask * 0.85)));
 
     float3 meadowCol = lerp(grassAlb * float3(0.46, 0.68, 0.30), float3(0.24, 0.13, 0.032) * (0.65 + 0.65 * grassAlb.r), autumnMask * 0.48);
     float3 heatherCol = grassAlb * float3(0.36, 0.42, 0.22);
-    meadowCol = lerp(meadowCol, heatherCol, smoothstep(10.0, 19.0, wp.y));
+    meadowCol = lerp(meadowCol, heatherCol, smoothstep(10.0, 19.0, wp.y) * (1.0 - frontMeadow));
+    float meadowPatch = Fbm4(wp.xz * 0.095 + float2(7.3, 21.4));
+    meadowCol = lerp(meadowCol, grassAlb * lerp(float3(0.46, 0.75, 0.28), float3(0.68, 0.98, 0.39), meadowPatch), frontMeadow);
 
     float3 screeCol = lerp(rockAlb * 0.72, grassAlb * float3(0.35, 0.45, 0.22), 0.25);
     float3 shoreCol = rockAlb * float3(0.48, 0.42, 0.34);
@@ -1206,6 +1224,62 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
 
     float alpha = saturate(smoothstep(0.0, 0.25, waterThickness) * 0.94 + foamMask * 0.5 + fresnel * 0.5);
     return float4(max(colNits, 0.0.xxx), alpha);
+}
+)HLSL";
+
+static const char *g_SceneHLSL_Flowers = R"HLSL(
+struct FlowerPSIn { float4 pos : SV_Position; float3 wp : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; };
+
+float3 FlowerWorld(GrassVSIn v, out float3 N)
+{
+    float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
+    float3 p = v.pos * v.posScale.w;
+    float3 r = float3(p.x*c-p.z*s,p.y,p.x*s+p.z*c);
+    N = normalize(float3(v.norm.x*c-v.norm.z*s,v.norm.y,v.norm.x*s+v.norm.z*c));
+    float bend = saturate(v.meta.x);
+    float wind = 0.06*sin(g_CamPos.w*2.2+v.rotTint.w+v.posScale.x*0.23)
+               + 0.035*sin(g_CamPos.w*3.7+v.posScale.z*0.17);
+    r.x += wind*bend*bend*v.posScale.w;
+    r.z += wind*bend*bend*v.posScale.w*0.45;
+    N = normalize(N-float3(0,2.0*wind*bend*(N.x+0.45*N.z),0));
+    return v.posScale.xyz+r;
+}
+float4 VSFlowerShadow(GrassVSIn v) : SV_Position
+{
+    float3 n; float3 wp = FlowerWorld(v,n);
+    return mul(float4(wp,1),g_ExtraParams.z>0.5?g_LightViewProjFar:g_LightViewProjNear);
+}
+FlowerPSIn VSFlowerMain(GrassVSIn v)
+{
+    FlowerPSIn o;
+    o.wp=FlowerWorld(v,o.normal); o.pos=mul(float4(o.wp,1),g_ViewProj);
+    o.uv=v.uv; o.meta=float4(v.meta,v.rotTint.z,v.rotTint.y); return o;
+}
+SceneMRT PSFlowerMain(FlowerPSIn i)
+{
+    float3 V=normalize(g_CamPos.xyz-i.wp), N=normalize(i.normal);
+    if(dot(N,V)<0) N=-N;
+    float part=i.meta.y;
+    float3 albedo=lerp(float3(0.025,0.095,0.012),float3(0.09,0.27,0.035),i.meta.x);
+    float rough=0.48;
+    if(part>0.5 && part<1.5)
+    {
+        float3 petal=i.meta.z<0.5?float3(0.86,0.88,0.81):(i.meta.z<1.5?float3(0.94,0.65,0.028):float3(0.27,0.09,0.72));
+        float vein=1.0-0.10*pow(saturate(1.0-abs(i.uv.x*2.0-1.0)),6.0);
+        albedo=petal*lerp(0.70,1.0,i.uv.y)*vein*lerp(0.85,1.10,i.meta.w);
+        rough=i.meta.z>0.5&&i.meta.z<1.5?0.25:0.37;
+    }
+    else if(part>1.5) { albedo=float3(0.82,0.40,0.025)*lerp(0.68,1.0,i.uv.y); rough=0.62; }
+    float sh=SampleShadowCSM(i.wp,N,i.pos.xy,0.65);
+    float diffuse=part>0.5?abs(dot(N,g_SunDir.xyz)):saturate(dot(N,g_SunDir.xyz));
+    float back=part>0.5&&part<1.5?saturate(dot(-V,g_SunDir.xyz))*0.28:0.08;
+    float spec=EvalGGXSpecular(N,V,g_SunDir.xyz,rough,0.045)*sh;
+    float3 direct=g_SunColorNits.rgb*(albedo*((1.45*diffuse+back)*sh)+spec*0.85);
+    float3 sky=lerp(g_HorizonNits.rgb*0.055,g_ZenithNits.rgb*0.16,saturate(N.y*0.5+0.5));
+    SceneMRT o;
+    o.direct=float4(max(direct,0.0.xxx),1);
+    o.ambient=float4(max(albedo*sky*lerp(0.45,1.0,i.meta.x)+EvalNightLights(i.wp,N,albedo),0.0.xxx),1);
+    return o;
 }
 )HLSL";
 
@@ -2435,11 +2509,65 @@ static void BuildWaterMesh(std::vector<Vec3> &verts, std::vector<uint32_t> &indi
         }
 }
 
+// Instanced geometry: tapered stem, two folded leaves, cupped individual petals and raised pollen disk.
+static void BuildWildflowerMesh(std::vector<GrassVertex> &verts,std::vector<uint32_t> &indices,int species)
+{
+    const float tau=6.2831853f, height=species==2?0.94f:(species==1?0.79f:0.87f);
+    const int petals=species==0?10:(species==1?5:6);
+    const float radius=species==0?0.17f:(species==1?0.14f:0.16f);
+    auto vertex=[&](Vec3 p,Vec3 n,float u,float v,float part)->uint32_t {
+        GrassVertex g={}; n=Normalize(n);
+        g.pos[0]=p.x;g.pos[1]=p.y;g.pos[2]=p.z;
+        g.norm[0]=n.x;g.norm[1]=n.y;g.norm[2]=n.z;
+        g.uv[0]=u;g.uv[1]=v;g.meta[0]=ClampF(p.y/height,0,1);g.meta[1]=part;
+        verts.push_back(g); return static_cast<uint32_t>(verts.size()-1);
+    };
+    auto tri=[&](uint32_t a,uint32_t b,uint32_t c){indices.push_back(a);indices.push_back(b);indices.push_back(c);};
+    const Vec3 top={0.07f,height,0.025f};
+    const int sides=5;
+    uint32_t stem=static_cast<uint32_t>(verts.size());
+    for(int r=0;r<3;++r){
+        float t=r*0.5f; Vec3 center=top*t; center.y-=(1-t)*0.045f;
+        for(int k=0;k<sides;++k){
+            float a=k*tau/sides;Vec3 n={std::cos(a),0,std::sin(a)};
+            vertex(center+n*LerpF(0.015f,0.007f,t),n,k/float(sides),t,0);
+        }
+    }
+    for(int r=0;r<2;++r)for(int k=0;k<sides;++k){
+        uint32_t a=stem+r*sides+k,b=stem+r*sides+(k+1)%sides;
+        tri(a,b,a+sides);tri(b,b+sides,a+sides);
+    }
+    for(int l=0;l<2;++l){
+        float a=l*2.6f+0.6f,t=0.25f+l*0.25f;
+        Vec3 f={std::cos(a),0,std::sin(a)},side={-f.z,0,f.x};
+        Vec3 root=top*t,mid=root+f*0.13f+Vec3{0,0.07f,0},tip=root+f*0.25f+Vec3{0,0.10f,0};
+        uint32_t b=vertex(root,{0,1,0},0.5f,0,0);
+        vertex(mid+side*0.045f,{0,1,0},0,0.5f,0);vertex(mid+Vec3{0,0.028f,0},{0,1,0},0.5f,0.5f,0);
+        vertex(mid-side*0.045f,{0,1,0},1,0.5f,0);vertex(tip,{0,1,0},0.5f,1,0);
+        tri(b,b+1,b+2);tri(b,b+2,b+3);tri(b+1,b+4,b+2);tri(b+2,b+4,b+3);
+    }
+    for(int k=0;k<petals;++k){
+        float a=k*tau/petals;Vec3 f={std::cos(a),0,std::sin(a)},side={-f.z,0,f.x};
+        float w=radius*(species==0?0.24f:0.43f),cup=species==1?0.065f:(species==2?0.038f:-0.012f);
+        Vec3 root=top+f*(radius*0.15f),mid=top+f*(radius*0.57f)+Vec3{0,cup*0.45f,0},tip=top+f*radius+Vec3{0,cup,0};
+        Vec3 n=Normalize(Vec3{0,1,0}-f*(cup/radius));
+        uint32_t b=vertex(root,n,0.5f,0,1);
+        vertex(mid-side*w,n-side*0.35f,0,0.55f,1);vertex(mid+Vec3{0,0.018f,0},n,0.5f,0.55f,1);
+        vertex(mid+side*w,n+side*0.35f,1,0.55f,1);
+        vertex(tip-side*(w*0.45f),n-side*0.20f,0.15f,1,1);vertex(tip+side*(w*0.45f),n+side*0.20f,0.85f,1,1);
+        tri(b,b+1,b+2);tri(b,b+2,b+3);tri(b+1,b+4,b+2);tri(b+2,b+4,b+5);tri(b+2,b+5,b+3);
+    }
+    uint32_t center=vertex(top+Vec3{0,0.044f,0},{0,1,0},0.5f,1,2);
+    for(int k=0;k<10;++k){float a=k*tau/10;Vec3 f={std::cos(a),0,std::sin(a)};
+        vertex(top+f*(radius*0.29f)+Vec3{0,0.014f,0},f*0.5f+Vec3{0,1,0},0.5f,0.45f,2);}
+    for(int k=0;k<10;++k)tri(center,center+1+k,center+1+(k+1)%10);
+}
 struct SceneInstances
 {
     std::vector<TreeInstance> broadHero, broadFar;
     std::vector<BoulderInstance> boulders;
     std::vector<GrassInstance> nearGrass, midGrass, farGrass;
+    std::array<std::vector<GrassInstance>,3> flowers;
 };
 
 static SceneInstances GenerateSceneInstances()
@@ -2560,7 +2688,7 @@ static SceneInstances GenerateSceneInstances()
             float r1 = Hash21CPU(gx * 2.91f + 6.3f, gz * 6.13f + 1.7f);
             float x = gx * 2.35f + (r0 - 0.5f) * 2.1f, z = gz * 2.35f + (r1 - 0.5f) * 2.1f;
             float dCenter = std::sqrt((x - 4.0f) * (x - 4.0f) + (z - 22.0f) * (z - 22.0f));
-            if (dCenter < 48.0f) continue;
+            if (dCenter < 48.0f || FrontMeadowMaskCPU(x,z)>0.55f) continue;
             float y = TerrainHeightCPU(x, z);
             if (y < 9.0f || y > 56.0f) continue;
             // Mix of small mountain scree rocks (0.8-2.2m) and dramatic jagged cliff rock outcrops (2.5-5.5m)!
@@ -2637,7 +2765,7 @@ static SceneInstances GenerateSceneInstances()
     // 6. 120,000 Far Hillside Normal-Mapped Meadow Clumps (up to mountain foothills y=17m)
     sc.farGrass.reserve(125000);
     const float cellFar = 0.85f;
-    for (int gz = 40; gz <= 220; ++gz)
+    for (int gz = 40; gz <= 292; ++gz)
     {
         for (int gx = -145; gx <= 145; ++gx)
         {
@@ -2645,7 +2773,8 @@ static SceneInstances GenerateSceneInstances()
             float x = camX + gx * cellFar + (r0 - 0.5f) * cellFar * 0.90f;
             float z = camZ + gz * cellFar + (r1 - 0.5f) * cellFar * 0.90f;
             float dist = std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ));
-            if (dist < 60.0f || dist > 158.0f) continue;
+            if (dist < 60.0f || dist > 245.0f || z > 224.0f) continue;
+            if (dist > 158.0f && FrontMeadowMaskCPU(x,z)<0.4f) continue;
             float y = TerrainHeightCPU(x, z);
             if (y < 0.35f || y > 17.0f || TerrainNormalCPU(x, z).y < 0.68f) continue;
 
@@ -2661,6 +2790,33 @@ static SceneInstances GenerateSceneInstances()
         if (sc.farGrass.size() >= 120000) break;
     }
 
+    // Scatter natural species patches over dry grassy terrain. Randomized order
+    // makes reduced quality modes sample the whole meadow, not just one edge.
+    for(int gz=0;gz<263;++gz)for(int gx=-125;gx<=110;++gx)
+    {
+        float r0=Hash21CPU(gx*2.71f+3.1f,gz*1.93f+8.4f),r1=Hash21CPU(gx*4.21f+9.7f,gz*3.17f+2.4f);
+        float x=gx*0.85f+(r0-0.5f)*0.80f,z=-17.0f+gz*0.85f+(r1-0.5f)*0.80f;
+        float mask=FrontMeadowMaskCPU(x,z);
+        if(z>224 || x>80 || (z>40 && mask<0.30f))continue;
+        float patch=FbmCPU(x*0.11f+7.3f,z*0.11f+21.4f,3);
+        if(Hash21CPU(x*8.3f+2,z*6.7f)>SmoothstepF(0.35f,0.68f,patch)*0.78f)continue;
+        float y=TerrainHeightCPU(x,z);
+        if(y<0.45f||y>17.0f||TerrainNormalCPU(x,z).y<0.78f)continue;
+        float speciesPatch=FbmCPU(x*0.055f+19.1f,z*0.055f+3.7f,3);
+        int species=speciesPatch<0.38f?0:(speciesPatch<0.54f?1:2);
+        if(r1>0.88f)species=(species+1)%3;
+        float dist=std::sqrt((x-camX)*(x-camX)+(z-camZ)*(z-camZ));
+        GrassInstance g={};
+        g.posScale[0]=x;g.posScale[1]=y-0.04f;g.posScale[2]=z;
+        g.posScale[3]=LerpF(0.95f,1.45f,r0)*LerpF(1.0f,1.75f,SmoothstepF(20.0f,75.0f,dist));
+        g.rotTint[0]=r0*6.2831853f;g.rotTint[1]=Hash21CPU(x+31.7f,z+17.9f);
+        g.rotTint[2]=static_cast<float>(species);g.rotTint[3]=r1*6.2831853f;
+        sc.flowers[species].push_back(g);
+    }
+    for(auto &flowers:sc.flowers){
+        std::sort(flowers.begin(),flowers.end(),[](const GrassInstance &a,const GrassInstance &b){return a.rotTint[1]<b.rotTint[1];});
+        if(flowers.size()>8000)flowers.resize(8000);
+    }
     return sc;
 }
 
@@ -2876,7 +3032,7 @@ int main(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
 
     for (int i = 1; i < argc; ++i)
@@ -2895,6 +3051,9 @@ int main(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeShadow",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTreeMain",           "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeMain",           "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSFlowerShadow",       "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSFlowerMain",         "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSFlowerMain",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShadow",        "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShared",        "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSNearGrassMain",      "ps_5_0" },
@@ -2998,11 +3157,15 @@ int main(int argc, char **argv)
     ComPtr<IDXGISwapChain3> swapChain3;
     if (SUCCEEDED(swapChain1.As(&swapChain3))) swapChain3->SetColorSpace1(colorSpace);
 
-    // --- Compile all 26 Graphics Shaders ---
+    // --- Compile graphics shaders ---
+    ComPtr<ID3DBlob> bVsFlowerSh,bVsFlower,bPsFlower;
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
     ComPtr<ID3DBlob> bVsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
     ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
+    if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
+    if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
+    if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
@@ -3030,6 +3193,11 @@ int main(int argc, char **argv)
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSBloomBlur",          "ps_5_0", bPsBloomBlur)) return 44;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSPresent",            "ps_5_0", bPsPresent))   return 45;
 
+    ComPtr<ID3D11VertexShader> vsFlowerSh,vsFlower;
+    ComPtr<ID3D11PixelShader> psFlower;
+    if(FAILED(device->CreateVertexShader(bVsFlowerSh->GetBufferPointer(),bVsFlowerSh->GetBufferSize(),nullptr,&vsFlowerSh)) ||
+       FAILED(device->CreateVertexShader(bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),nullptr,&vsFlower)) ||
+       FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
     ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
@@ -3100,6 +3268,8 @@ int main(int argc, char **argv)
     device->CreateInputLayout(ilGrassDesc, 6, bVsGrass->GetBufferPointer(), bVsGrass->GetBufferSize(), &ilGrass);
     device->CreateInputLayout(ilWaterDesc, 1, bVsWater->GetBufferPointer(), bVsWater->GetBufferSize(), &ilWater);
 
+    ComPtr<ID3D11InputLayout> ilFlower;
+    if(FAILED(device->CreateInputLayout(ilGrassDesc,6,bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),&ilFlower)))return 48;
     BakedTextures tex = BakeAllTexturesParallel(device.Get());
 
     std::vector<TerrainVertex> terV;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV, terI);
@@ -3110,6 +3280,18 @@ int main(int argc, char **argv)
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
     SceneInstances inst = GenerateSceneInstances();
+    std::array<ComPtr<ID3D11Buffer>,3> vbFlower,ibFlower,vbFlowerInst;
+    std::array<UINT,3> flowerIndexCount={};
+    for(int f=0;f<3;++f){
+        std::vector<GrassVertex> v;std::vector<uint32_t> idx;
+        BuildWildflowerMesh(v,idx,f);flowerIndexCount[f]=static_cast<UINT>(idx.size());
+        if(inst.flowers[f].empty())continue;
+        vbFlower[f]=CreateImmutableBuffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,v);
+        ibFlower[f]=CreateImmutableBuffer(device.Get(),D3D11_BIND_INDEX_BUFFER,idx);
+        vbFlowerInst[f]=CreateImmutableBuffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,inst.flowers[f]);
+        if(!vbFlower[f]||!ibFlower[f]||!vbFlowerInst[f])return 48;
+    }
+    std::printf("[BenchmarkHost] Wildflowers: %zu\n",inst.flowers[0].size()+inst.flowers[1].size()+inst.flowers[2].size());
 
     auto vbTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, terV);
     auto ibTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  terI);
@@ -3504,6 +3686,21 @@ int main(int argc, char **argv)
             context->DrawIndexedInstanced(idxCount, instCount, 0, 0, 0);
         };
 
+        auto drawFlowers=[&](bool shadow){
+            context->IASetInputLayout(ilFlower.Get());
+            context->VSSetShader(shadow?vsFlowerSh.Get():vsFlower.Get(),nullptr,0);
+            context->PSSetShader(shadow?nullptr:psFlower.Get(),nullptr,0);
+            for(int f=0;f<3;++f){
+                UINT count=scaleCount(inst.flowers[f].size(),0.60f,0.30f);
+                if(!count)continue;
+                UINT strides[2]={sizeof(GrassVertex),sizeof(GrassInstance)},offs[2]={0,0};
+                ID3D11Buffer *buffers[2]={vbFlower[f].Get(),vbFlowerInst[f].Get()};
+                context->IASetVertexBuffers(0,2,buffers,strides,offs);
+                context->IASetIndexBuffer(ibFlower[f].Get(),DXGI_FORMAT_R32_UINT,0);
+                context->DrawIndexedInstanced(flowerIndexCount[f],count,0,0,0);
+            }
+        };
+
         // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + 1.2M Swaying Grass Blades + Real 3D Leaf Trees!) ---
         context->PSSetShaderResources(0, 15, nullSrvs);
         context->OMSetRenderTargets(0, nullptr, shDsvNear.Get());
@@ -3549,6 +3746,8 @@ int main(int argc, char **argv)
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
         }
 
+        drawFlowers(true);
+
         // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
         fcb.extraParams[2] = 1.0f;
         uploadCB(fcb);
@@ -3583,6 +3782,8 @@ int main(int argc, char **argv)
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
         }
+
+        drawFlowers(true);
 
         // --- PASS 2: Main High-Res Opaque MRT (DirectLit + AmbientLit + Depth) ---
         D3D11_VIEWPORT vpMain = { 0.0f, 0.0f, (float)curW, (float)curH, 0.0f, 1.0f };
@@ -3647,6 +3848,8 @@ int main(int argc, char **argv)
             context->IASetVertexBuffers(0, 2, vbsF, strides, offs);
             context->DrawIndexedInstanced(static_cast<UINT>(mgI.size()), nFG, 0, 0, 0);
         }
+
+        drawFlowers(false);
 
         // --- PASS 2.5a-c: Screen-Space Ray-Traced GTAO + Contact Shadows -> Bilateral Blur -> Composite ---
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
