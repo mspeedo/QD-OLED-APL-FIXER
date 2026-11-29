@@ -89,6 +89,12 @@ HDR Peak Mapping
 The default HDR output peak is 1300 nits, for both interactive and automated runs.
 For example: BenchmarkHost.exe --mode pq --peak-nits 1600
 The peak is a ceiling on the brightest linear RGB channel, not a forced exposure.
+The daylight solar core is neutral and reaches the source shoulder endpoint
+when visible, so both max RGB and luminance Y approach the configured peak.
+A small world-space cloud opening maintains this highlight in the default view.
+Daylight visible sky is toned down: sky base 86%, Mie glare 65%, cloud radiance
+82%, bloom blend 0.32 instead of 0.40. Surface light constants are unchanged.
+Night and sunset sky/peak behavior are unchanged; panning can move the sun offscreen.
 Peak mapping is applied after scene lighting, materials, TAA and bloom. The final
 HDR pass leaves pixels at or below 80% of the requested peak unchanged and maps
 higher values through a smooth hue-preserving shoulder to the target peak at
