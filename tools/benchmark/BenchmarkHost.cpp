@@ -1331,8 +1331,8 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
     float mid = smoothstep(13.0, 34.0, dist);
     float distant = smoothstep(60.0, 100.0, dist);
     float variation = saturate(v.rotTint.y);
-    float targetHeight = lerp(lerp(0.78, 1.08, variation), lerp(1.02, 1.38, variation), mid);
-    targetHeight = lerp(targetHeight, lerp(1.38, 1.83, variation), distant);
+    float targetHeight = lerp(lerp(0.62, 0.88, variation), lerp(0.82, 1.08, variation), mid);
+    targetHeight = lerp(targetHeight, lerp(1.00, 1.35, variation), distant);
     float species = fmod(v.rotTint.z,3.0);
     float baseHeight = (species < 0.5 ? 0.58 : (species < 1.5 ? 0.52 : 0.62)) * v.posScale.w;
     float stemStretch = max(1.0, targetHeight / max(baseHeight, 0.001));
@@ -3063,9 +3063,9 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
         float r0=Hash21CPU(gx*2.71f+3.1f,gz*1.93f+8.4f),r1=Hash21CPU(gx*4.21f+9.7f,gz*3.17f+2.4f);
         float x=gx*0.85f+(r0-0.5f)*0.80f,z=-17.0f+gz*0.85f+(r1-0.5f)*0.80f;
         float mask=FrontMeadowMaskCPU(x,z);
-        if(z>224 || x>80 || (z>40 && mask<0.30f))continue;
+        if(z>224 || x>80 || (z>40 && mask<0.22f))continue;
         float patch=FbmCPU(x*0.11f+7.3f,z*0.11f+21.4f,3);
-        if(Hash21CPU(x*8.3f+2,z*6.7f)>SmoothstepF(0.35f,0.68f,patch)*0.78f)continue;
+        if(Hash21CPU(x*8.3f+2,z*6.7f)>SmoothstepF(0.28f,0.62f,patch)*0.94f)continue;
         float y=TerrainHeightCPU(x,z);
         if(y<0.45f||y>17.0f||TerrainNormalCPU(x,z).y<0.78f)continue;
         float speciesPatch=FbmCPU(x*0.055f+19.1f,z*0.055f+3.7f,3);
@@ -3082,7 +3082,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
     }
     for(auto &flowers:sc.flowers){
         std::sort(flowers.begin(),flowers.end(),[](const GrassInstance &a,const GrassInstance &b){return a.rotTint[1]<b.rotTint[1];});
-        if(flowers.size()>8000)flowers.resize(8000);
+        if(flowers.size()>12000)flowers.resize(12000);
     }
     return sc;
 }
@@ -3275,7 +3275,6 @@ static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFl
 
 static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt)
 {
-    const float TAU = 6.2831853f;
     const float baseX = -3.0f, baseZ = -24.0f;
     const float eyeY = std::max(TerrainHeightCPU(baseX, baseZ) + 2.35f, 4.6f);
     eye = { baseX, eyeY, baseZ };
@@ -3287,14 +3286,36 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
     }
 
     // A horizontal figure eight in angular space (Gerono lemniscate).
-    // Fixed eye position, zero roll, and a 12-second periodic path with
-    // continuous velocity at the crossover and loop seam. Center matches
-    // the static camera, so both lobes traverse the existing landscape.
-    const float ph = Fract(timeSec / 12.0f) * TAU;
+    // Reparameterize by spherical arc length so that the camera does not
+    // slow down at the outer turns, where yaw velocity approaches zero.
+    // The table is constructed once; each frame needs only a binary search.
+    constexpr int segments = 2048;
+    constexpr double tau = 6.28318530717958647692;
+    constexpr double yawAmplitude = 0.68, pitchAmplitude = 0.16;
+    const double centerPitch = std::atan2(-0.5,std::sqrt(5.5*5.5+44.0*44.0));
+    static const auto arc = [centerPitch]() {
+        std::array<double,segments+1> distances{};
+        // Spherical angular speed: sqrt((cos(pitch)*dyaw)^2 + dpitch^2).
+        // Midpoint quadrature preserves a smooth periodic timing map.
+        for (int k=1; k<=segments; ++k)
+        {
+            double p = (k-0.5)*tau/segments;
+            double pitch = centerPitch+pitchAmplitude*std::sin(2.0*p);
+            double dyaw = yawAmplitude*std::cos(p)*std::cos(pitch);
+            double dpitch = 2.0*pitchAmplitude*std::cos(2.0*p);
+            distances[k] = distances[k-1]+std::sqrt(dyaw*dyaw+dpitch*dpitch)*tau/segments;
+        }
+        return distances;
+    }();
+    const double distance = double(Fract(timeSec/12.0f))*arc.back();
+    const auto it = std::upper_bound(arc.begin(),arc.end(),distance);
+    const size_t hi = std::min(static_cast<size_t>(it-arc.begin()),arc.size()-1);
+    const size_t lo = hi-1;
+    const double fraction = (distance-arc[lo])/(arc[hi]-arc[lo]);
+    const double ph = (double(lo)+fraction)*tau/segments;
     const float centerYaw = std::atan2(2.5f-baseX,20.0f-baseZ);
-    const float centerPitch = std::atan2(-0.5f,std::sqrt((2.5f-baseX)*(2.5f-baseX)+(20.0f-baseZ)*(20.0f-baseZ)));
-    const float yaw = centerYaw + 0.68f * std::sin(ph);
-    const float pitch = centerPitch + 0.16f * std::sin(2.0f*ph);
+    const float yaw = centerYaw + static_cast<float>(yawAmplitude*std::sin(ph));
+    const float pitch = static_cast<float>(centerPitch+pitchAmplitude*std::sin(2.0*ph));
     Vec3 dir = { std::sin(yaw)*std::cos(pitch), std::sin(pitch), std::cos(yaw)*std::cos(pitch) };
     lookAt = eye + dir*32.0f;
 }
