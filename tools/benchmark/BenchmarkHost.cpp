@@ -2608,7 +2608,7 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
                                size_t handPlacedCount,
                                float nearRadius, float farRadius)
 {
-    struct Candidate { size_t index; bool far; float priority; };
+    struct Candidate { size_t index; bool isFar; float priority; };
     struct Accepted { float x, z, radius; };
     std::vector<Candidate> order;
     std::vector<Accepted> accepted;
@@ -2616,25 +2616,25 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
     handPlacedCount = std::min(handPlacedCount, nearTrees.size());
     for (size_t i = 0; i < handPlacedCount; ++i)
         order.push_back({i, false, -2.0f}); // prioritize authored foreground trees
-    auto add = [&](const std::vector<TreeInstance> &trees, size_t start, bool far) {
+    auto add = [&](const std::vector<TreeInstance> &trees, size_t start, bool isFar) {
         for (size_t i = start; i < trees.size(); ++i)
         {
             const auto &t = trees[i];
             float priority = Hash21CPU(t.posScale[0] * 1.93f + 17.1f, t.posScale[2] * 2.71f + 8.3f);
-            order.push_back({i, far, priority});
+            order.push_back({i, isFar, priority});
         }
     };
     add(nearTrees, handPlacedCount, false);
     add(farTrees, 0, true);
     // Fixed seed derived from world coordinates; avoids scan-line bias and
-    // applies the same spacing rule across the near/far LOD boundary.
+    // applies the same spacing rule across the near/isFar LOD boundary.
     std::stable_sort(order.begin(), order.end(), [](const Candidate &a, const Candidate &b) {
         return a.priority < b.priority;
     });
     for (const auto &c : order)
     {
-        const auto &t = c.far ? farTrees[c.index] : nearTrees[c.index];
-        float radius = (c.far ? farRadius : nearRadius) * t.posScale[3];
+        const auto &t = c.isFar ? farTrees[c.index] : nearTrees[c.index];
+        float radius = (c.isFar ? farRadius : nearRadius) * t.posScale[3];
         bool clear = true;
         for (const auto &a : accepted)
         {
@@ -2644,7 +2644,7 @@ static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
         }
         if (!clear) continue;
         accepted.push_back({t.posScale[0], t.posScale[2], radius});
-        (c.far ? farKeep : nearKeep)[c.index] = 1;
+        (c.isFar ? farKeep : nearKeep)[c.index] = 1;
     }
     // Keep original instance ordering so quality presets remain consistent.
     auto compact = [](std::vector<TreeInstance> &trees, const std::vector<uint8_t> &keep) {
