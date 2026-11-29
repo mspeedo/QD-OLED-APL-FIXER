@@ -1,29 +1,26 @@
 // Real-Time High-Resolution D3D11 Rasterized 3D HDR Alpine Landscape Host for ReShade Testing & Benchmarking.
 // Pure self-contained D3D11 + C++17 (zero external asset files):
-//   - True Per-Monitor-V2 DPI awareness -> native 1:1 3440x1440 / 4K rendering with zero blurry Windows scaling!
-//   - 512x512 (524k tris) alpine valley terrain with 1024x1024 16x-aniso PBR textures & tri-planar granite cliffs
-//   - Multi-species, 2-LOD recursively branching 3D trees (~3,300 instanced trees total):
-//       * Hero/Mid Broadleaf Oak/Maple: gnarled 3D trunk with root flares + 18 primary + 72 secondary + 216 tertiary
-//         branches (307 real 3D branches!) + 320 curved 3D leaf-cluster shells x ~110 veined normal-mapped leaves
-//         (~35,000 crisp individual leaves per tree with per-leaf GGX sun specular highlights!)
-//       * Hero/Mid Alpine Spruce Conifers: detailed trunk + 68 primary + 204 lateral sub-boughs (273 real 3D branches!)
-//         + 260 arched 3D frond shells x ~650 normal-mapped pine needles (~165,000 individual needles per tree!)
-//       * Far Detailed Broadleaf & Conifer LODs (62-165m): full 1024x1024 normal-mapped canopies + alpha-coverage mips
-//   - Ultra-dense 3-tier wind-swept meadow grass (~420,000 clumps across near, mid & far hills!):
-//       * Near (0-30m):  135,000 clumps x 9 curved 3D V-creased grass blades (~1.2M individual 3D blades!)
-//       * Mid  (15-75m): 165,000 3-way crossed 1024x1024 normal-mapped multi-blade meadow cards
-//       * Far  (62-150m):120,000 3-way crossed 1024x1024 normal-mapped hillside meadow cards
-//       * Natural botanical chlorophyll greens/ochres (zero white washout!) + true dielectric GGX sun specular glints!
-//   - 700 instanced sculpted mossy granite boulders along cliffs, meadows & shoreline
-//   - 4096x4096 directional shadow map with 12-tap rotated Poisson-disk PCF dappled leaf shadows
-//   - Depth-aware animated alpine lake (read-only DSV + SRV depth -> turquoise shallows, shoreline foam, 2,200 nit glints)
-//   - HDR sky dome, volumetric clouds, sun shafts (god rays), night starfield + lakeside campfires
-//   - Real Halton(2,3) depth-reprojected YCoCg TAA with 5-tap Catmull-Rom crisp history filter + 1/4-res HDR bloom
+//   - True Per-Monitor-V2 DPI awareness -> native 1:1 3440x1440 / 4K rendering
+//   - 512x512 (524k tris) terrain with 1024x1024 16x-aniso PBR textures & tri-planar granite cliffs
+//   - Multi-species 2-LOD recursively branching 3D trees (~3,300 instanced trees):
+//       * Hero/Mid Broadleaf: 307 real 3D branches + 320 domed 1024x1024 leaf shells x ~480 tiny veined leaves/card
+//         (~150,000 crisp small leaves per tree with per-leaf GGX sun specular highlights!)
+//       * Hero/Mid Conifers: 273 real 3D boughs + 260 feathered 1024x1024 frond shells (~1,100 fine needles/card)
+//       * Far Detailed LODs (62-165m): full 1024x1024 normal-mapped crowns + alpha-coverage-preserved mips
+//   - Ultra-dense 3-tier wind-swept meadow grass (~420,000 clumps across near 3D blades, mid & far hills)
+//   - 2-Cascade Directional Shadow Maps:
+//       * Cascade 0 (4096x4096, 46m box = ~1.1 cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!),
+//         480-leaf alpha-cutout trees, boulders & terrain cast crisp real-time geometric shadows!
+//       * Cascade 1 (2048x2048, 175m box): full valley & all 3,300 trees
+//   - Real-Time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced
+//     Sun Contact Shadows (zero shadow bias on every grass blade, leaf & crevice!) + Depth-Aware Bilateral Blur
+//   - High-contrast OLED HDR lighting (deep cool shadows, rich sunlit contrast, zero milky haze washout)
+//   - Depth-aware alpine lake water, HDR volumetric sky/clouds, sun shafts, Catmull-Rom TAA, 1/4-res HDR bloom
 //
 // Interactive hotkeys (double-click without --bench):
 //   Home = ReShade overlay | F11 = Fullscreen | Space = Pause/Resume pan
 //   C = Camera (Pan / APL-Sweep / Static)     | 1/2/3 = Sunset / Daylight / Night
-//   T = Toggle real TAA (ON/OFF)              | B = Toggle HDR Bloom | Q = Quality (High/Med/Low)
+//   T = Toggle real TAA | B = Toggle Bloom    | O = Toggle GTAO + Ray-Marched Contact Shadows | Q = Quality
 //
 // Builds with: cl /nologo /O2 /EHsc /W3 /std:c++17 BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
 
@@ -277,6 +274,7 @@ struct HostConfig
     bool benchMode = false;
     bool enableTaa = true;
     bool enableBloom = true;
+    bool enableAo = true;
     bool flushL2 = false;
 };
 
@@ -287,6 +285,7 @@ struct WindowState
     bool paused = false;
     bool enableTaa = true;
     bool enableBloom = true;
+    bool enableAo = true;
     int cameraMode = 0;   // 0=pan, 1=apl-sweep, 2=static
     int lightingMode = 0; // 0=sunset, 1=daylight, 2=night
     int qualityMode = 2;  // 0=low, 1=medium, 2=high
@@ -303,69 +302,30 @@ struct alignas(16) FrameCB
     Mat4  invViewProj;
     Mat4  viewProjNoJit;
     Mat4  prevViewProjNoJit;
-    Mat4  lightViewProj;
-    float camPos[4];       // xyz = camPos,   w = timeSec
-    float sunDir[4];       // xyz = sunDir,   w = lightingMode
-    float sunColorNits[4]; // rgb = nits,     w = modeId
-    float zenithNits[4];   // rgb = nits,     w = taaEnable
-    float horizonNits[4];  // rgb = nits,     w = bloomEnable
-    float fogNits[4];      // rgb = nits,     w = resetTaa
-    float screenParams[4]; // x=w, y=h, z=1/w, w=1/h
-    float jitterParams[4]; // xy = bloomDir, z = quality, w = sunScreenVis
-    float sunScreen[4];    // xy = sunUV, z = zn, w = zf
+    Mat4  lightViewProjNear; // Cascade 0: 4096x4096 (46m box = ~1.1cm/texel, includes all 1.2M foreground grass blades!)
+    Mat4  lightViewProjFar;  // Cascade 1: 2048x2048 (175m box, full valley + 3,300 trees)
+    float camPos[4];         // xyz = camPos,   w = timeSec
+    float sunDir[4];         // xyz = sunDir,   w = lightingMode
+    float sunColorNits[4];   // rgb = nits,     w = modeId
+    float zenithNits[4];     // rgb = nits,     w = taaEnable
+    float horizonNits[4];    // rgb = nits,     w = bloomEnable
+    float fogNits[4];        // rgb = nits,     w = resetTaa
+    float screenParams[4];   // x=w, y=h, z=1/w, w=1/h
+    float jitterParams[4];   // xy = bloomDir, z = quality, w = sunScreenVis
+    float sunScreen[4];      // xy = sunUV, z = zn, w = zf
+    float extraParams[4];    // x = aoEnable, y = frameMod64, z = shadowCascadePass(0=near,1=far), w = unused
 };
 
-struct TerrainVertex
-{
-    float pos[3];
-    float norm[3];
-    float uv[2];
-    float meta[2];
-};
-
-struct BoulderVertex
-{
-    float pos[3];
-    float norm[3];
-    float uv[2];
-};
-
-struct BoulderInstance
-{
-    float posScale[4];
-    float rotTint[4];
-};
-
-struct TreeVertex
-{
-    float pos[3];
-    float norm[3];
-    float uv[2];
-    float part[4]; // x = 0(bark)/1(broadleaf)/2(conifer), y = localAO, z = flutterWeight, w = heightFrac
-};
-
-struct TreeInstance
-{
-    float posScale[4];
-    float rotTint[4];
-};
-
-struct GrassVertex
-{
-    float pos[3];
-    float norm[3];
-    float uv[2];
-    float meta[2]; // x = tipFrac(0..1), y = bladeKind(0=lush emerald, 1=golden meadow stalk)
-};
-
-struct GrassInstance
-{
-    float posScale[4];
-    float rotTint[4];
-};
+struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
+struct BoulderVertex   { float pos[3], norm[3], uv[2]; };
+struct BoulderInstance { float posScale[4], rotTint[4]; };
+struct TreeVertex      { float pos[3], norm[3], uv[2], part[4]; };
+struct TreeInstance    { float posScale[4], rotTint[4]; };
+struct GrassVertex     { float pos[3], norm[3], uv[2], meta[2]; };
+struct GrassInstance   { float posScale[4], rotTint[4]; };
 
 // ============================================================================
-// 4. EMBEDDED D3D11 SM5.0 HLSL SHADERS (Split <13KB per literal for MSVC C2026)
+// 4. EMBEDDED D3D11 SM5.0 HLSL SHADERS (All literals < 14KB for MSVC C2026)
 // ============================================================================
 
 static const char *g_SceneHLSL_Part1 = R"HLSL(
@@ -375,7 +335,8 @@ cbuffer FrameCB : register(b0)
     row_major float4x4 g_InvViewProj;
     row_major float4x4 g_ViewProjNoJit;
     row_major float4x4 g_PrevViewProjNoJit;
-    row_major float4x4 g_LightViewProj;
+    row_major float4x4 g_LightViewProjNear;
+    row_major float4x4 g_LightViewProjFar;
     float4 g_CamPos;
     float4 g_SunDir;
     float4 g_SunColorNits;
@@ -385,6 +346,7 @@ cbuffer FrameCB : register(b0)
     float4 g_ScreenParams;
     float4 g_JitterParams;
     float4 g_SunScreen;
+    float4 g_ExtraParams;
 };
 
 Texture2D<float4> g_TexGrassAlbedo  : register(t0);
@@ -399,12 +361,19 @@ Texture2D<float4> g_TexConiferAlb   : register(t8);
 Texture2D<float4> g_TexConiferNrm   : register(t9);
 Texture2D<float4> g_TexGrassCardAlb : register(t10);
 Texture2D<float4> g_TexGrassCardNrm : register(t11);
-Texture2D<float>  g_TexShadowMap    : register(t12);
-Texture2D<float>  g_TexSceneDepth   : register(t13);
+Texture2D<float>  g_TexShadowNear   : register(t12);
+Texture2D<float>  g_TexShadowFar    : register(t13);
+Texture2D<float>  g_TexSceneDepth   : register(t14);
 
 SamplerState           g_AnisoWrap   : register(s0);
 SamplerState           g_LinearClamp : register(s1);
 SamplerComparisonState g_ShadowCmp   : register(s2);
+
+struct SceneMRT
+{
+    float4 direct  : SV_Target0; // Direct sunlit diffuse + GGX specular + backlit SSS (receives contact shadow!)
+    float4 ambient : SV_Target1; // Indirect sky/bounce + night campfires (receives GTAO!)
+};
 
 float Hash21(float2 p)
 {
@@ -441,7 +410,6 @@ float Fbm4(float2 p)
     return s;
 }
 
-// Physically-based Trowbridge-Reitz GGX microfacet specular (dielectric waxy plant cuticle / granite / snow)
 float EvalGGXSpecular(float3 N, float3 V, float3 L, float roughness, float F0)
 {
     float ndl = saturate(dot(N, L));
@@ -462,7 +430,6 @@ float EvalGGXSpecular(float3 N, float3 V, float3 L, float roughness, float F0)
     return min((D * Gv * Gl * F) / max(4.0 * ndv * ndl, 1e-4), 4.5) * ndl;
 }
 
-// Screen-space cotangent frame for pixel-accurate normal mapping on curved 3D foliage cards & grass
 float3 PerturbNormalCotangent(float3 N, float3 wp, float2 uv, float3 mapN, float strength)
 {
     float3 dp1 = ddx(wp);
@@ -479,39 +446,61 @@ float3 PerturbNormalCotangent(float3 N, float3 wp, float2 uv, float3 mapN, float
     return normalize(N + (T * (mapN.x * invmax) + B * (mapN.y * invmax)) * strength);
 }
 
-static const float2 POISSON16[16] = {
+static const float2 POISSON12[12] = {
     float2(-0.94201624, -0.39906216), float2( 0.94558609, -0.76890725),
     float2(-0.09418410, -0.92938870), float2( 0.34495938,  0.29387760),
     float2(-0.91588581,  0.45771432), float2(-0.81544232, -0.87912464),
     float2(-0.38277543,  0.27676845), float2( 0.97484398,  0.75648379),
     float2( 0.44323325, -0.97511554), float2( 0.53742981, -0.47373420),
-    float2(-0.26496911, -0.41893023), float2( 0.79197514,  0.19090188),
-    float2(-0.24188840,  0.99706507), float2(-0.81409955,  0.91437590),
-    float2( 0.19984126,  0.78641367), float2( 0.14383161, -0.14100790)
+    float2(-0.26496911, -0.41893023), float2( 0.79197514,  0.19090188)
 };
 
-float SampleShadowPCF(float3 worldPos, float3 worldNorm, float2 screenXY)
+// 2-Cascade Directional Shadow Map PCF:
+//   Cascade 0 (4096x4096, 46m box = ~1.1cm/texel) -> every single foreground grass blade & 6cm leaf casts crisp shadows!
+//   Cascade 1 (2048x2048, 175m box) -> full valley trees, ridges & boulders!
+float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float nearBiasScale)
 {
-    float3 biasedPos = worldPos + worldNorm * 0.09 + g_SunDir.xyz * 0.07;
-    float4 lp = mul(float4(biasedPos, 1.0), g_LightViewProj);
-    float3 sc = lp.xyz / max(lp.w, 1e-5);
-    float2 uv = float2(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
-    if (uv.x < 0.001 || uv.x > 0.999 || uv.y < 0.001 || uv.y > 0.999 || sc.z <= 0.0 || sc.z >= 1.0)
-        return 1.0;
-
     float ang = Hash21(screenXY * 0.5) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     float2x2 rot = float2x2(ca, -sa, sa, ca);
-    float radius = 2.0 / 4096.0;
 
-    float sh = 0.0;
-    [unroll]
-    for (int k = 0; k < 12; ++k)
+    // Check Cascade 0 (Ultra-Sharp Near Foreground Shadow Map)
+    float3 bNear = worldPos + worldNorm * (0.028 * nearBiasScale) + g_SunDir.xyz * (0.025 * nearBiasScale);
+    float4 lp0 = mul(float4(bNear, 1.0), g_LightViewProjNear);
+    float3 sc0 = lp0.xyz / max(lp0.w, 1e-5);
+    float2 uv0 = float2(sc0.x * 0.5 + 0.5, 0.5 - sc0.y * 0.5);
+    float edge0 = max(abs(uv0.x - 0.5), abs(uv0.y - 0.5));
+
+    float sh0 = 1.0;
+    if (edge0 < 0.495 && sc0.z > 0.0 && sc0.z < 1.0)
     {
-        float2 off = mul(rot, POISSON16[k]) * radius;
-        sh += g_TexShadowMap.SampleCmpLevelZero(g_ShadowCmp, uv + off, sc.z);
+        float r0 = 1.65 / 4096.0;
+        float acc = 0.0;
+        [unroll]
+        for (int k = 0; k < 12; ++k)
+            acc += g_TexShadowNear.SampleCmpLevelZero(g_ShadowCmp, uv0 + mul(rot, POISSON12[k]) * r0, sc0.z);
+        sh0 = acc * (1.0 / 12.0);
+        if (edge0 < 0.43) return sh0;
     }
-    return sh * (1.0 / 12.0);
+
+    // Cascade 1 (Full Valley Shadow Map)
+    float3 bFar = worldPos + worldNorm * 0.11 + g_SunDir.xyz * 0.09;
+    float4 lp1 = mul(float4(bFar, 1.0), g_LightViewProjFar);
+    float3 sc1 = lp1.xyz / max(lp1.w, 1e-5);
+    float2 uv1 = float2(sc1.x * 0.5 + 0.5, 0.5 - sc1.y * 0.5);
+    float sh1 = 1.0;
+    if (uv1.x > 0.002 && uv1.x < 0.998 && uv1.y > 0.002 && uv1.y < 0.998 && sc1.z > 0.0 && sc1.z < 1.0)
+    {
+        float r1 = 1.85 / 2048.0;
+        float acc = 0.0;
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+            acc += g_TexShadowFar.SampleCmpLevelZero(g_ShadowCmp, uv1 + mul(rot, POISSON12[k]) * r1, sc1.z);
+        sh1 = acc * (1.0 / 8.0);
+    }
+
+    float blend = smoothstep(0.43, 0.495, edge0);
+    return lerp(sh0, sh1, blend);
 }
 
 float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
@@ -532,35 +521,25 @@ float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
         float d2 = dot(toL, toL);
         float atten = 1.0 / (1.0 + d2 * 0.080);
         float ndl = saturate(dot(n, toL * rsqrt(max(d2, 1e-4))));
-        acc += albedo * float3(1450.0, 510.0, 110.0) * (atten * ndl * flick);
+        acc += albedo * float3(1550.0, 540.0, 115.0) * (atten * ndl * flick);
         if (d2 < 0.55)
-            acc += float3(2100.0, 960.0, 250.0) * smoothstep(0.55, 0.06, d2) * flick;
+            acc += float3(2200.0, 980.0, 260.0) * smoothstep(0.55, 0.06, d2) * flick;
     }
     return acc;
-}
-
-float3 ApplyAerialFog(float3 colNits, float3 worldPos, float3 rd)
-{
-    float dist = length(worldPos - g_CamPos.xyz);
-    float heightAtten = exp(-max(worldPos.y, 0.0) * 0.030);
-    float fogAmt = 1.0 - exp(-dist * 0.0040 * (0.35 + 0.65 * heightAtten));
-    float sunScat = pow(saturate(dot(rd, g_SunDir.xyz)), 7.0);
-    float3 fogCol = g_FogNits.rgb + g_SunColorNits.rgb * (0.30 * sunScat);
-    return lerp(colNits, fogCol, saturate(fogAmt * 0.82));
 }
 
 float3 EvalSkyNits(float3 rd, int cloudSteps)
 {
     float elev = saturate(rd.y);
-    float3 sky = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(elev, 0.50));
+    float3 sky = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(elev, 0.46));
     float sunCos = dot(rd, g_SunDir.xyz);
-    float mie = pow(saturate(sunCos), 9.0) * 0.44 + pow(saturate(sunCos), 75.0) * 1.75;
-    sky += g_SunColorNits.rgb * mie * (0.28 + 0.72 * exp(-elev * 3.0));
+    float mie = pow(saturate(sunCos), 10.0) * 0.42 + pow(saturate(sunCos), 80.0) * 1.85;
+    sky += g_SunColorNits.rgb * mie * (0.26 + 0.74 * exp(-elev * 3.0));
 
     bool isNight = (g_SunDir.w > 1.5);
     float discSize = isNight ? 0.99935 : 0.99905;
     float disc = smoothstep(discSize, discSize + 0.00050, sunCos);
-    sky += g_SunColorNits.rgb * disc * (isNight ? 2.6 : 4.8);
+    sky += g_SunColorNits.rgb * disc * (isNight ? 2.6 : 5.2);
 
     if (isNight && rd.y > 0.04)
     {
@@ -572,7 +551,7 @@ float3 EvalSkyNits(float3 rd, int cloudSteps)
         {
             float star = smoothstep(0.24, 0.02, length(f)) * smoothstep(0.985, 0.999, rnd);
             float3 scol = lerp(float3(0.75, 0.86, 1.0), float3(1.0, 0.90, 0.72), frac(rnd * 73.1));
-            sky += scol * star * 560.0 * smoothstep(0.04, 0.25, rd.y);
+            sky += scol * star * 580.0 * smoothstep(0.04, 0.25, rd.y);
         }
     }
 
@@ -583,7 +562,7 @@ float3 EvalSkyNits(float3 rd, int cloudSteps)
         float dt = (t1 - t0) / float(cloudSteps);
         float trans = 1.0;
         float3 cLight = 0.0.xxx;
-        float hg = 0.35 + 1.85 * pow(saturate(sunCos), 6.0);
+        float hg = 0.32 + 1.95 * pow(saturate(sunCos), 6.0);
         float cov = (g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.46 : 0.42;
 
         for (int i = 0; i < cloudSteps; ++i)
@@ -599,8 +578,8 @@ float3 EvalSkyNits(float3 rd, int cloudSteps)
             {
                 float3 spSun = cp + g_SunDir.xyz * 4.5;
                 float dSun = Fbm4(spSun.xz * 0.019 + wind + float2(hFrac * 1.2, -hFrac * 0.8));
-                float powder = exp(-saturate((dSun - cov) * 3.1) * 2.5);
-                float3 lit = g_ZenithNits.rgb * 0.55 + g_SunColorNits.rgb * (0.36 + 1.45 * powder * hg);
+                float powder = exp(-saturate((dSun - cov) * 3.1) * 2.7);
+                float3 lit = g_ZenithNits.rgb * 0.38 + g_SunColorNits.rgb * (0.28 + 1.55 * powder * hg);
                 float a = 1.0 - exp(-dens * dt * 0.095);
                 cLight += trans * lit * a;
                 trans *= (1.0 - a);
@@ -615,38 +594,21 @@ float3 EvalSkyNits(float3 rd, int cloudSteps)
 
 static const char *g_SceneHLSL_Part2 = R"HLSL(
 // ============================================================================
-// PASS A: TERRAIN (Shadow + 1024x1024 Tri-Planar PBR Granite / Mossy Meadow / Snow)
+// PASS A: TERRAIN (2-Cascade Shadow + Tri-Planar PBR -> MRT Direct/Ambient)
 // ============================================================================
-struct TerrainVSIn
-{
-    float3 pos  : POSITION;
-    float3 norm : NORMAL;
-    float2 uv   : TEXCOORD0;
-    float2 meta : TEXCOORD1;
-};
-
-struct TerrainPSIn
-{
-    float4 pos      : SV_Position;
-    float3 worldPos : TEXCOORD0;
-    float3 worldNrm : TEXCOORD1;
-    float2 uv       : TEXCOORD2;
-    float2 meta     : TEXCOORD3;
-};
+struct TerrainVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float2 meta : TEXCOORD1; };
+struct TerrainPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float2 meta : TEXCOORD3; };
 
 float4 VSTerrainShadow(TerrainVSIn v) : SV_Position
 {
-    return mul(float4(v.pos, 1.0), g_LightViewProj);
+    return mul(float4(v.pos, 1.0), (g_ExtraParams.z > 0.5) ? g_LightViewProjFar : g_LightViewProjNear);
 }
 
 TerrainPSIn VSTerrainMain(TerrainVSIn v)
 {
     TerrainPSIn o;
-    o.worldPos = v.pos;
-    o.worldNrm = v.norm;
-    o.uv       = v.uv;
-    o.meta     = v.meta;
-    o.pos      = mul(float4(v.pos, 1.0), g_ViewProj);
+    o.worldPos = v.pos; o.worldNrm = v.norm; o.uv = v.uv; o.meta = v.meta;
+    o.pos = mul(float4(v.pos, 1.0), g_ViewProj);
     return o;
 }
 
@@ -669,7 +631,7 @@ void SampleTriplanarRock(float3 wp, float3 N, out float3 outAlb, out float3 outN
     outNrm = normalize(wnX * w.x + wnY * w.y + wnZ * w.z);
 }
 
-float4 PSTerrainMain(TerrainPSIn i) : SV_Target
+SceneMRT PSTerrainMain(TerrainPSIn i)
 {
     float3 wp = i.worldPos;
     float3 N  = normalize(i.worldNrm);
@@ -677,7 +639,7 @@ float4 PSTerrainMain(TerrainPSIn i) : SV_Target
     float  slope = saturate(N.y);
 
     float3 grassAlb = g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.42).rgb
-                    * lerp(0.76, 1.24, g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.08).g);
+                    * lerp(0.74, 1.26, g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.08).g);
     float3 grassNrm = g_TexGrassNormal.Sample(g_AnisoWrap, wp.xz * 0.42).xyz * 2.0 - 1.0;
     float3 gWorldN  = normalize(float3(N.x + grassNrm.x * 0.55, N.y, N.z + grassNrm.y * 0.55));
 
@@ -691,56 +653,45 @@ float4 PSTerrainMain(TerrainPSIn i) : SV_Target
 
     float3 detailN = normalize(lerp(gWorldN, rockN, rockMask));
 
-    float3 meadowCol = lerp(grassAlb * float3(0.62, 0.84, 0.42), float3(0.30, 0.17, 0.045) * (0.65 + 0.65 * grassAlb.r), autumnMask * 0.48);
-    float3 shoreCol  = rockAlb * float3(0.54, 0.48, 0.39);
-    float3 snowCol   = float3(0.86, 0.90, 0.96);
+    // Rich deep earthy soil/moss albedo so foreground meadow floor anchors dense grass with OLED contrast!
+    float3 meadowCol = lerp(grassAlb * float3(0.46, 0.68, 0.30), float3(0.24, 0.13, 0.032) * (0.65 + 0.65 * grassAlb.r), autumnMask * 0.48);
+    float3 shoreCol  = rockAlb * float3(0.48, 0.42, 0.34);
+    float3 snowCol   = float3(0.84, 0.89, 0.96);
 
-    float3 albedo = lerp(meadowCol, rockAlb * 0.86, rockMask);
+    float3 albedo = lerp(meadowCol, rockAlb * 0.80, rockMask);
     albedo = lerp(albedo, shoreCol, shoreMask * 0.85);
     albedo = lerp(albedo, snowCol, snowMask);
 
-    float sh  = SampleShadowPCF(wp, N, i.pos.xy);
+    float sh  = SampleShadowCSM(wp, N, i.pos.xy, 1.0);
     float ndl = saturate(dot(detailN, g_SunDir.xyz));
     float ao  = saturate(i.meta.x);
 
-    float rough = lerp(lerp(0.72, 0.55, rockMask), 0.32, max(snowMask, shoreMask * 0.8));
+    float rough = lerp(lerp(0.74, 0.54, rockMask), 0.30, max(snowMask, shoreMask * 0.8));
     float specGGX = EvalGGXSpecular(detailN, V, g_SunDir.xyz, rough, 0.04) * sh;
 
-    float3 direct = g_SunColorNits.rgb * (ndl * sh * 1.42);
-    float3 ambSky = lerp(g_HorizonNits.rgb * 0.16, g_ZenithNits.rgb * 0.28, saturate(detailN.y * 0.5 + 0.5)) * ao;
-    float3 bounce = g_HorizonNits.rgb * (0.06 * saturate(-detailN.y * 0.5 + 0.5) * ao);
+    float3 direct = albedo * g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * (specGGX * 0.70);
+    // Deep cool sky-shadow fill (low ambient ratio -> rich, dramatic sunlit vs shadow contrast!)
+    float3 ambSky = lerp(g_HorizonNits.rgb * 0.045, g_ZenithNits.rgb * 0.145, saturate(detailN.y * 0.5 + 0.5)) * ao;
+    float3 bounce = g_HorizonNits.rgb * (0.022 * saturate(-detailN.y * 0.5 + 0.5) * ao);
+    float3 ambient = albedo * (ambSky + bounce) + EvalNightLights(wp, detailN, albedo);
 
-    float3 colNits = albedo * (direct + ambSky + bounce) + g_SunColorNits.rgb * (specGGX * 0.65) + EvalNightLights(wp, detailN, albedo);
-    colNits = ApplyAerialFog(colNits, wp, -V);
-    return float4(max(colNits, 0.0.xxx), 1.0);
+    SceneMRT o;
+    o.direct  = float4(max(direct, 0.0.xxx), 1.0);
+    o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+    return o;
 }
 
 // ============================================================================
 // PASS B: INSTANCED 3D MOSSY GRANITE BOULDERS
 // ============================================================================
-struct BoulderVSIn
-{
-    float3 pos      : POSITION;
-    float3 norm     : NORMAL;
-    float2 uv       : TEXCOORD0;
-    float4 posScale : INST_POS;
-    float4 rotTint  : INST_ROT;
-};
-
-struct BoulderPSIn
-{
-    float4 pos      : SV_Position;
-    float3 worldPos : TEXCOORD0;
-    float3 worldNrm : TEXCOORD1;
-    float2 meta     : TEXCOORD2;
-};
+struct BoulderVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
+struct BoulderPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 meta : TEXCOORD2; };
 
 float3 TransformBoulder(BoulderVSIn v, out float3 outN)
 {
     float cy = cos(v.rotTint.x), sy = sin(v.rotTint.x);
     float cp = cos(v.rotTint.y), sp = sin(v.rotTint.y);
-    float3 p = v.pos * v.posScale.w;
-    float3 n = v.norm;
+    float3 p = v.pos * v.posScale.w, n = v.norm;
     p = float3(p.x, p.y * cp - p.z * sp, p.y * sp + p.z * cp);
     n = float3(n.x, n.y * cp - n.z * sp, n.y * sp + n.z * cp);
     p = float3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy);
@@ -752,7 +703,7 @@ float3 TransformBoulder(BoulderVSIn v, out float3 outN)
 float4 VSBoulderShadow(BoulderVSIn v) : SV_Position
 {
     float3 n;
-    return mul(float4(TransformBoulder(v, n), 1.0), g_LightViewProj);
+    return mul(float4(TransformBoulder(v, n), 1.0), (g_ExtraParams.z > 0.5) ? g_LightViewProjFar : g_LightViewProjNear);
 }
 
 BoulderPSIn VSBoulderMain(BoulderVSIn v)
@@ -760,14 +711,12 @@ BoulderPSIn VSBoulderMain(BoulderVSIn v)
     float3 n;
     float3 wp = TransformBoulder(v, n);
     BoulderPSIn o;
-    o.worldPos = wp;
-    o.worldNrm = n;
-    o.meta     = v.rotTint.zw;
-    o.pos      = mul(float4(wp, 1.0), g_ViewProj);
+    o.worldPos = wp; o.worldNrm = n; o.meta = v.rotTint.zw;
+    o.pos = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
 
-float4 PSBoulderMain(BoulderPSIn i) : SV_Target
+SceneMRT PSBoulderMain(BoulderPSIn i)
 {
     float3 wp = i.worldPos;
     float3 N  = normalize(i.worldNrm);
@@ -775,42 +724,29 @@ float4 PSBoulderMain(BoulderPSIn i) : SV_Target
 
     float3 rockAlb, rockN;
     SampleTriplanarRock(wp * 1.4, N, rockAlb, rockN);
-    float3 mossAlb = g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.9).rgb * float3(0.50, 0.80, 0.32);
+    float3 mossAlb = g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.9).rgb * float3(0.42, 0.72, 0.26);
     float mossMask = smoothstep(0.45, 0.85, rockN.y) * i.meta.x;
-    float3 albedo  = lerp(rockAlb * lerp(0.65, 1.05, i.meta.y), mossAlb, mossMask * 0.80);
+    float3 albedo  = lerp(rockAlb * lerp(0.58, 0.98, i.meta.y), mossAlb, mossMask * 0.82);
 
-    float sh  = SampleShadowPCF(wp, N, i.pos.xy);
+    float sh  = SampleShadowCSM(wp, N, i.pos.xy, 1.0);
     float ndl = saturate(dot(rockN, g_SunDir.xyz));
-    float specGGX = EvalGGXSpecular(rockN, V, g_SunDir.xyz, lerp(0.45, 0.80, mossMask), 0.04) * sh;
-    float3 direct = g_SunColorNits.rgb * (ndl * sh * 1.40);
-    float3 amb    = lerp(g_HorizonNits.rgb * 0.14, g_ZenithNits.rgb * 0.25, saturate(rockN.y * 0.5 + 0.5));
+    float specGGX = EvalGGXSpecular(rockN, V, g_SunDir.xyz, lerp(0.42, 0.78, mossMask), 0.04) * sh;
 
-    float3 colNits = albedo * (direct + amb) + g_SunColorNits.rgb * (specGGX * 0.65) + EvalNightLights(wp, rockN, albedo);
-    colNits = ApplyAerialFog(colNits, wp, -V);
-    return float4(max(colNits, 0.0.xxx), 1.0);
+    float3 direct  = albedo * g_SunColorNits.rgb * (ndl * sh * 1.60) + g_SunColorNits.rgb * (specGGX * 0.70);
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, saturate(rockN.y * 0.5 + 0.5));
+    float3 ambient = albedo * ambSky + EvalNightLights(wp, rockN, albedo);
+
+    SceneMRT o;
+    o.direct  = float4(max(direct, 0.0.xxx), 1.0);
+    o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+    return o;
 }
 
 // ============================================================================
-// PASS C: HIGH-POLY MULTI-ORDER BRANCHING 3D TREES + PER-LEAF GGX SPECULAR!
+// PASS C: 300-BRANCH 3D TREES (~150,000 TINY DENSE LEAVES + PER-LEAF SHADOWS & GGX)
 // ============================================================================
-struct TreeVSIn
-{
-    float3 pos      : POSITION;
-    float3 norm     : NORMAL;
-    float2 uv       : TEXCOORD0;
-    float4 part     : TEXCOORD1; // x=0(bark)/1(broadleaf)/2(conifer), y=ao, z=flutter, w=heightFrac
-    float4 posScale : INST_POS;
-    float4 rotTint  : INST_ROT;
-};
-
-struct TreePSIn
-{
-    float4 pos      : SV_Position;
-    float3 worldPos : TEXCOORD0;
-    float3 worldNrm : TEXCOORD1;
-    float2 uv       : TEXCOORD2;
-    float4 meta     : TEXCOORD3;
-};
+struct TreeVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float4 part : TEXCOORD1; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
+struct TreePSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; };
 
 float3 TransformTreePos(TreeVSIn v, out float3 outNorm)
 {
@@ -822,28 +758,23 @@ float3 TransformTreePos(TreeVSIn v, out float3 outNorm)
     float hFrac = v.part.w;
     float t = g_CamPos.w;
     float sway = sin(t * 1.15 + v.rotTint.w + v.posScale.x * 0.11 + v.posScale.z * 0.09) * 0.22 * hFrac * hFrac * v.posScale.w;
-    float flutter = sin(t * 4.6 + v.rotTint.w * 2.3 + rp.x * 2.8 + rp.z * 2.2 + rp.y * 1.9) * 0.048 * v.part.z * v.posScale.w;
+    float flutter = sin(t * 4.6 + v.rotTint.w * 2.3 + rp.x * 2.8 + rp.z * 2.2 + rp.y * 1.9) * 0.044 * v.part.z * v.posScale.w;
     rp.x += sway + flutter;
-    rp.y += flutter * 0.42;
-    rp.z += sway * 0.40 - flutter * 0.62;
+    rp.y += flutter * 0.40;
+    rp.z += sway * 0.40 - flutter * 0.58;
 
     outNorm = normalize(rn);
     return v.posScale.xyz + rp;
 }
 
-struct TreeShadowPSIn
-{
-    float4 pos  : SV_Position;
-    float2 uv   : TEXCOORD0;
-    float  kind : TEXCOORD1;
-};
+struct TreeShadowPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; float kind : TEXCOORD1; };
 
 TreeShadowPSIn VSTreeShadow(TreeVSIn v)
 {
     float3 n;
     float3 wp = TransformTreePos(v, n);
     TreeShadowPSIn o;
-    o.pos  = mul(float4(wp, 1.0), g_LightViewProj);
+    o.pos  = mul(float4(wp, 1.0), (g_ExtraParams.z > 0.5) ? g_LightViewProjFar : g_LightViewProjNear);
     o.uv   = v.uv;
     o.kind = v.part.x;
     return o;
@@ -862,21 +793,18 @@ TreePSIn VSTreeMain(TreeVSIn v)
     float3 n;
     float3 wp = TransformTreePos(v, n);
     TreePSIn o;
-    o.worldPos = wp;
-    o.worldNrm = n;
-    o.uv       = v.uv;
-    o.meta     = float4(v.part.x, v.part.y, v.rotTint.z, v.part.w);
-    o.pos      = mul(float4(wp, 1.0), g_ViewProj);
+    o.worldPos = wp; o.worldNrm = n; o.uv = v.uv;
+    o.meta = float4(v.part.x, v.part.y, v.rotTint.z, v.part.w);
+    o.pos = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
 
-float4 PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace) : SV_Target
+SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
 {
     float3 wp   = i.worldPos;
     float3 V    = normalize(g_CamPos.xyz - wp);
     float  kind = i.meta.x;
 
-    // Sample all 1024x1024 albedo & normal maps unconditionally for clean SM5.0 mip derivatives
     float4 broadAlb = g_TexBroadleafAlb.Sample(g_AnisoWrap, i.uv);
     float4 broadNrm = g_TexBroadleafNrm.Sample(g_AnisoWrap, i.uv);
     float4 conifAlb = g_TexConiferAlb.Sample(g_AnisoWrap, i.uv);
@@ -884,101 +812,76 @@ float4 PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace) : SV_Target
     float3 barkAlb  = g_TexBarkAlbedo.Sample(g_AnisoWrap, i.uv * float2(1.0, 3.5)).rgb;
     float3 barkNrm  = g_TexBarkNormal.Sample(g_AnisoWrap, i.uv * float2(1.0, 3.5)).xyz * 2.0 - 1.0;
 
-    float3 baseN = normalize(i.worldNrm);
-    float3 leafGeoN = PerturbNormalCotangent(baseN, wp, i.uv, broadNrm.xyz * 2.0 - 1.0, 0.92);
-    float3 conifGeoN = PerturbNormalCotangent(baseN, wp, i.uv, conifNrm.xyz * 2.0 - 1.0, 0.85);
+    float3 baseN     = normalize(i.worldNrm);
+    float3 leafGeoN  = PerturbNormalCotangent(baseN, wp, i.uv, broadNrm.xyz * 2.0 - 1.0, 0.95);
+    float3 conifGeoN = PerturbNormalCotangent(baseN, wp, i.uv, conifNrm.xyz * 2.0 - 1.0, 0.88);
     float3 barkBaseN = isFrontFace ? baseN : -baseN;
-    float3 barkGeoN = PerturbNormalCotangent(barkBaseN, wp, i.uv * float2(1.0, 3.5), barkNrm, 0.85);
+    float3 barkGeoN  = PerturbNormalCotangent(barkBaseN, wp, i.uv * float2(1.0, 3.5), barkNrm, 0.88);
 
-    float3 N = baseN;
-    float3 specN = baseN;
-    float3 albedo;
-    float  sssWeight = 0.0;
-    float  roughness = 0.72;
-    float  specScale = 0.35;
+    float3 N = baseN, specN = baseN, albedo;
+    float  sssWeight = 0.0, roughness = 0.72, specScale = 0.30;
 
-    if (kind < 0.5) // Furrowed 3D Bark Trunk & 300+ Branches
+    if (kind < 0.5)
     {
-        N = barkGeoN;
-        specN = barkGeoN;
-        albedo = barkAlb * float3(0.70, 0.60, 0.50);
-        roughness = 0.78;
-        specScale = 0.25;
+        N = barkGeoN; specN = barkGeoN;
+        albedo = barkAlb * float3(0.62, 0.52, 0.42);
+        roughness = 0.80; specScale = 0.22;
     }
-    else if (kind < 1.5) // Broadleaf Canopy (~110 crisp veined leaves per card -> ~35,000 leaves/tree!)
+    else if (kind < 1.5)
     {
         clip(broadAlb.a - 0.42);
-        // Spherical crown normal for smooth volumetric canopy diffuse + per-leaf veined normal for crisp sun glints!
         N = normalize(lerp(baseN, leafGeoN, 0.55));
         specN = leafGeoN;
         float aut = smoothstep(0.62, 0.96, i.meta.z);
-        float3 summerTint = lerp(float3(0.48, 0.76, 0.34), float3(0.84, 0.96, 0.42), i.meta.w);
-        float3 autumnTint = lerp(float3(0.82, 0.36, 0.10), float3(1.10, 0.64, 0.14), i.meta.w);
+        float3 summerTint = lerp(float3(0.40, 0.68, 0.26), float3(0.74, 0.88, 0.34), i.meta.w);
+        float3 autumnTint = lerp(float3(0.76, 0.30, 0.07), float3(1.05, 0.56, 0.11), i.meta.w);
         albedo    = broadAlb.rgb * lerp(summerTint, autumnTint, aut);
-        sssWeight = 0.74;
-        roughness = lerp(0.42, 0.24, broadNrm.a); // waxy leaf cuticle specular variation!
-        specScale = 0.95;
+        sssWeight = 0.78;
+        roughness = lerp(0.38, 0.22, broadNrm.a);
+        specScale = 1.05;
     }
-    else // Conifer Spruce/Fir Fronds (~650 crisp normal-mapped needles per card!)
+    else
     {
         clip(conifAlb.a - 0.42);
-        N = normalize(lerp(baseN, conifGeoN, 0.50));
+        N = normalize(lerp(baseN, conifGeoN, 0.52));
         specN = conifGeoN;
-        float3 deepSpruce = lerp(float3(0.40, 0.68, 0.42), float3(0.68, 0.90, 0.48), i.meta.w);
-        albedo    = conifAlb.rgb * lerp(deepSpruce, float3(0.80, 0.76, 0.38), smoothstep(0.76, 1.0, i.meta.z) * 0.32);
-        sssWeight = 0.50;
-        roughness = lerp(0.46, 0.28, conifNrm.a);
-        specScale = 0.85;
+        float3 deepSpruce = lerp(float3(0.32, 0.58, 0.34), float3(0.58, 0.80, 0.40), i.meta.w);
+        albedo    = conifAlb.rgb * lerp(deepSpruce, float3(0.72, 0.66, 0.32), smoothstep(0.76, 1.0, i.meta.z) * 0.30);
+        sssWeight = 0.52;
+        roughness = lerp(0.42, 0.25, conifNrm.a);
+        specScale = 0.90;
     }
 
-    float sh  = SampleShadowPCF(wp, baseN, i.pos.xy);
-    float ndl = saturate(dot(N, g_SunDir.xyz) * 0.72 + 0.28);
+    float sh  = SampleShadowCSM(wp, baseN, i.pos.xy, 1.4);
+    float ndl = saturate(dot(N, g_SunDir.xyz) * 0.86 + 0.14); // crisper directional contrast!
     float ao  = saturate(i.meta.y);
 
-    // Crisp per-leaf / per-needle dielectric GGX sun specular highlights + backlit chlorophyll translucency!
     float specGGX = EvalGGXSpecular(specN, V, g_SunDir.xyz, roughness, 0.045) * sh * ao;
-    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.2) * sssWeight * (0.35 + 0.65 * sh) * (0.40 + 0.60 * i.meta.w);
+    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.2) * sssWeight * (0.20 + 0.80 * sh) * (0.35 + 0.65 * i.meta.w);
 
-    float3 direct = g_SunColorNits.rgb * (ndl * sh * 1.32);
-    float3 sss    = g_SunColorNits.rgb * float3(1.05, 1.18, 0.46) * (backLit * 0.82);
-    float3 amb    = lerp(g_HorizonNits.rgb * 0.14, g_ZenithNits.rgb * 0.26, saturate(N.y * 0.5 + 0.5)) * ao;
+    float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * float3(1.08, 1.22, 0.44) * (backLit * 0.95))
+                   + g_SunColorNits.rgb * (specGGX * specScale);
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.145, saturate(N.y * 0.5 + 0.5)) * ao;
+    float3 ambient = albedo * ambSky + EvalNightLights(wp, N, albedo);
 
-    float3 colNits = albedo * (direct + amb + sss) + g_SunColorNits.rgb * (specGGX * specScale) + EvalNightLights(wp, N, albedo);
-    colNits = ApplyAerialFog(colNits, wp, -V);
-    return float4(max(colNits, 0.0.xxx), 1.0);
+    SceneMRT o;
+    o.direct  = float4(max(direct, 0.0.xxx), 1.0);
+    o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+    return o;
 }
 )HLSL";
 
 static const char *g_SceneHLSL_Part3 = R"HLSL(
 // ============================================================================
-// PASS D: ULTRA-DENSE 3-TIER MEADOW GRASS (3D Blades + 1024x1024 Normal-Mapped Mid/Far Cards)
-//         Natural chlorophyll PBR greens/ochres + crisp dielectric GGX sun highlights (ZERO white wash!)
+// PASS D: ULTRA-DENSE 3-TIER GRASS (CASTS REAL SHADOWS INTO 4K CASCADE 0!)
 // ============================================================================
-struct GrassVSIn
-{
-    float3 pos      : POSITION;
-    float3 norm     : NORMAL;
-    float2 uv       : TEXCOORD0;
-    float2 meta     : TEXCOORD1;
-    float4 posScale : INST_POS;
-    float4 rotTint  : INST_ROT;
-};
+struct GrassVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float2 meta : TEXCOORD1; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
+struct GrassPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; };
 
-struct GrassPSIn
-{
-    float4 pos      : SV_Position;
-    float3 worldPos : TEXCOORD0;
-    float3 worldNrm : TEXCOORD1;
-    float2 uv       : TEXCOORD2;
-    float4 meta     : TEXCOORD3; // x=tipFrac, y=colorTint, z=windGust, w=bladeKind
-};
-
-GrassPSIn VSGrassShared(GrassVSIn v)
+float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
-    float tip = v.meta.x;
-    float bend = tip * tip;
-
+    float tip = v.meta.x, bend = tip * tip;
     float3 lp = v.pos * v.posScale.w;
     float3 rp = float3(lp.x * c - lp.z * s, lp.y, lp.x * s + lp.z * c);
     float3 rn = float3(v.norm.x * c - v.norm.z * s, v.norm.y, v.norm.x * s + v.norm.z * c);
@@ -986,90 +889,97 @@ GrassPSIn VSGrassShared(GrassVSIn v)
     float t = g_CamPos.w;
     float gust1 = sin(t * 2.1 + v.posScale.x * 0.17 + v.posScale.z * 0.13) * 0.5 + 0.5;
     float gust2 = sin(t * 3.4 - v.posScale.x * 0.24 + v.posScale.z * 0.21 + 1.4) * 0.5 + 0.5;
-    float gust  = gust1 * 0.68 + gust2 * 0.32;
+    outGust = gust1 * 0.68 + gust2 * 0.32;
     float micro = sin(t * 5.4 + v.rotTint.w) * 0.055;
-    float push  = (0.08 + 0.34 * gust + micro) * bend * v.posScale.w;
-    rp.x += push;
-    rp.z += push * 0.46;
-    rp.y -= abs(push) * 0.25;
+    float push  = (0.08 + 0.34 * outGust + micro) * bend * v.posScale.w;
+    rp.x += push; rp.z += push * 0.46; rp.y -= abs(push) * 0.25;
 
-    float3 wp = v.posScale.xyz + rp;
+    outNorm = normalize(lerp(rn, float3(0.0, 1.0, 0.0), 0.30));
+    return v.posScale.xyz + rp;
+}
+
+// Every single foreground 3D grass blade casts a real wind-animated shadow into Cascade 0!
+float4 VSGrassShadow(GrassVSIn v) : SV_Position
+{
+    float3 n; float gust;
+    float3 wp = TransformGrassPos(v, n, gust);
+    return mul(float4(wp, 1.0), g_LightViewProjNear);
+}
+
+GrassPSIn VSGrassShared(GrassVSIn v)
+{
+    float3 n; float gust;
+    float3 wp = TransformGrassPos(v, n, gust);
     GrassPSIn o;
-    o.worldPos = wp;
-    o.worldNrm = normalize(lerp(rn, float3(0.0, 1.0, 0.0), 0.32));
-    o.uv       = v.uv;
-    o.meta     = float4(tip, v.rotTint.z, gust, v.meta.y);
-    o.pos      = mul(float4(wp, 1.0), g_ViewProj);
+    o.worldPos = wp; o.worldNrm = n; o.uv = v.uv;
+    o.meta = float4(v.meta.x, v.rotTint.z, gust, v.meta.y);
+    o.pos = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
 
-float4 ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, float roughness)
+SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, float roughness)
 {
     float3 wp  = i.worldPos;
     float3 V   = normalize(g_CamPos.xyz - wp);
     float  tip = i.meta.x;
 
-    float sh  = SampleShadowPCF(wp, float3(0.0, 1.0, 0.0), i.pos.xy);
-    float ndl = saturate(dot(diffN, g_SunDir.xyz) * 0.62 + 0.38);
-    float ao  = lerp(0.20, 1.0, pow(tip, 0.72));
+    // Slight bias scale so individual grass blades receive shadows from neighboring blades & overhead leaves!
+    float sh  = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, 1.15);
+    float ndl = saturate(dot(diffN, g_SunDir.xyz) * 0.80 + 0.20);
+    float ao  = lerp(0.14, 1.0, pow(tip, 0.78)); // rich deep root occlusion!
 
-    // Crisp dielectric GGX sun specular highlights along individual curved grass blades (tinted slightly by waxy cuticle, never washed white!)
-    float specGGX = EvalGGXSpecular(specN, V, g_SunDir.xyz, roughness, 0.04) * sh * (0.40 + 0.60 * tip);
-    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.4) * tip * sh * (0.50 + 0.50 * i.meta.z);
+    float specGGX = EvalGGXSpecular(specN, V, g_SunDir.xyz, roughness, 0.04) * sh * (0.35 + 0.65 * tip);
+    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.4) * tip * sh * (0.45 + 0.55 * i.meta.z);
+    float3 specTint = lerp(float3(1.0, 0.96, 0.84), normalize(albedo + 0.04) * 1.35, 0.32);
 
-    float3 direct = g_SunColorNits.rgb * (ndl * sh * 1.32);
-    float3 sss    = g_SunColorNits.rgb * float3(1.05, 1.22, 0.42) * (backLit * 0.95);
-    float3 amb    = lerp(g_HorizonNits.rgb * 0.14, g_ZenithNits.rgb * 0.25, tip) * ao;
-    float3 specTint = lerp(float3(1.0, 0.98, 0.88), normalize(albedo + 0.05) * 1.4, 0.30);
+    float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * float3(1.06, 1.22, 0.40) * (backLit * 1.05))
+                   + g_SunColorNits.rgb * specTint * (specGGX * 0.78);
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.140, tip) * ao;
+    float3 ambient = albedo * ambSky + EvalNightLights(wp, diffN, albedo);
 
-    float3 colNits = albedo * (direct + amb + sss) + g_SunColorNits.rgb * specTint * (specGGX * 0.72) + EvalNightLights(wp, diffN, albedo);
-    colNits = ApplyAerialFog(colNits, wp, -V);
-    return float4(max(colNits, 0.0.xxx), 1.0);
+    SceneMRT o;
+    o.direct  = float4(max(direct, 0.0.xxx), 1.0);
+    o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+    return o;
 }
 
-float4 PSNearGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace) : SV_Target
+SceneMRT PSNearGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace)
 {
     float tip = i.meta.x;
     float3 N  = normalize(isFrontFace ? i.worldNrm : -i.worldNrm);
 
-    // Botanical V-creased grass blade cross-section normal + fine longitudinal vein ridges -> crisp sun glints!
-    float across = i.uv.x * 2.0 - 1.0; // -1..+1 across blade width
+    float across = i.uv.x * 2.0 - 1.0;
     float3 rightEst = normalize(cross(float3(0.0, 1.0, 0.0), N) + float3(0.001, 0.0, 0.001));
     float ridge = sin(across * 12.0) * 0.10;
     float3 specN = normalize(N + rightEst * (across * 0.55 + ridge) + float3(0.0, (0.5 - tip) * 0.25, 0.0));
 
-    // Pure natural botanical greens & warm meadow-gold stalks (low physical PBR reflectance, zero white grass!)
-    float3 rootCol = float3(0.016, 0.048, 0.012);
-    float3 lushTip = lerp(float3(0.085, 0.245, 0.038), float3(0.245, 0.205, 0.038), i.meta.y);
-    float3 stalkTip = lerp(float3(0.28, 0.22, 0.048), float3(0.38, 0.27, 0.055), i.meta.y);
-    float3 tipCol  = lerp(lushTip, stalkTip, i.meta.w * smoothstep(0.50, 0.95, tip));
+    // Rich deep botanical chlorophyll greens & warm dry meadow gold (high OLED contrast, zero white wash!)
+    float3 rootCol  = float3(0.011, 0.036, 0.008);
+    float3 lushTip  = lerp(float3(0.068, 0.210, 0.030), float3(0.205, 0.175, 0.028), i.meta.y);
+    float3 stalkTip = lerp(float3(0.24, 0.18, 0.036), float3(0.32, 0.22, 0.042), i.meta.y);
+    float3 tipCol   = lerp(lushTip, stalkTip, i.meta.w * smoothstep(0.50, 0.95, tip));
 
-    float rib = 0.84 + 0.16 * (1.0 - abs(across));
-    float3 albedo = lerp(rootCol, tipCol, tip) * rib;
-    return ShadeGrassPBR(i, albedo, N, specN, lerp(0.38, 0.26, tip));
+    float rib = 0.82 + 0.18 * (1.0 - abs(across));
+    return ShadeGrassPBR(i, lerp(rootCol, tipCol, tip) * rib, N, specN, lerp(0.36, 0.24, tip));
 }
 
-float4 PSMidGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace) : SV_Target
+SceneMRT PSMidGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace)
 {
     float4 cardAlb = g_TexGrassCardAlb.Sample(g_AnisoWrap, i.uv);
     float4 cardNrm = g_TexGrassCardNrm.Sample(g_AnisoWrap, i.uv);
     float3 baseN   = normalize(isFrontFace ? i.worldNrm : -i.worldNrm);
-    float3 specN   = PerturbNormalCotangent(baseN, i.worldPos, i.uv, cardNrm.xyz * 2.0 - 1.0, 0.90);
+    float3 specN   = PerturbNormalCotangent(baseN, i.worldPos, i.uv, cardNrm.xyz * 2.0 - 1.0, 0.92);
     clip(cardAlb.a - 0.36);
 
-    float3 tint = lerp(float3(0.72, 0.94, 0.64), float3(1.06, 0.86, 0.48), i.meta.y);
+    float3 tint  = lerp(float3(0.62, 0.86, 0.54), float3(0.96, 0.78, 0.40), i.meta.y);
     float3 diffN = normalize(lerp(baseN, specN, 0.45));
-    return ShadeGrassPBR(i, cardAlb.rgb * tint, diffN, specN, lerp(0.42, 0.28, cardNrm.a));
+    return ShadeGrassPBR(i, cardAlb.rgb * tint, diffN, specN, lerp(0.40, 0.26, cardNrm.a));
 }
 
 // ============================================================================
-// PASS E: HDR SKY DOME (Depth-Tested at z = 1.0)
+// PASS E: HDR SKY DOME (Depth-Tested at z = 1.0 after Composite)
 // ============================================================================
-struct FullscreenPSIn
-{
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
+struct FullscreenPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
 FullscreenPSIn VSSky(uint id : SV_VertexID)
 {
@@ -1132,34 +1042,41 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
 
     float3 H = normalize(g_SunDir.xyz + V);
     float spec = pow(saturate(dot(wn, H)), 340.0);
-    float sh   = SampleShadowPCF(wp, float3(0.0, 1.0, 0.0), i.pos.xy);
-    float3 glint = g_SunColorNits.rgb * (spec * sh * ((g_SunDir.w > 1.5) ? 3.5 : 6.2));
+    float sh   = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, 1.0);
+    float3 glint = g_SunColorNits.rgb * (spec * sh * ((g_SunDir.w > 1.5) ? 3.5 : 6.4));
 
     float shallow = exp(-waterThickness * 0.72);
-    float3 deepCol    = (g_SunDir.w > 1.5) ? float3(0.5, 1.5, 3.0) : float3(3.5, 16.0, 26.0);
-    float3 shallowCol = (g_SunDir.w > 1.5) ? float3(1.4, 3.6, 4.2) : float3(14.0, 56.0, 54.0);
+    float3 deepCol    = (g_SunDir.w > 1.5) ? float3(0.3, 1.0, 2.2) : float3(2.0, 11.0, 19.0);
+    float3 shallowCol = (g_SunDir.w > 1.5) ? float3(1.0, 2.8, 3.4) : float3(10.0, 44.0, 44.0);
     float3 waterBody  = lerp(deepCol, shallowCol, shallow);
 
     float foamWave = sin(waterThickness * 14.0 - t * 3.0 + (n1.x + n2.y) * 3.5) * 0.5 + 0.5;
     float foamMask = smoothstep(0.42, 0.04, waterThickness) * (0.45 + 0.55 * foamWave);
-    float3 foamCol = (g_SunColorNits.rgb * 0.25 + g_HorizonNits.rgb * 0.45);
+    float3 foamCol = (g_SunColorNits.rgb * 0.22 + g_HorizonNits.rgb * 0.35);
 
     float3 colNits = lerp(waterBody, reflSky, fresnel * (1.0 - foamMask * 0.7)) + glint;
     colNits = lerp(colNits, foamCol, foamMask * 0.65);
-    colNits = ApplyAerialFog(colNits, wp, -V);
-    float alpha = saturate(smoothstep(0.0, 0.25, waterThickness) * 0.92 + foamMask * 0.5 + fresnel * 0.5);
+
+    // Subtle distance-delayed aerial perspective on lake
+    float dist = length(wp - g_CamPos.xyz);
+    float fogAmt = (1.0 - exp(-max(dist - 22.0, 0.0) * 0.0024));
+    float3 fogCol = g_FogNits.rgb * 0.55 + g_SunColorNits.rgb * (0.24 * pow(saturate(dot(-V, g_SunDir.xyz)), 7.0));
+    colNits = lerp(colNits, fogCol, saturate(fogAmt * 0.65));
+
+    float alpha = saturate(smoothstep(0.0, 0.25, waterThickness) * 0.94 + foamMask * 0.5 + fresnel * 0.5);
     return float4(max(colNits, 0.0.xxx), alpha);
 }
 )HLSL";
 
-static const char *g_PostShadersHLSL = R"HLSL(
+static const char *g_PostHLSL_Part1 = R"HLSL(
 cbuffer FrameCB : register(b0)
 {
     row_major float4x4 g_ViewProj;
     row_major float4x4 g_InvViewProj;
     row_major float4x4 g_ViewProjNoJit;
     row_major float4x4 g_PrevViewProjNoJit;
-    row_major float4x4 g_LightViewProj;
+    row_major float4x4 g_LightViewProjNear;
+    row_major float4x4 g_LightViewProjFar;
     float4 g_CamPos;
     float4 g_SunDir;
     float4 g_SunColorNits;
@@ -1169,19 +1086,17 @@ cbuffer FrameCB : register(b0)
     float4 g_ScreenParams;
     float4 g_JitterParams;
     float4 g_SunScreen;
+    float4 g_ExtraParams;
 };
 
 Texture2D<float4> g_PostTex0 : register(t0);
 Texture2D<float4> g_PostTex1 : register(t1);
 Texture2D<float>  g_DepthTex : register(t2);
+Texture2D<float4> g_PostTex2 : register(t3);
 
 SamplerState g_LinearClamp : register(s1);
 
-struct FullscreenPSIn
-{
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
+struct FullscreenPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
 FullscreenPSIn VSFullscreen(uint id : SV_VertexID)
 {
@@ -1191,6 +1106,198 @@ FullscreenPSIn VSFullscreen(uint id : SV_VertexID)
     return o;
 }
 
+float LinearizeDepthPost(float d)
+{
+    float zn = g_SunScreen.z, zf = g_SunScreen.w;
+    return (zn * zf) / max(zf - d * (zf - zn), 1e-4);
+}
+
+float3 ReconstructWorldPos(float2 uv, float d)
+{
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wp4 = mul(float4(ndc, d, 1.0), g_InvViewProj);
+    return wp4.xyz / max(wp4.w, 1e-5);
+}
+
+// Interleaved Gradient Noise (Jimenez) -> temporally jittered per frame for silky TAA-denoised ray-traced AO/shadows!
+float IGN(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+// ============================================================================
+// PASS 2.5a: REAL-TIME SCREEN-SPACE RAY-TRACED GTAO + 16-STEP SUN CONTACT SHADOWS
+//   R = Ground-Truth Horizon Ambient Occlusion | G = Zero-Bias Ray-Marched Sun Contact Shadow
+// ============================================================================
+float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
+{
+    if (g_ExtraParams.x < 0.5) return float2(1.0, 1.0);
+
+    float d0 = g_DepthTex.SampleLevel(g_LinearClamp, i.uv, 0).r;
+    if (d0 >= 0.99995) return float2(1.0, 1.0);
+
+    float2 px = g_ScreenParams.zw;
+    float3 wp0 = ReconstructWorldPos(i.uv, d0);
+    float  z0  = LinearizeDepthPost(d0);
+
+    // Minimum-difference depth normal reconstruction (zero silhouette edge halos!)
+    float dL = g_DepthTex.SampleLevel(g_LinearClamp, i.uv - float2(px.x, 0.0), 0).r;
+    float dR = g_DepthTex.SampleLevel(g_LinearClamp, i.uv + float2(px.x, 0.0), 0).r;
+    float dU = g_DepthTex.SampleLevel(g_LinearClamp, i.uv - float2(0.0, px.y), 0).r;
+    float dD = g_DepthTex.SampleLevel(g_LinearClamp, i.uv + float2(0.0, px.y), 0).r;
+
+    float3 dpdx = (abs(dR - d0) < abs(d0 - dL)) ? (ReconstructWorldPos(i.uv + float2(px.x, 0.0), dR) - wp0)
+                                                 : (wp0 - ReconstructWorldPos(i.uv - float2(px.x, 0.0), dL));
+    float3 dpdy = (abs(dD - d0) < abs(d0 - dU)) ? (ReconstructWorldPos(i.uv + float2(0.0, px.y), dD) - wp0)
+                                                 : (wp0 - ReconstructWorldPos(i.uv - float2(0.0, px.y), dU));
+    float3 N = normalize(cross(dpdy, dpdx));
+    if (dot(N, g_CamPos.xyz - wp0) < 0.0) N = -N;
+
+    float rnd1 = IGN(i.pos.xy + g_ExtraParams.y * float2(5.588238, 11.176476));
+    float rnd2 = IGN(i.pos.xy * 1.37 + g_ExtraParams.y * float2(9.13, 3.71) + 17.0);
+
+    // --- 1. Multi-Slice Horizon-Based GTAO (3 slices x 2 sides x 4 steps = 24 horizon taps!) ---
+    float worldRadius = clamp(0.85 + z0 * 0.032, 0.85, 2.8);
+    float maxScreenPx = clamp((worldRadius * g_ScreenParams.y * 0.65) / max(z0, 0.5), 6.0, 44.0);
+    float occSum = 0.0;
+    [unroll]
+    for (int sl = 0; sl < 3; ++sl)
+    {
+        float ang = (float(sl) + rnd1) * (3.14159265 / 3.0);
+        float2 dir = float2(cos(ang), sin(ang)) * px;
+        [unroll]
+        for (int side = -1; side <= 1; side += 2)
+        {
+            float maxH = 0.0;
+            [unroll]
+            for (int st = 1; st <= 4; ++st)
+            {
+                float fracS = (float(st) - 0.5 + 0.5 * rnd2) * 0.25;
+                float rPx = max(1.5, fracS * fracS * maxScreenPx);
+                float2 suv = i.uv + dir * (float(side) * rPx);
+                if (suv.x <= 0.001 || suv.x >= 0.999 || suv.y <= 0.001 || suv.y >= 0.999) continue;
+                float ds = g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r;
+                if (ds >= 0.99995) continue;
+                float3 diff = ReconstructWorldPos(suv, ds) - wp0;
+                float len2 = dot(diff, diff);
+                float invL = rsqrt(max(len2, 1e-6));
+                float dist = len2 * invL;
+                float falloff = saturate(1.0 - (dist / worldRadius) * (dist / worldRadius));
+                float nd = dot(N, diff * invL);
+                float h = saturate((nd - 0.14) / 0.86) * falloff;
+                maxH = max(maxH, h);
+            }
+            occSum += maxH;
+        }
+    }
+    float gtao = saturate(1.0 - (occSum * (1.0 / 6.0)) * 1.18);
+
+    // --- 2. 16-Step Screen-Space Ray-Traced Sun Contact Shadows (zero-bias grass & leaf shadows!) ---
+    float rayLen = clamp(0.32 + z0 * 0.042, 0.35, 2.4);
+    float3 rayStart = wp0 + N * (0.012 + z0 * 0.0015) + g_SunDir.xyz * (0.018 + z0 * 0.0018);
+    float3 rayEnd   = rayStart + g_SunDir.xyz * rayLen;
+    float4 cStart   = mul(float4(rayStart, 1.0), g_ViewProj);
+    float4 cEnd     = mul(float4(rayEnd,   1.0), g_ViewProj);
+
+    float contactVis = 1.0;
+    if (cEnd.w > 0.05)
+    {
+        float3 nStart = cStart.xyz / max(cStart.w, 1e-5);
+        float3 nEnd   = cEnd.xyz   / max(cEnd.w,   1e-5);
+        float2 uvStart = float2(nStart.x * 0.5 + 0.5, 0.5 - nStart.y * 0.5);
+        float2 uvEnd   = float2(nEnd.x   * 0.5 + 0.5, 0.5 - nEnd.y   * 0.5);
+        float  zStart  = LinearizeDepthPost(nStart.z);
+        float  zEnd    = LinearizeDepthPost(nEnd.z);
+        float  thickness = clamp(0.11 + z0 * 0.022, 0.12, 0.85);
+        float  bias      = 0.010 + z0 * 0.0016;
+
+        float shadowHit = 0.0;
+        [unroll]
+        for (int k = 0; k < 16; ++k)
+        {
+            float t = (float(k) + rnd2) * (1.0 / 16.0);
+            float2 ruv = lerp(uvStart, uvEnd, t);
+            if (ruv.x <= 0.001 || ruv.x >= 0.999 || ruv.y <= 0.001 || ruv.y >= 0.999) break;
+            float rZ = lerp(zStart, zEnd, t);
+            float sZ = LinearizeDepthPost(g_DepthTex.SampleLevel(g_LinearClamp, ruv, 0).r);
+            float diffZ = rZ - sZ;
+            if (diffZ > bias && diffZ < thickness)
+            {
+                float fade = (1.0 - t * t) * smoothstep(thickness, thickness * 0.35, diffZ);
+                shadowHit = max(shadowHit, fade);
+            }
+        }
+        contactVis = saturate(1.0 - shadowHit * 0.92);
+    }
+
+    return float2(gtao, contactVis);
+}
+
+// ============================================================================
+// PASS 2.5b: DEPTH-AWARE BILATERAL FILTER FOR GTAO + CONTACT SHADOWS
+// ============================================================================
+float2 PSAoBlur(FullscreenPSIn i) : SV_Target
+{
+    float d0 = g_DepthTex.SampleLevel(g_LinearClamp, i.uv, 0).r;
+    if (d0 >= 0.99995) return float2(1.0, 1.0);
+    float z0 = LinearizeDepthPost(d0);
+    float2 px = g_ScreenParams.zw;
+
+    float2 acc = 0.0.xx;
+    float  wSum = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 suv = i.uv + float2(x, y) * px * 1.25;
+            float zs = LinearizeDepthPost(g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r);
+            float wd = exp(-abs(zs - z0) / max(0.025 * z0, 0.03));
+            float ws = (x == 0 && y == 0) ? 1.5 : 1.0;
+            float w  = wd * ws;
+            acc  += g_PostTex0.SampleLevel(g_LinearClamp, suv, 0).rg * w;
+            wSum += w;
+        }
+    }
+    return acc / max(wSum, 1e-4);
+}
+
+// ============================================================================
+// PASS 2.5c: PHYSICALLY-BASED LIGHTING COMPOSITE + CLEAN AERIAL PERSPECTIVE
+// ============================================================================
+float4 PSComposite(FullscreenPSIn i) : SV_Target
+{
+    float d0 = g_DepthTex.SampleLevel(g_LinearClamp, i.uv, 0).r;
+    if (d0 >= 0.99995) return float4(0.0, 0.0, 0.0, 1.0); // Sky pass fills these pixels cleanly
+
+    float3 direct  = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
+    float3 ambient = g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
+    float2 aoSh    = g_PostTex2.SampleLevel(g_LinearClamp, i.uv, 0).rg;
+
+    float gtao       = pow(saturate(aoSh.x), 1.45);
+    float contactSh  = saturate(aoSh.y);
+    float3 colNits   = direct * contactSh + ambient * gtao;
+
+    // Distance-delayed, crisp atmospheric perspective (zero foreground washout, rich distant mountain depth!)
+    float3 wp = ReconstructWorldPos(i.uv, d0);
+    float3 toP = wp - g_CamPos.xyz;
+    float dist = length(toP);
+    float3 rd  = toP / max(dist, 1e-4);
+    float heightAtten = exp(-max(wp.y, 0.0) * 0.032);
+    float fogAmt = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0023 * (0.35 + 0.65 * heightAtten));
+    float sunScat = pow(saturate(dot(rd, g_SunDir.xyz)), 8.0);
+    float3 fogCol = g_FogNits.rgb * 0.55 + g_SunColorNits.rgb * (0.24 * sunScat);
+    colNits = lerp(colNits, fogCol, saturate(fogAmt * 0.68));
+
+    return float4(max(colNits, 0.0.xxx), 1.0);
+}
+)HLSL";
+
+static const char *g_PostHLSL_Part2 = R"HLSL(
+// ============================================================================
+// PASS 3: 5-TAP CATMULL-ROM DEPTH-REPROJECTED YCoCg TAA
+// ============================================================================
 float3 RGBToYCoCg(float3 c)
 {
     return float3(
@@ -1210,7 +1317,6 @@ float3 YCoCgToRGB(float3 y)
 float3 TonemapTAA(float3 nits) { float3 x = nits * 0.005; return x / (1.0 + max(x.r, max(x.g, x.b))); }
 float3 InvTonemapTAA(float3 x) { return (x / max(1.0 - max(x.r, max(x.g, x.b)), 1e-4)) * 200.0; }
 
-// 5-tap Catmull-Rom bicubic history fetch (UE4/UE5 standard -> keeps fine leaves & far grass crisp!)
 float3 SampleHistoryCatmullRom(float2 uv)
 {
     float2 texSize = g_ScreenParams.xy;
@@ -1218,8 +1324,7 @@ float3 SampleHistoryCatmullRom(float2 uv)
     float2 samplePos = uv * texSize;
     float2 tc1 = floor(samplePos - 0.5) + 0.5;
     float2 f = samplePos - tc1;
-    float2 f2 = f * f;
-    float2 f3 = f2 * f;
+    float2 f2 = f * f, f3 = f2 * f;
 
     float2 w0 = f2 - 0.5 * (f3 + f);
     float2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
@@ -1237,13 +1342,8 @@ float3 SampleHistoryCatmullRom(float2 uv)
     float3 s3 = TonemapTAA(g_PostTex1.SampleLevel(g_LinearClamp, float2(tc3.x,  tc12.y), 0).rgb);
     float3 s4 = TonemapTAA(g_PostTex1.SampleLevel(g_LinearClamp, float2(tc12.x, tc3.y),  0).rgb);
 
-    float cw0 = w12.x * w0.y;
-    float cw1 = w0.x  * w12.y;
-    float cw2 = w12.x * w12.y;
-    float cw3 = w3.x  * w12.y;
-    float cw4 = w12.x * w3.y;
-    float wSum = cw0 + cw1 + cw2 + cw3 + cw4;
-    return max((s0 * cw0 + s1 * cw1 + s2 * cw2 + s3 * cw3 + s4 * cw4) / max(wSum, 1e-4), 0.0.xxx);
+    float cw0 = w12.x * w0.y, cw1 = w0.x * w12.y, cw2 = w12.x * w12.y, cw3 = w3.x * w12.y, cw4 = w12.x * w3.y;
+    return max((s0 * cw0 + s1 * cw1 + s2 * cw2 + s3 * cw3 + s4 * cw4) / max(cw0 + cw1 + cw2 + cw3 + cw4, 1e-4), 0.0.xxx);
 }
 
 float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
@@ -1267,10 +1367,7 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
         }
     }
 
-    float2 ndc = float2(bestUV.x * 2.0 - 1.0, 1.0 - bestUV.y * 2.0);
-    float4 wp4 = mul(float4(ndc, bestDepth, 1.0), g_InvViewProj);
-    float3 wp  = wp4.xyz / max(wp4.w, 1e-5);
-
+    float3 wp = ReconstructWorldPos(bestUV, bestDepth);
     float4 currClip = mul(float4(wp, 1.0), g_ViewProjNoJit);
     float4 prevClip = mul(float4(wp, 1.0), g_PrevViewProjNoJit);
     float2 currN = currClip.xy / max(currClip.w, 1e-5);
@@ -1281,8 +1378,7 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
     if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0)
         return float4(currNits, 1.0);
 
-    float3 m1 = 0.0.xxx;
-    float3 m2 = 0.0.xxx;
+    float3 m1 = 0.0.xxx, m2 = 0.0.xxx;
     [unroll]
     for (int y = -1; y <= 1; ++y)
     {
@@ -1290,19 +1386,14 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
         for (int x = -1; x <= 1; ++x)
         {
             float3 s = RGBToYCoCg(TonemapTAA(g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(x, y) * px, 0).rgb));
-            m1 += s;
-            m2 += s * s;
+            m1 += s; m2 += s * s;
         }
     }
-    m1 *= (1.0 / 9.0);
-    m2 *= (1.0 / 9.0);
+    m1 *= (1.0 / 9.0); m2 *= (1.0 / 9.0);
     float3 sigma = sqrt(max(m2 - m1 * m1, 0.0.xxx));
-    float3 boxMin = m1 - sigma * 1.10;
-    float3 boxMax = m1 + sigma * 1.10;
+    float3 boxMin = m1 - sigma * 1.10, boxMax = m1 + sigma * 1.10;
 
-    float3 histTM = RGBToYCoCg(SampleHistoryCatmullRom(prevUV));
-    histTM = clamp(histTM, boxMin, boxMax);
-
+    float3 histTM = clamp(RGBToYCoCg(SampleHistoryCatmullRom(prevUV)), boxMin, boxMax);
     float3 currTM = RGBToYCoCg(TonemapTAA(currNits));
     float speedPx = length(velUV * g_ScreenParams.xy);
     float alpha = lerp(0.11, 0.24, saturate(speedPx * 0.08));
@@ -1310,6 +1401,9 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
     return float4(max(resolved, 0.0.xxx), 1.0);
 }
 
+// ============================================================================
+// PASS 4 & 5: HDR BLOOM + VOLUMETRIC SUN SHAFTS + PQ / scRGB / ACES SDR PRESENT
+// ============================================================================
 float4 PSBloomExtract(FullscreenPSIn i) : SV_Target
 {
     float2 px = g_ScreenParams.zw * 2.0;
@@ -1318,28 +1412,25 @@ float4 PSBloomExtract(FullscreenPSIn i) : SV_Target
               + g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(-px.x,  px.y), 0).rgb
               + g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2( px.x,  px.y), 0).rgb) * 0.25;
     float lum = dot(c, float3(0.2627, 0.6780, 0.0593));
-    float knee = smoothstep(340.0, 1020.0, lum);
-    float3 bloom = c * knee * 0.32;
+    float knee = smoothstep(380.0, 1100.0, lum);
+    float3 bloom = c * knee * 0.30;
 
     float sunVis = g_JitterParams.w;
     if (sunVis > 0.01)
     {
         float2 toSun = g_SunScreen.xy - i.uv;
-        float distSun = length(toSun);
-        float radialMask = exp(-distSun * 2.4) * sunVis;
+        float radialMask = exp(-length(toSun) * 2.5) * sunVis;
         float shaft = 0.0;
-        float2 stepUV = toSun * (0.72 / 12.0);
-        float2 suv = i.uv;
+        float2 stepUV = toSun * (0.72 / 12.0), suv = i.uv;
         float weight = 1.0;
         [unroll]
         for (int s = 0; s < 12; ++s)
         {
             suv += stepUV;
-            float d = g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r;
-            shaft += step(0.9992, d) * weight;
+            shaft += step(0.9992, g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r) * weight;
             weight *= 0.88;
         }
-        bloom += g_SunColorNits.rgb * (shaft * radialMask * 0.028);
+        bloom += g_SunColorNits.rgb * (shaft * radialMask * 0.024);
     }
     return float4(bloom, 1.0);
 }
@@ -1361,11 +1452,7 @@ float4 PSBloomBlur(FullscreenPSIn i) : SV_Target
 
 float3 LinearToPQ(float3 lin)
 {
-    const float m1 = 0.1593017578125;
-    const float m2 = 78.84375;
-    const float c1 = 0.8359375;
-    const float c2 = 18.8515625;
-    const float c3 = 18.6875;
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
     float3 ym = pow(saturate(lin), m1);
     return pow((c1 + c2 * ym) / (1.0 + c3 * ym), m2);
 }
@@ -1386,12 +1473,12 @@ float4 PSPresent(FullscreenPSIn i) : SV_Target
 {
     float3 nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
     if (g_HorizonNits.w > 0.5)
-        nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * 0.44;
+        nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * 0.40;
 
     int modeId = int(g_SunColorNits.w + 0.5);
     if (modeId == 2)      return float4(LinearToPQ(nits / 10000.0), 1.0);
     else if (modeId == 1) return float4(nits / 80.0, 1.0);
-    else                  return float4(LinearToSRGB(ACESFilm(nits / 220.0)), 1.0);
+    else                  return float4(LinearToSRGB(ACESFilm(nits / 200.0)), 1.0);
 }
 )HLSL";
 
@@ -1408,7 +1495,7 @@ void CSFlushL2(uint3 tid : SV_DispatchThreadID)
 )HLSL";
 
 // ============================================================================
-// 5. MULTITHREADED 1024x1024 BOTANICAL ALBEDO + NORMAL + COVERAGE-MIP BAKERS
+// 5. MULTITHREADED 1024x1024 ULTRA-DENSE TINY-LEAF & PBR TEXTURE BAKERS
 // ============================================================================
 
 static inline uint8_t ToU8(float v) { return static_cast<uint8_t>(ClampF(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
@@ -1524,7 +1611,6 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
     return srv;
 }
 
-// Dual Albedo + Tangent-Space Normal & Gloss Canvas for 1024x1024 botanical cards!
 struct BotanicalCanvas
 {
     UINT S;
@@ -1541,8 +1627,7 @@ struct BotanicalCanvas
         float outA = ca + a[i] * (1.0f - ca);
         if (outA > 1e-4f)
         {
-            float wNew = ca / outA;
-            float wOld = 1.0f - wNew;
+            float wNew = ca / outA, wOld = 1.0f - wNew;
             r[i]     = cr * wNew + r[i] * wOld;
             g[i]     = cg * wNew + g[i] * wOld;
             b[i]     = cb * wNew + b[i] * wOld;
@@ -1554,7 +1639,6 @@ struct BotanicalCanvas
         }
     }
 
-    // Cylindrical woody stem, pine needle, or V-creased grass blade segment with exact 3D normal!
     void DrawSegment(float x0, float y0, float x1, float y1, float w0, float w1,
                      float r0, float g0, float b0, float r1, float g1, float b1, float gls)
     {
@@ -1566,7 +1650,7 @@ struct BotanicalCanvas
         float dx = x1 - x0, dy = y1 - y0;
         float len2 = std::max(dx * dx + dy * dy, 1e-5f);
         float invLen = 1.0f / std::sqrt(len2);
-        float pxDir = -dy * invLen, pyDir = dx * invLen; // perpendicular across segment
+        float pxDir = -dy * invLen, pyDir = dx * invLen;
 
         for (int y = minY; y <= maxY; ++y)
         {
@@ -1577,12 +1661,11 @@ struct BotanicalCanvas
                 float qx = qx0 - dx * t, qy = qy0 - dy * t;
                 float dist = std::sqrt(qx * qx + qy * qy);
                 float rad = LerpF(w0, w1, t);
-                float cov = SmoothstepF(rad + 1.0f, rad - 0.5f, dist);
+                float cov = SmoothstepF(rad + 0.9f, rad - 0.5f, dist);
                 if (cov <= 0.002f) continue;
 
-                float across = ClampF((qx * pxDir + qy * pyDir) / std::max(rad, 0.6f), -1.0f, 1.0f);
-                float cnx = pxDir * across * 0.72f;
-                float cny = pyDir * across * 0.72f;
+                float across = ClampF((qx * pxDir + qy * pyDir) / std::max(rad, 0.5f), -1.0f, 1.0f);
+                float cnx = pxDir * across * 0.72f, cny = pyDir * across * 0.72f;
                 float cnz = std::sqrt(std::max(0.15f, 1.0f - cnx * cnx - cny * cny));
                 float shade = 0.80f + 0.24f * (1.0f - std::fabs(across));
                 Blend(x, y, LerpF(r0, r1, t) * shade, LerpF(g0, g1, t) * shade, LerpF(b0, b1, t) * shade, cov, cnx, cny, cnz, gls);
@@ -1590,19 +1673,19 @@ struct BotanicalCanvas
         }
     }
 
-    // Crisp high-res serrated broadleaf with 3D V-folded lamina normal, central midrib & raised veins!
+    // Crisp small serrated leaf with V-folded 3D normal, midrib, raised veins & waxy cuticle gloss
     void DrawLeaf(float cx, float cy, float angle, float lenPx, float widPx, float hueVar, float brightVar)
     {
         float ca = std::cos(angle), sa = std::sin(angle);
-        float bound = std::max(lenPx, widPx) + 3.0f;
+        float bound = std::max(lenPx, widPx) + 2.5f;
         int minX = std::max(0, static_cast<int>(std::floor(cx - bound)));
         int maxX = std::min((int)S - 1, static_cast<int>(std::ceil(cx + bound)));
         int minY = std::max(0, static_cast<int>(std::floor(cy - bound)));
         int maxY = std::min((int)S - 1, static_cast<int>(std::ceil(cy + bound)));
 
-        float baseR = LerpF(0.09f, 0.21f, hueVar) * brightVar;
-        float baseG = LerpF(0.27f, 0.44f, hueVar) * brightVar;
-        float baseB = LerpF(0.05f, 0.11f, hueVar) * brightVar;
+        float baseR = LerpF(0.075f, 0.19f, hueVar) * brightVar;
+        float baseG = LerpF(0.24f,  0.41f, hueVar) * brightVar;
+        float baseB = LerpF(0.042f, 0.095f, hueVar) * brightVar;
 
         for (int y = minY; y <= maxY; ++y)
         {
@@ -1615,31 +1698,28 @@ struct BotanicalCanvas
 
                 float profile = std::sin(ClampF(u, 0.0f, 1.0f) * 3.14159265f);
                 profile = std::pow(std::max(profile, 0.0f), 0.70f) * (1.0f - 0.18f * u);
-                float serrate = 1.0f + 0.09f * std::sin(u * 30.0f) * SmoothstepF(0.10f, 0.30f, u) * SmoothstepF(0.96f, 0.74f, u);
-                float halfW = profile * serrate;
-                float edgeDist = (halfW - std::fabs(v)) * widPx;
-                float cov = SmoothstepF(-0.75f, 0.75f, edgeDist);
+                float serrate = 1.0f + 0.09f * std::sin(u * 28.0f) * SmoothstepF(0.10f, 0.30f, u) * SmoothstepF(0.96f, 0.74f, u);
+                float edgeDist = (profile * serrate - std::fabs(v)) * widPx;
+                float cov = SmoothstepF(-0.7f, 0.7f, edgeDist);
                 if (cov <= 0.002f) continue;
 
-                float midrib = SmoothstepF(0.095f, 0.012f, std::fabs(v)) * (1.0f - u * 0.65f);
-                float veinPhase = (u * 11.0f - std::fabs(v) * 4.6f) * 3.14159f;
+                float midrib = SmoothstepF(0.10f, 0.015f, std::fabs(v)) * (1.0f - u * 0.65f);
+                float veinPhase = (u * 10.0f - std::fabs(v) * 4.4f) * 3.14159f;
                 float veinBump = std::cos(veinPhase) * 0.22f * (1.0f - std::fabs(v));
-                float veins = SmoothstepF(0.20f, 0.02f, std::fabs(std::sin(veinPhase))) * 0.26f * (1.0f - std::fabs(v));
+                float veins = SmoothstepF(0.22f, 0.02f, std::fabs(std::sin(veinPhase))) * 0.24f * (1.0f - std::fabs(v));
 
-                // Local leaf-space 3D curved normal: V-fold across midrib + gentle arch along length + vein micro-relief!
-                float nU = (0.45f - u) * 0.42f + veinBump * 0.6f;
-                float nV = ((v > 0.0f) ? 0.34f : -0.34f) + v * 0.30f + veinBump * ((v > 0.0f) ? -0.4f : 0.4f);
+                float nU = (0.45f - u) * 0.44f + veinBump * 0.6f;
+                float nV = ((v > 0.0f) ? 0.36f : -0.36f) + v * 0.30f + veinBump * ((v > 0.0f) ? -0.4f : 0.4f);
                 float cnx = nU * ca - nV * sa;
                 float cny = nU * sa + nV * ca;
                 float cnz = std::sqrt(std::max(0.20f, 1.0f - ClampF(cnx * cnx + cny * cny, 0.0f, 0.80f)));
 
-                float fold = (v > 0.0f) ? 1.07f : 0.91f;
-                float tipGlow = 0.82f + 0.32f * u;
-                float cr = ClampF(baseR * fold * tipGlow + (midrib * 0.09f + veins * 0.04f), 0.0f, 1.0f);
-                float cg = ClampF(baseG * fold * tipGlow + (midrib * 0.13f + veins * 0.07f), 0.0f, 1.0f);
+                float fold = (v > 0.0f) ? 1.07f : 0.90f;
+                float tipGlow = 0.80f + 0.34f * u;
+                float cr = ClampF(baseR * fold * tipGlow + (midrib * 0.08f + veins * 0.04f), 0.0f, 1.0f);
+                float cg = ClampF(baseG * fold * tipGlow + (midrib * 0.12f + veins * 0.06f), 0.0f, 1.0f);
                 float cb = ClampF(baseB * fold * tipGlow + (midrib * 0.03f), 0.0f, 1.0f);
-                // Waxy cuticle specular gloss higher on lamina, lower on veins/midrib
-                float gls = ClampF(0.76f - midrib * 0.40f - veins * 0.20f + (hueVar - 0.5f) * 0.20f, 0.20f, 0.95f);
+                float gls = ClampF(0.80f - midrib * 0.40f - veins * 0.20f + (hueVar - 0.5f) * 0.20f, 0.22f, 0.96f);
                 Blend(x, y, cr, cg, cb, cov, cnx, cny, cnz, gls);
             }
         }
@@ -1736,7 +1816,7 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
         return dst;
     };
 
-    // Thread 1: 1024x1024 Meadow Ground + Granite Rock + Furrowed Bark (Albedo + Normal)
+    // Thread 1: 1024x1024 Ground + Granite Rock + Bark (Albedo + Normal)
     std::thread tSurf([&]() {
         std::vector<uint8_t> grass(S * S * 4), rock(S * S * 4), bark(S * S * 4);
         std::vector<float> grassH(S * S), rockH(S * S), barkH(S * S);
@@ -1746,44 +1826,37 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
             for (UINT x = 0; x < S; ++x)
             {
                 float u = static_cast<float>(x) / S;
-                float n1 = TileNoiseCPU(u, v, 8.0f);
-                float n2 = TileNoiseCPU(u, v, 16.0f);
-                float n3 = TileNoiseCPU(u, v, 32.0f);
-                float n4 = TileNoiseCPU(u, v, 64.0f);
-                float n5 = TileNoiseCPU(u, v, 128.0f);
-                size_t p = static_cast<size_t>(y) * S + x;
-                size_t idx = p * 4;
+                float n1 = TileNoiseCPU(u, v, 8.0f), n2 = TileNoiseCPU(u, v, 16.0f);
+                float n3 = TileNoiseCPU(u, v, 32.0f), n4 = TileNoiseCPU(u, v, 64.0f), n5 = TileNoiseCPU(u, v, 128.0f);
+                size_t p = static_cast<size_t>(y) * S + x, idx = p * 4;
 
-                // Rich forest floor / mossy meadow soil & fine grass thatch
                 float gMix = n1 * 0.30f + n2 * 0.26f + n3 * 0.20f + n4 * 0.14f + n5 * 0.10f;
                 float thatch = TileNoiseCPU(u * 2.0f, v * 0.5f, 64.0f);
                 grassH[p] = gMix * 0.65f + thatch * 0.35f;
-                grass[idx + 0] = ToU8(LerpF(0.06f, 0.20f, gMix) * (0.85f + 0.30f * thatch));
-                grass[idx + 1] = ToU8(LerpF(0.15f, 0.36f, gMix) * (0.85f + 0.30f * thatch));
-                grass[idx + 2] = ToU8(LerpF(0.04f, 0.10f, gMix));
+                grass[idx + 0] = ToU8(LerpF(0.05f, 0.18f, gMix) * (0.85f + 0.30f * thatch));
+                grass[idx + 1] = ToU8(LerpF(0.13f, 0.33f, gMix) * (0.85f + 0.30f * thatch));
+                grass[idx + 2] = ToU8(LerpF(0.03f, 0.085f, gMix));
                 grass[idx + 3] = 255;
 
-                // Crisp stratified alpine granite with micro-fissures
                 float strata = 0.5f + 0.5f * std::sin((v * 8.0f + n1 * 0.85f + n2 * 0.32f) * 6.2831853f);
                 float rRidge = 1.0f - std::fabs(n2 * 2.0f - 1.0f);
                 float crack  = 1.0f - std::fabs(n3 * 2.0f - 1.0f);
                 float rh = n1 * 0.26f + rRidge * rRidge * 0.30f + strata * 0.18f + crack * crack * 0.15f + n4 * 0.07f + n5 * 0.04f;
                 rockH[p] = rh;
                 float crev = SmoothstepF(0.16f, 0.74f, rh);
-                rock[idx + 0] = ToU8(LerpF(0.08f, 0.37f, crev));
-                rock[idx + 1] = ToU8(LerpF(0.078f, 0.34f, crev));
-                rock[idx + 2] = ToU8(LerpF(0.075f, 0.31f, crev));
+                rock[idx + 0] = ToU8(LerpF(0.07f, 0.35f, crev));
+                rock[idx + 1] = ToU8(LerpF(0.068f, 0.32f, crev));
+                rock[idx + 2] = ToU8(LerpF(0.065f, 0.29f, crev));
                 rock[idx + 3] = 255;
 
-                // Deeply furrowed oak/spruce bark with mossy lichen pockets
                 float furrow = 0.5f + 0.5f * std::sin((u * 18.0f + n1 * 1.6f + n2 * 0.5f) * 6.2831853f);
                 float bh = furrow * 0.48f + n2 * 0.22f + n4 * 0.18f + n5 * 0.12f;
                 barkH[p] = bh;
                 float bShade = SmoothstepF(0.15f, 0.82f, bh);
                 float lichen = SmoothstepF(0.76f, 0.88f, n1 * 0.6f + n3 * 0.4f);
-                bark[idx + 0] = ToU8(LerpF(LerpF(0.06f, 0.24f, bShade), 0.16f, lichen * 0.42f));
-                bark[idx + 1] = ToU8(LerpF(LerpF(0.048f, 0.18f, bShade), 0.22f, lichen * 0.42f));
-                bark[idx + 2] = ToU8(LerpF(LerpF(0.036f, 0.12f, bShade), 0.11f, lichen * 0.42f));
+                bark[idx + 0] = ToU8(LerpF(LerpF(0.055f, 0.23f, bShade), 0.15f, lichen * 0.40f));
+                bark[idx + 1] = ToU8(LerpF(LerpF(0.044f, 0.17f, bShade), 0.21f, lichen * 0.40f));
+                bark[idx + 2] = ToU8(LerpF(LerpF(0.032f, 0.11f, bShade), 0.10f, lichen * 0.40f));
                 bark[idx + 3] = 255;
             }
         }
@@ -1795,52 +1868,63 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
         mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 11.0f), 0.0f, true);
     });
 
-    // Thread 2: 1024x1024 CRISP BROADLEAF TWIG CARD (~114 individually veined, normal-mapped serrated leaves!)
+    // Thread 2: 1024x1024 ULTRA-DENSE TINY-LEAF BROADLEAF TWIG CARD (~480 crisp small 32-56px leaves per card!)
+    //           x320 curved 3D shells per hero tree = ~150,000 tiny realistic leaves per tree!
     std::thread tBroad([&]() {
         BotanicalCanvas c(S);
+        // Main slender woody twig
         const int stemPts = 10;
         float sx[stemPts], sy[stemPts];
         for (int k = 0; k < stemPts; ++k)
         {
             float t = static_cast<float>(k) / (stemPts - 1);
-            sx[k] = 512.0f + std::sin(t * 4.0f) * 26.0f;
-            sy[k] = LerpF(996.0f, 110.0f, t);
-            if (k > 0) c.DrawSegment(sx[k - 1], sy[k - 1], sx[k], sy[k], LerpF(9.0f, 2.2f, t), LerpF(7.8f, 1.6f, t),
-                                     0.14f, 0.09f, 0.05f, 0.19f, 0.13f, 0.07f, 0.22f);
+            sx[k] = 512.0f + std::sin(t * 4.2f) * 24.0f;
+            sy[k] = LerpF(1002.0f, 62.0f, t);
+            if (k > 0) c.DrawSegment(sx[k - 1], sy[k - 1], sx[k], sy[k], LerpF(7.2f, 1.8f, t), LerpF(6.2f, 1.2f, t),
+                                     0.13f, 0.085f, 0.045f, 0.17f, 0.12f, 0.06f, 0.22f);
         }
-        for (int b = 0; b < 14; ++b)
+        // 22 fine lateral branchlets x 16 tiny overlapping serrated leaves = 352 leaves!
+        for (int b = 0; b < 22; ++b)
         {
-            float t = LerpF(0.10f, 0.90f, static_cast<float>(b) / 13.0f);
+            float t = LerpF(0.06f, 0.94f, static_cast<float>(b) / 21.0f);
             float side = (b & 1) ? 1.0f : -1.0f;
-            float bx0 = 512.0f + std::sin(t * 4.0f) * 26.0f;
-            float by0 = LerpF(996.0f, 110.0f, t);
-            float bLen = LerpF(350.0f, 130.0f, std::fabs(t - 0.42f) * 1.32f);
-            float bAng = -1.5708f + side * LerpF(0.98f, 0.45f, t);
+            float bx0 = 512.0f + std::sin(t * 4.2f) * 24.0f;
+            float by0 = LerpF(1002.0f, 62.0f, t);
+            float bLen = LerpF(420.0f, 125.0f, std::fabs(t - 0.44f) * 1.40f);
+            float bAng = -1.5708f + side * LerpF(1.04f, 0.42f, t);
             float bx1 = bx0 + std::cos(bAng) * bLen;
             float by1 = by0 + std::sin(bAng) * bLen;
-            c.DrawSegment(bx0, by0, bx1, by1, 4.4f, 1.4f, 0.16f, 0.11f, 0.06f, 0.20f, 0.14f, 0.07f, 0.22f);
+            c.DrawSegment(bx0, by0, bx1, by1, 3.4f, 1.0f, 0.14f, 0.095f, 0.05f, 0.18f, 0.13f, 0.06f, 0.22f);
 
-            for (int l = 0; l < 7; ++l)
+            for (int l = 0; l < 16; ++l)
             {
-                float lt = LerpF(0.18f, 0.98f, static_cast<float>(l) / 6.0f);
-                float lx = LerpF(bx0, bx1, lt);
-                float ly = LerpF(by0, by1, lt);
-                float lSide = (l == 6) ? 0.0f : ((l & 1) ? 1.0f : -1.0f);
+                float lt = LerpF(0.08f, 1.00f, static_cast<float>(l) / 15.0f);
                 float r0 = Hash21CPU(b * 7.3f + l * 1.9f, 1.7f);
                 float r1 = Hash21CPU(b * 3.1f + l * 5.7f, 9.2f);
-                float lAng = bAng + lSide * LerpF(0.52f, 0.96f, r0) + (r1 - 0.5f) * 0.26f;
-                float lLen = LerpF(84.0f, 136.0f, r0) * LerpF(1.06f, 0.76f, lt * 0.45f);
-                float lWid = lLen * LerpF(0.32f, 0.44f, r1);
-                c.DrawLeaf(lx, ly, lAng, lLen, lWid, r0, LerpF(0.74f, 1.20f, r1));
+                float r2 = Hash21CPU(b * 11.7f + l * 3.3f, 4.5f);
+                float lx = LerpF(bx0, bx1, lt) + (r2 - 0.5f) * 26.0f;
+                float ly = LerpF(by0, by1, lt) + (r0 - 0.5f) * 26.0f;
+                float lSide = (l == 15) ? 0.0f : ((l & 1) ? 1.0f : -1.0f);
+                float lAng = bAng + lSide * LerpF(0.45f, 1.08f, r0) + (r1 - 0.5f) * 0.45f;
+                // Much smaller, realistic 6-8cm tree leaves (32-56 px out of 1024 px!)
+                float lLen = LerpF(32.0f, 56.0f, r0) * LerpF(1.06f, 0.78f, lt * 0.40f);
+                float lWid = lLen * LerpF(0.32f, 0.46f, r1);
+                // Layer darker inner leaves first, brighter sunlit leaves on top
+                float bright = LerpF(0.62f, 1.24f, r1);
+                c.DrawLeaf(lx, ly, lAng, lLen, lWid, r0, bright);
             }
         }
-        for (int m = 0; m < 16; ++m)
+        // 128 dense overlapping interior & crown-fill tiny leaves for lush zero-gap foliage!
+        for (int m = 0; m < 128; ++m)
         {
-            float r0 = Hash21CPU(m * 11.3f, 4.1f), r1 = Hash21CPU(m * 5.9f, 8.7f);
-            float lx = 512.0f + (r0 - 0.5f) * 260.0f;
-            float ly = LerpF(820.0f, 108.0f, static_cast<float>(m) / 15.0f);
-            float lAng = -1.5708f + (r1 - 0.5f) * 1.7f;
-            c.DrawLeaf(lx, ly, lAng, LerpF(88.0f, 132.0f, r0), LerpF(34.0f, 52.0f, r1), r1, LerpF(0.82f, 1.24f, r0));
+            float r0 = Hash21CPU(m * 11.3f, 4.1f), r1 = Hash21CPU(m * 5.9f, 8.7f), r2 = Hash21CPU(m * 17.1f, 2.3f);
+            float tY = static_cast<float>(m) / 127.0f;
+            float envW = std::sin(ClampF(tY, 0.04f, 0.96f) * 3.14159f) * 365.0f + 55.0f;
+            float lx = 512.0f + (r0 - 0.5f) * 2.0f * envW;
+            float ly = LerpF(920.0f, 68.0f, tY) + (r2 - 0.5f) * 28.0f;
+            float lAng = -1.5708f + (r1 - 0.5f) * 2.6f;
+            float lLen = LerpF(32.0f, 54.0f, r2);
+            c.DrawLeaf(lx, ly, lAng, lLen, lLen * LerpF(0.34f, 0.46f, r1), r1, LerpF(0.72f, 1.26f, r0));
         }
         std::vector<uint8_t> alb, nrm;
         c.ExportWithDilation(alb, nrm);
@@ -1848,10 +1932,10 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
         mcBroadN = BuildMipChainCPU(S, S, std::move(nrm), 0.0f, true);
     });
 
-    // Thread 3: 1024x1024 CRISP CONIFER SPRUCE FROND CARD (~650 cylindrical normal-mapped pine needles!)
+    // Thread 3: 1024x1024 ULTRA-FINE CONIFER SPRUCE FROND CARD (~1,100 fine normal-mapped needles!)
     std::thread tConif([&]() {
         BotanicalCanvas c(S);
-        c.DrawSegment(512.0f, 995.0f, 512.0f, 65.0f, 8.5f, 1.8f, 0.16f, 0.09f, 0.05f, 0.19f, 0.12f, 0.06f, 0.25f);
+        c.DrawSegment(512.0f, 998.0f, 512.0f, 55.0f, 7.5f, 1.6f, 0.14f, 0.085f, 0.045f, 0.18f, 0.11f, 0.055f, 0.25f);
         auto drawNeedlesAlong = [&](float x0, float y0, float x1, float y1, int count, float nLenBase, float seed) {
             float ang = std::atan2(y1 - y0, x1 - x0);
             for (int i = 0; i < count; ++i)
@@ -1862,29 +1946,29 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
                 {
                     float r0 = Hash21CPU(seed + i * 2.3f, side * 7.1f);
                     float r1 = Hash21CPU(seed + i * 5.1f, side * 3.7f);
-                    float nAng = ang + side * LerpF(0.42f, 0.94f, r0);
-                    float nLen = nLenBase * LerpF(0.68f, 1.18f, r1) * (1.0f - 0.34f * t);
+                    float nAng = ang + side * LerpF(0.38f, 0.96f, r0);
+                    float nLen = nLenBase * LerpF(0.65f, 1.15f, r1) * (1.0f - 0.34f * t);
                     float nx = px + std::cos(nAng) * nLen;
                     float ny = py + std::sin(nAng) * nLen;
-                    float bright = LerpF(0.68f, 1.24f, r0);
-                    c.DrawSegment(px, py, nx, ny, 3.6f, 0.85f,
-                                  0.035f * bright, 0.12f * bright, 0.04f * bright,
-                                  0.11f * bright, 0.32f * bright, 0.085f * bright, LerpF(0.55f, 0.88f, r1));
+                    float bright = LerpF(0.62f, 1.24f, r0);
+                    c.DrawSegment(px, py, nx, ny, 2.5f, 0.65f,
+                                  0.028f * bright, 0.105f * bright, 0.032f * bright,
+                                  0.095f * bright, 0.290f * bright, 0.072f * bright, LerpF(0.58f, 0.90f, r1));
                 }
             }
         };
-        drawNeedlesAlong(512.0f, 960.0f, 512.0f, 60.0f, 60, 78.0f, 1.0f);
-        for (int b = 0; b < 14; ++b)
+        drawNeedlesAlong(512.0f, 970.0f, 512.0f, 52.0f, 88, 62.0f, 1.0f);
+        for (int b = 0; b < 18; ++b)
         {
-            float t = LerpF(0.08f, 0.88f, static_cast<float>(b) / 13.0f);
+            float t = LerpF(0.06f, 0.90f, static_cast<float>(b) / 17.0f);
             float side = (b & 1) ? 1.0f : -1.0f;
-            float bx0 = 512.0f, by0 = LerpF(975.0f, 115.0f, t);
-            float bLen = LerpF(425.0f, 145.0f, std::pow(t, 0.84f));
-            float bAng = -1.5708f + side * LerpF(1.02f, 0.50f, t);
+            float bx0 = 512.0f, by0 = LerpF(980.0f, 95.0f, t);
+            float bLen = LerpF(445.0f, 130.0f, std::pow(t, 0.82f));
+            float bAng = -1.5708f + side * LerpF(1.04f, 0.46f, t);
             float bx1 = bx0 + std::cos(bAng) * bLen;
             float by1 = by0 + std::sin(bAng) * bLen;
-            c.DrawSegment(bx0, by0, bx1, by1, 4.6f, 1.4f, 0.15f, 0.09f, 0.05f, 0.18f, 0.12f, 0.06f, 0.25f);
-            drawNeedlesAlong(bx0, by0, bx1, by1, 19, LerpF(66.0f, 38.0f, t), 20.0f + b * 17.0f);
+            c.DrawSegment(bx0, by0, bx1, by1, 3.8f, 1.1f, 0.14f, 0.085f, 0.045f, 0.17f, 0.11f, 0.055f, 0.25f);
+            drawNeedlesAlong(bx0, by0, bx1, by1, 26, LerpF(52.0f, 30.0f, t), 20.0f + b * 17.0f);
         }
         std::vector<uint8_t> alb, nrm;
         c.ExportWithDilation(alb, nrm);
@@ -1892,35 +1976,32 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
         mcConifN = BuildMipChainCPU(S, S, std::move(nrm), 0.0f, true);
     });
 
-    // Thread 4: 1024x1024 CRISP MULTI-BLADE MEADOW GRASS CARD (~68 normal-mapped arching grass blades!)
+    // Thread 4: 1024x1024 CRISP MULTI-BLADE MEADOW GRASS CARD (~82 normal-mapped arching grass blades!)
     std::thread tGrassCard([&]() {
         BotanicalCanvas c(S);
-        for (int i = 0; i < 68; ++i)
+        for (int i = 0; i < 82; ++i)
         {
-            float r0 = Hash21CPU(i * 3.17f, 1.23f);
-            float r1 = Hash21CPU(i * 7.41f, 5.89f);
-            float r2 = Hash21CPU(i * 2.71f, 9.13f);
-            float bx = LerpF(50.0f, 974.0f, (i + 0.5f) / 68.0f) + (r0 - 0.5f) * 34.0f;
-            float hPx = LerpF(410.0f, 945.0f, r1);
+            float r0 = Hash21CPU(i * 3.17f, 1.23f), r1 = Hash21CPU(i * 7.41f, 5.89f), r2 = Hash21CPU(i * 2.71f, 9.13f);
+            float bx = LerpF(44.0f, 980.0f, (i + 0.5f) / 82.0f) + (r0 - 0.5f) * 32.0f;
+            float hPx = LerpF(400.0f, 955.0f, r1);
             float lean = (r2 - 0.5f) * 380.0f;
-            float wBase = LerpF(11.0f, 21.0f, r0);
-            bool isGolden = (r2 > 0.82f);
-            float br0 = 0.018f, bg0 = 0.058f, bb0 = 0.014f;
-            float br1 = isGolden ? 0.34f : LerpF(0.085f, 0.20f, r0);
-            float bg1 = isGolden ? 0.27f : LerpF(0.24f, 0.36f, r1);
-            float bb1 = isGolden ? 0.052f : 0.044f;
+            float wBase = LerpF(9.5f, 18.0f, r0);
+            bool isGolden = (r2 > 0.84f);
+            float br0 = 0.012f, bg0 = 0.042f, bb0 = 0.010f;
+            float br1 = isGolden ? 0.28f : LerpF(0.065f, 0.165f, r0);
+            float bg1 = isGolden ? 0.22f : LerpF(0.20f,  0.32f, r1);
+            float bb1 = isGolden ? 0.038f : 0.032f;
 
             const int segs = 6;
             float px = bx, py = 1022.0f;
             for (int k = 1; k <= segs; ++k)
             {
-                float t0 = static_cast<float>(k - 1) / segs;
-                float t1 = static_cast<float>(k) / segs;
+                float t0 = static_cast<float>(k - 1) / segs, t1 = static_cast<float>(k) / segs;
                 float nx = bx + lean * t1 * t1;
                 float ny = 1022.0f - hPx * t1 + std::fabs(lean) * 0.15f * t1 * t1;
-                c.DrawSegment(px, py, nx, ny, LerpF(wBase, 1.5f, t0), LerpF(wBase, 0.6f, t1),
+                c.DrawSegment(px, py, nx, ny, LerpF(wBase, 1.3f, t0), LerpF(wBase, 0.5f, t1),
                               LerpF(br0, br1, t0), LerpF(bg0, bg1, t0), LerpF(bb0, bb1, t0),
-                              LerpF(br0, br1, t1), LerpF(bg0, bg1, t1), LerpF(bb0, bb1, t1), LerpF(0.45f, 0.85f, t1));
+                              LerpF(br0, br1, t1), LerpF(bg0, bg1, t1), LerpF(bb0, bb1, t1), LerpF(0.45f, 0.88f, t1));
                 px = nx; py = ny;
             }
         }
@@ -1955,34 +2036,27 @@ static BakedTextures BakeAll1024TexturesParallel(ID3D11Device *dev)
 static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint32_t> &indices)
 {
     const int N = 512;
-    const float span = 270.0f;
-    const float half = span * 0.5f;
+    const float span = 270.0f, half = span * 0.5f;
     verts.resize(static_cast<size_t>(N + 1) * (N + 1));
 
     for (int j = 0; j <= N; ++j)
     {
-        float fz = static_cast<float>(j) / N;
-        float z = -45.0f + fz * span;
+        float fz = static_cast<float>(j) / N, z = -45.0f + fz * span;
         for (int i = 0; i <= N; ++i)
         {
-            float fx = static_cast<float>(i) / N;
-            float x = -half + fx * span;
+            float fx = static_cast<float>(i) / N, x = -half + fx * span;
             float y = TerrainHeightCPU(x, z);
             Vec3 n = TerrainNormalCPU(x, z);
-            float ao = ClampF(0.55f + 0.45f * n.y, 0.35f, 1.0f);
-            float biomeNoise = FbmCPU(x * 0.045f + 2.1f, z * 0.045f + 8.4f, 3);
-
             TerrainVertex &v = verts[static_cast<size_t>(j) * (N + 1) + i];
             v.pos[0] = x; v.pos[1] = y; v.pos[2] = z;
             v.norm[0] = n.x; v.norm[1] = n.y; v.norm[2] = n.z;
             v.uv[0] = fx * 28.0f; v.uv[1] = fz * 28.0f;
-            v.meta[0] = ao; v.meta[1] = biomeNoise;
+            v.meta[0] = ClampF(0.55f + 0.45f * n.y, 0.35f, 1.0f);
+            v.meta[1] = FbmCPU(x * 0.045f + 2.1f, z * 0.045f + 8.4f, 3);
         }
     }
-
     indices.reserve(static_cast<size_t>(N) * N * 6);
     for (int j = 0; j < N; ++j)
-    {
         for (int i = 0; i < N; ++i)
         {
             uint32_t a = static_cast<uint32_t>(j * (N + 1) + i);
@@ -1990,7 +2064,6 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
             indices.push_back(a); indices.push_back(c); indices.push_back(b);
             indices.push_back(b); indices.push_back(c); indices.push_back(d);
         }
-    }
 }
 
 static void BuildBoulderMesh(std::vector<BoulderVertex> &verts, std::vector<uint32_t> &indices)
@@ -2058,8 +2131,7 @@ static void AppendWoodTube(
         float vCoord = static_cast<float>(r) / std::max(1, rings - 1);
         for (int k = 0; k <= radialSegs; ++k)
         {
-            float u = static_cast<float>(k) / radialSegs;
-            float a = u * TAU;
+            float u = static_cast<float>(k) / radialSegs, a = u * TAU;
             Vec3 n = Normalize(side1 * std::cos(a) + side2 * std::sin(a));
             Vec3 p = pts[r] + n * rads[r];
             TreeVertex tv = {};
@@ -2074,7 +2146,6 @@ static void AppendWoodTube(
         }
     }
     for (int r = 0; r < rings - 1; ++r)
-    {
         for (int k = 0; k < radialSegs; ++k)
         {
             uint32_t a = base + r * (radialSegs + 1) + k;
@@ -2082,10 +2153,8 @@ static void AppendWoodTube(
             indices.push_back(a); indices.push_back(c); indices.push_back(b);
             indices.push_back(b); indices.push_back(c); indices.push_back(d);
         }
-    }
 }
 
-// Curved 3D domed leaf-cluster shell (9 verts, 8 tris when highDetail=true, 6 verts/4 tris for far LOD)
 static void AppendDomedFoliageCluster(
     std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices,
     Vec3 origin, Vec3 dir, Vec3 upHint, float len, float halfW, float droop, float vFold,
@@ -2115,10 +2184,9 @@ static void AppendDomedFoliageCluster(
             TreeVertex tv = {};
             tv.pos[0] = p.x; tv.pos[1] = p.y; tv.pos[2] = p.z;
             tv.norm[0] = n.x; tv.norm[1] = n.y; tv.norm[2] = n.z;
-            tv.uv[0] = uCol[col];
-            tv.uv[1] = 1.0f - t;
+            tv.uv[0] = uCol[col]; tv.uv[1] = 1.0f - t;
             tv.part[0] = partKind;
-            tv.part[1] = ClampF(aoBase + 0.22f * t, 0.22f, 1.0f);
+            tv.part[1] = ClampF(aoBase + 0.22f * t, 0.18f, 1.0f);
             tv.part[2] = 0.22f + 0.78f * t;
             tv.part[3] = ClampF(p.y / maxTreeH, 0.0f, 1.0f);
             verts.push_back(tv);
@@ -2134,19 +2202,13 @@ static void AppendDomedFoliageCluster(
     }
 }
 
-// 1. MULTI-ORDER RECURSIVE BROADLEAF OAK/MAPLE TREE
-//    Hero LOD: 307 real 3D branches (trunk + 5 roots + 18 primary + 72 secondary + 216 tertiary twigs!)
-//              + 320 curved 3D leaf-cluster shells (~35,000 crisp normal-mapped leaves per tree!)
-//    Far  LOD: 54 real 3D branches + 170 leaf-cluster shells (~19,000 leaves per tree!)
 static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
 {
     const float maxH = 8.8f;
     const Vec3 crownCenter = { 0.0f, 5.5f, 0.0f };
     const float GOLDEN = 2.3999632f;
 
-    // Order 0: Sculpted gnarled trunk with organic curve & buttress root flares
-    int trunkRings = heroLod ? 12 : 7;
-    int trunkSegs  = heroLod ? 12 : 7;
+    int trunkRings = heroLod ? 12 : 7, trunkSegs = heroLod ? 12 : 7;
     std::vector<Vec3> trunkPts; std::vector<float> trunkRads;
     for (int r = 0; r < trunkRings; ++r)
     {
@@ -2160,7 +2222,6 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
     }
     AppendWoodTube(verts, indices, trunkPts, trunkRads, trunkSegs, maxH);
 
-    // 5 protruding 3D surface roots anchoring the hero tree into the meadow
     if (heroLod)
     {
         for (int rt = 0; rt < 5; ++rt)
@@ -2173,18 +2234,16 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
         }
     }
 
-    int numPrimary   = heroLod ? 18 : 12;
-    int secPerPrim   = heroLod ? 4  : 3;
-    int tertPerSec   = heroLod ? 3  : 0;
+    int numPrimary = heroLod ? 18 : 12;
+    int secPerPrim = heroLod ? 4  : 3;
+    int tertPerSec = heroLod ? 3  : 0;
 
     for (int b = 0; b < numPrimary; ++b)
     {
         float f = static_cast<float>(b) / std::max(1, numPrimary - 1);
         float yStart = LerpF(2.25f, 5.45f, f);
-        float azim = b * GOLDEN + 0.3f;
-        float elev = LerpF(0.28f, 1.08f, f);
-        float len  = LerpF(3.65f, 1.75f, f * f);
-        float r0   = LerpF(0.16f, 0.068f, f);
+        float azim = b * GOLDEN + 0.3f, elev = LerpF(0.28f, 1.08f, f);
+        float len  = LerpF(3.65f, 1.75f, f * f), r0 = LerpF(0.16f, 0.068f, f);
 
         Vec3 p0 = { std::sin(f * 2.3f) * 0.18f, yStart, std::cos(f * 1.8f) * 0.12f };
         Vec3 dir = Normalize({ std::cos(azim) * std::cos(elev), std::sin(elev), std::sin(azim) * std::cos(elev) });
@@ -2193,7 +2252,6 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
         Vec3 p3 = p0 + dir * len + Vec3{ 0.0f, 0.02f + 0.35f * f, 0.0f };
         AppendWoodTube(verts, indices, { p0, p1, p2, p3 }, { r0, r0 * 0.72f, r0 * 0.44f, 0.022f }, heroLod ? 5 : 4, maxH);
 
-        // Order 2: Secondary curving limbs forking off every primary limb!
         for (int s = 0; s < secPerPrim; ++s)
         {
             float st = LerpF(0.30f, 0.92f, static_cast<float>(s) / std::max(1, secPerPrim - 1));
@@ -2211,7 +2269,6 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
 
             if (heroLod)
             {
-                // Order 3: 3 real 3D tertiary twigs + lush curved leaf clusters at every twig tip!
                 for (int tw = 0; tw < tertPerSec; ++tw)
                 {
                     float twT = LerpF(0.42f, 0.96f, static_cast<float>(tw) / std::max(1, tertPerSec - 1));
@@ -2226,58 +2283,48 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
                     AppendWoodTube(verts, indices, { twOrig, twTip }, { sr0 * 0.42f, 0.008f }, 3, maxH);
 
                     float distC = Length(twTip - crownCenter);
-                    float ao = ClampF(0.26f + distC * 0.16f + (twTip.y - 3.0f) * 0.08f, 0.24f, 0.96f);
+                    float ao = ClampF(0.22f + distC * 0.17f + (twTip.y - 3.0f) * 0.08f, 0.20f, 0.96f);
                     Vec3 upH = Normalize({ (rT - 0.5f) * 0.55f, 1.0f, (rU - 0.5f) * 0.55f });
-                    float cLen = LerpF(1.15f, 1.75f, rT);
-                    AppendDomedFoliageCluster(verts, indices, twOrig + twDir * 0.15f, twDir, upH,
-                                              cLen, cLen * LerpF(0.48f, 0.62f, rU), 0.18f, 0.16f,
+                    float cLen = LerpF(1.20f, 1.85f, rT);
+                    AppendDomedFoliageCluster(verts, indices, twOrig + twDir * 0.12f, twDir, upH,
+                                              cLen, cLen * LerpF(0.50f, 0.66f, rU), 0.18f, 0.16f,
                                               crownCenter, 1.0f, ao, maxH, true);
                 }
-                // Extra cross-angled canopy cluster right on secondary branch tip for full volumetric richness!
                 float rE = Hash21CPU(b * 3.7f + s * 17.3f, 4.4f);
                 Vec3 tipDir = Normalize(sDir + Vec3{ (rE - 0.5f) * 0.4f, 0.28f, (0.5f - rE) * 0.4f });
                 float distC = Length(sp2 - crownCenter);
-                float ao = ClampF(0.32f + distC * 0.16f, 0.28f, 0.98f);
+                float ao = ClampF(0.26f + distC * 0.17f, 0.22f, 0.98f);
                 AppendDomedFoliageCluster(verts, indices, sp1, tipDir, { 0, 1, 0 },
-                                          1.55f, 0.88f, 0.16f, 0.18f, crownCenter, 1.0f, ao, maxH, true);
+                                          1.65f, 0.94f, 0.16f, 0.18f, crownCenter, 1.0f, ao, maxH, true);
             }
             else
             {
-                // Far LOD: 4 large lush leaf-cluster shells around each secondary limb (full silhouette!)
                 for (int c = 0; c < 4; ++c)
                 {
                     float rA = Hash21CPU(b * 13.7f + s * 5.3f + c * 2.9f, 3.1f);
                     float rB = Hash21CPU(b * 5.3f + s * 9.1f + c * 7.7f, 8.3f);
-                    float cAz = sAz + (rA - 0.5f) * 2.2f;
-                    float cEl = LerpF(-0.14f, 0.72f, rB);
+                    float cAz = sAz + (rA - 0.5f) * 2.2f, cEl = LerpF(-0.14f, 0.72f, rB);
                     Vec3 cDir = Normalize({ std::cos(cAz) * std::cos(cEl), std::sin(cEl), std::sin(cAz) * std::cos(cEl) });
                     Vec3 orig = (c < 2) ? sp1 : sp2;
-                    float distC = Length(orig - crownCenter);
-                    float ao = ClampF(0.28f + distC * 0.16f, 0.26f, 0.96f);
+                    float ao = ClampF(0.24f + Length(orig - crownCenter) * 0.17f, 0.22f, 0.96f);
                     AppendDomedFoliageCluster(verts, indices, orig - cDir * 0.2f, cDir, { 0, 1, 0 },
-                                              LerpF(1.55f, 2.20f, rA), 1.02f, 0.20f, 0.18f, crownCenter, 1.0f, ao, maxH, false);
+                                              LerpF(1.60f, 2.25f, rA), 1.06f, 0.20f, 0.18f, crownCenter, 1.0f, ao, maxH, false);
                 }
             }
         }
     }
 
-    // Upper crown apex leafy dome
-    int apexClusters = heroLod ? 18 : 10;
+    int apexClusters = heroLod ? 22 : 10;
     for (int s = 0; s < apexClusters; ++s)
     {
-        float a = s * GOLDEN;
-        float r0 = Hash21CPU(s * 7.1f, 3.3f);
+        float a = s * GOLDEN, r0 = Hash21CPU(s * 7.1f, 3.3f);
         Vec3 cDir = Normalize({ std::cos(a) * LerpF(0.45f, 0.85f, r0), LerpF(0.42f, 0.88f, r0), std::sin(a) * LerpF(0.45f, 0.85f, r0) });
         Vec3 orig = { std::cos(a) * 0.45f, LerpF(5.9f, 7.1f, r0), std::sin(a) * 0.45f };
         AppendDomedFoliageCluster(verts, indices, orig, cDir, { 0, 1, 0 },
-                                  LerpF(1.35f, 1.95f, r0), 0.92f, 0.14f, 0.18f, crownCenter, 1.0f, 0.85f, maxH, heroLod);
+                                  LerpF(1.40f, 2.00f, r0), 0.96f, 0.14f, 0.18f, crownCenter, 1.0f, 0.85f, maxH, heroLod);
     }
 }
 
-// 2. MULTI-ORDER ALPINE SPRUCE / DOUGLAS FIR CONIFER
-//    Hero LOD: 273 real 3D branches (trunk + 68 primary boughs + 204 angled lateral sub-boughs!)
-//              + 260 curved 3D conifer frond shells (~165,000 crisp normal-mapped pine needles/tree!)
-//    Far  LOD: 48 primary boughs + 145 frond shells
 static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
 {
     const float maxH = 9.5f;
@@ -2298,28 +2345,25 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
     for (int w = 0; w < whorls; ++w)
     {
         float f = static_cast<float>(w) / std::max(1, whorls - 1);
-        float yBase = LerpF(1.15f, 8.55f, f);
-        float bLen  = LerpF(2.95f, 0.55f, std::pow(f, 0.80f));
+        float yBase = LerpF(1.15f, 8.55f, f), bLen = LerpF(2.95f, 0.55f, std::pow(f, 0.80f));
         int inWhorl = heroLod ? ((w < 8) ? 5 : 4) : ((w < 6) ? 5 : 4);
-        float aoWhorl = LerpF(0.32f, 0.92f, f);
+        float aoWhorl = LerpF(0.28f, 0.92f, f);
 
         for (int k = 0; k < inWhorl; ++k)
         {
-            float r0 = Hash21CPU(w * 9.7f + k * 3.1f, 2.4f);
-            float r1 = Hash21CPU(w * 4.3f + k * 8.9f, 6.1f);
+            float r0 = Hash21CPU(w * 9.7f + k * 3.1f, 2.4f), r1 = Hash21CPU(w * 4.3f + k * 8.9f, 6.1f);
             float az = (static_cast<float>(k) / inWhorl) * 6.2831853f + w * GOLDEN + (r0 - 0.5f) * 0.26f;
             float droopAng = LerpF(-0.26f, 0.34f, f) + (r1 - 0.5f) * 0.12f;
             Vec3 bDir = Normalize({ std::cos(az) * std::cos(droopAng), std::sin(droopAng), std::sin(az) * std::cos(droopAng) });
 
             Vec3 p0 = { 0.0f, yBase + (r0 - 0.5f) * 0.22f, 0.0f };
             Vec3 p1 = p0 + bDir * (bLen * 0.52f) - Vec3{ 0.0f, 0.16f * (1.0f - f), 0.0f };
-            Vec3 p2 = p0 + bDir * (bLen * 0.92f) - Vec3{ 0.0f, 0.06f * (1.0f - f), 0.0f }; // upturned spruce tip!
+            Vec3 p2 = p0 + bDir * (bLen * 0.92f) - Vec3{ 0.0f, 0.06f * (1.0f - f), 0.0f };
             float br0 = 0.068f * (1.0f - 0.55f * f);
 
             if (heroLod || w < 7)
                 AppendWoodTube(verts, indices, { p0, p1, p2 }, { br0, br0 * 0.58f, 0.012f }, 4, maxH);
 
-            // Hero LOD: 3 angled 3D lateral sub-boughs + multi-layered feathery frond clusters per bough!
             if (heroLod)
             {
                 for (int sb = 0; sb < 3; ++sb)
@@ -2335,20 +2379,19 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
                     {
                         Vec3 tiltUp = Normalize({ -std::sin(sAz) * 0.35f, 0.94f, std::cos(sAz) * 0.35f });
                         AppendDomedFoliageCluster(verts, indices, so, sDir, tiltUp,
-                                                  sLen * 1.45f, sLen * 0.65f, 0.16f, 0.10f,
+                                                  sLen * 1.48f, sLen * 0.68f, 0.16f, 0.10f,
                                                   crownCenter, 2.0f, aoWhorl + 0.06f, maxH, true);
                     }
                 }
             }
-            // Main drooping frond spray + crossed angled upper spray
             AppendDomedFoliageCluster(verts, indices, p0, bDir, { 0, 1, 0 },
-                                      bLen * 1.15f, bLen * 0.44f, 0.32f * (1.0f - 0.65f * f), 0.14f,
+                                      bLen * 1.15f, bLen * 0.46f, 0.32f * (1.0f - 0.65f * f), 0.14f,
                                       crownCenter, 2.0f, aoWhorl, maxH, heroLod);
             if (w < whorls - 3)
             {
                 Vec3 sideUp = Normalize({ -std::sin(az) * 0.44f, 0.90f, std::cos(az) * 0.44f });
                 AppendDomedFoliageCluster(verts, indices, p0 + bDir * (bLen * 0.22f), Normalize(bDir + Vec3{ 0, 0.16f, 0 }),
-                                          sideUp, bLen * 0.90f, bLen * 0.38f, 0.20f * (1.0f - 0.6f * f), -0.10f,
+                                          sideUp, bLen * 0.92f, bLen * 0.40f, 0.20f * (1.0f - 0.6f * f), -0.10f,
                                           crownCenter, 2.0f, aoWhorl + 0.08f, maxH, heroLod);
             }
         }
@@ -2361,15 +2404,13 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
     }
 }
 
-// 3. NEAR HERO 3D GRASS CLUMP (9 curved V-creased 3D blades + occasional golden meadow seed stalk!)
 static void BuildNearGrassClumpMesh(std::vector<GrassVertex> &verts, std::vector<uint32_t> &indices)
 {
     const float TAU = 6.2831853f;
     const int blades = 9;
     for (int b = 0; b < blades; ++b)
     {
-        float r0 = Hash21CPU(b * 4.13f, 2.71f);
-        float r1 = Hash21CPU(b * 8.37f, 6.19f);
+        float r0 = Hash21CPU(b * 4.13f, 2.71f), r1 = Hash21CPU(b * 8.37f, 6.19f);
         float ang = (static_cast<float>(b) / blades) * TAU + (r0 - 0.5f) * 0.45f;
         float ca = std::cos(ang), sa = std::sin(ang);
         float radialOff = (b == 0) ? 0.0f : LerpF(0.035f, 0.15f, r1);
@@ -2385,7 +2426,6 @@ static void BuildNearGrassClumpMesh(std::vector<GrassVertex> &verts, std::vector
         const float tLvl[3] = {  0.00f, 0.42f, 0.80f };
 
         for (int r = 0; r < 3; ++r)
-        {
             for (int side = -1; side <= 1; side += 2)
             {
                 GrassVertex gv = {};
@@ -2398,14 +2438,10 @@ static void BuildNearGrassClumpMesh(std::vector<GrassVertex> &verts, std::vector
                 gv.meta[0] = tLvl[r]; gv.meta[1] = isStalk;
                 verts.push_back(gv);
             }
-        }
         GrassVertex tip = {};
-        tip.pos[0] = ox + splay * 1.15f * ca;
-        tip.pos[1] = 0.64f * hScale;
-        tip.pos[2] = oz + splay * 1.15f * sa;
+        tip.pos[0] = ox + splay * 1.15f * ca; tip.pos[1] = 0.64f * hScale; tip.pos[2] = oz + splay * 1.15f * sa;
         tip.norm[0] = ca * 0.34f; tip.norm[1] = 0.93f; tip.norm[2] = sa * 0.34f;
-        tip.uv[0] = 0.5f; tip.uv[1] = 1.0f;
-        tip.meta[0] = 1.0f; tip.meta[1] = isStalk;
+        tip.uv[0] = 0.5f; tip.uv[1] = 1.0f; tip.meta[0] = 1.0f; tip.meta[1] = isStalk;
         verts.push_back(tip);
 
         indices.push_back(base + 0); indices.push_back(base + 2); indices.push_back(base + 1);
@@ -2416,7 +2452,6 @@ static void BuildNearGrassClumpMesh(std::vector<GrassVertex> &verts, std::vector
     }
 }
 
-// 4. MID / FAR DENSE MEADOW GRASS CARD CLUMP (3 crossed arched 1024x1024 normal-mapped cards!)
 static void BuildMidGrassCardMesh(std::vector<GrassVertex> &verts, std::vector<uint32_t> &indices)
 {
     const float PI = 3.14159265f;
@@ -2428,18 +2463,13 @@ static void BuildMidGrassCardMesh(std::vector<GrassVertex> &verts, std::vector<u
         const float w = 0.56f, h = 0.74f;
         for (int row = 0; row < 2; ++row)
         {
-            float t = static_cast<float>(row);
-            float y = (row == 0) ? -0.06f : h;
-            float arch = (row == 1) ? 0.14f : 0.0f;
+            float t = static_cast<float>(row), y = (row == 0) ? -0.06f : h, arch = (row == 1) ? 0.14f : 0.0f;
             for (int side = -1; side <= 1; side += 2)
             {
                 GrassVertex gv = {};
-                gv.pos[0] = side * w * ca - arch * sa;
-                gv.pos[1] = y;
-                gv.pos[2] = side * w * sa + arch * ca;
+                gv.pos[0] = side * w * ca - arch * sa; gv.pos[1] = y; gv.pos[2] = side * w * sa + arch * ca;
                 gv.norm[0] = -sa * 0.34f; gv.norm[1] = 0.94f; gv.norm[2] = ca * 0.34f;
-                gv.uv[0] = (side < 0) ? 0.0f : 1.0f;
-                gv.uv[1] = 1.0f - t;
+                gv.uv[0] = (side < 0) ? 0.0f : 1.0f; gv.uv[1] = 1.0f - t;
                 gv.meta[0] = t; gv.meta[1] = 0.0f;
                 verts.push_back(gv);
             }
@@ -2457,10 +2487,7 @@ static void BuildWaterMesh(std::vector<Vec3> &verts, std::vector<uint32_t> &indi
     {
         float z = -42.0f + (static_cast<float>(j) / N) * 240.0f;
         for (int i = 0; i <= N; ++i)
-        {
-            float x = -90.0f + (static_cast<float>(i) / N) * 180.0f;
-            verts[static_cast<size_t>(j) * (N + 1) + i] = { x, 0.0f, z };
-        }
+            verts[static_cast<size_t>(j) * (N + 1) + i] = { -90.0f + (static_cast<float>(i) / N) * 180.0f, 0.0f, z };
     }
     for (int j = 0; j < N; ++j)
         for (int i = 0; i < N; ++i)
@@ -2485,7 +2512,6 @@ static SceneInstances GenerateSceneInstances()
     SceneInstances sc;
     const float camX = -3.0f, camZ = -24.0f;
 
-    // 1. Hand-placed Hero Foreground Trees (10-22m away -> show off 307 real 3D branches & ~35,000 normal-mapped leaves!)
     struct HeroSpec { float x, z, scale, tint; bool isBroad; };
     const HeroSpec heroes[] = {
         { -13.0f, -12.5f, 1.28f, 0.84f, true  },
@@ -2508,17 +2534,14 @@ static SceneInstances GenerateSceneInstances()
         else                   sc.conifHero.push_back(ti);
     }
 
-    // 2. Multi-Species 2-LOD Forest (~3,300 trees: Hero 307-branch within 62m, Detailed Far LOD 62-165m!)
     sc.broadHero.reserve(450); sc.broadFar.reserve(1150);
     sc.conifHero.reserve(500); sc.conifFar.reserve(1450);
     for (int gz = -18; gz <= 96; ++gz)
     {
         for (int gx = -56; gx <= 56; ++gx)
         {
-            float r0 = Hash21CPU(gx * 1.13f, gz * 1.71f);
-            float r1 = Hash21CPU(gx * 2.31f + 9.0f, gz * 1.37f + 4.0f);
-            float x = gx * 2.30f + (r0 - 0.5f) * 2.0f;
-            float z = gz * 2.30f + (r1 - 0.5f) * 2.0f;
+            float r0 = Hash21CPU(gx * 1.13f, gz * 1.71f), r1 = Hash21CPU(gx * 2.31f + 9.0f, gz * 1.37f + 4.0f);
+            float x = gx * 2.30f + (r0 - 0.5f) * 2.0f, z = gz * 2.30f + (r1 - 0.5f) * 2.0f;
 
             float dCam = std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ));
             if (dCam < 16.5f) continue;
@@ -2526,35 +2549,24 @@ static SceneInstances GenerateSceneInstances()
 
             float y = TerrainHeightCPU(x, z);
             if (y < 0.70f || y > 17.5f) continue;
-            Vec3 n = TerrainNormalCPU(x, z);
-            if (n.y < 0.70f) continue;
+            if (TerrainNormalCPU(x, z).y < 0.70f) continue;
 
             float grove = FbmCPU(x * 0.052f + 7.2f, z * 0.052f + 3.1f, 3);
-            if (grove < 0.42f) continue;
-            if (Hash21CPU(x * 0.73f, z * 0.91f) > SmoothstepF(0.42f, 0.68f, grove) * 0.86f) continue;
+            if (grove < 0.42f || Hash21CPU(x * 0.73f, z * 0.91f) > SmoothstepF(0.42f, 0.68f, grove) * 0.86f) continue;
 
-            float broadProb = SmoothstepF(12.0f, 3.0f, y) * 0.68f + 0.14f;
-            bool isBroad = Hash21CPU(x * 1.91f + 3.0f, z * 2.47f + 5.0f) < broadProb;
-            float scVal = LerpF(0.76f, 1.44f, Hash21CPU(x + 19.0f, z + 3.0f));
+            bool isBroad = Hash21CPU(x * 1.91f + 3.0f, z * 2.47f + 5.0f) < (SmoothstepF(12.0f, 3.0f, y) * 0.68f + 0.14f);
             TreeInstance inst = {};
-            inst.posScale[0] = x; inst.posScale[1] = y - 0.15f; inst.posScale[2] = z; inst.posScale[3] = scVal;
-            inst.rotTint[0]  = r0 * 6.2831853f;
-            inst.rotTint[1]  = LerpF(0.88f, 1.22f, r1);
-            inst.rotTint[2]  = Hash21CPU(x * 0.31f + 4.0f, z * 0.31f + 8.0f);
-            inst.rotTint[3]  = r1 * 6.2831853f;
+            inst.posScale[0] = x; inst.posScale[1] = y - 0.15f; inst.posScale[2] = z;
+            inst.posScale[3] = LerpF(0.76f, 1.44f, Hash21CPU(x + 19.0f, z + 3.0f));
+            inst.rotTint[0]  = r0 * 6.2831853f; inst.rotTint[1] = LerpF(0.88f, 1.22f, r1);
+            inst.rotTint[2]  = Hash21CPU(x * 0.31f + 4.0f, z * 0.31f + 8.0f); inst.rotTint[3] = r1 * 6.2831853f;
 
             bool isNear = (dCam < 62.0f);
-            if (isBroad) {
-                if (isNear && sc.broadHero.size() < 420)      sc.broadHero.push_back(inst);
-                else if (!isNear && sc.broadFar.size() < 1100) sc.broadFar.push_back(inst);
-            } else {
-                if (isNear && sc.conifHero.size() < 460)      sc.conifHero.push_back(inst);
-                else if (!isNear && sc.conifFar.size() < 1400) sc.conifFar.push_back(inst);
-            }
+            if (isBroad) { if (isNear && sc.broadHero.size() < 420) sc.broadHero.push_back(inst); else if (!isNear && sc.broadFar.size() < 1100) sc.broadFar.push_back(inst); }
+            else         { if (isNear && sc.conifHero.size() < 460) sc.conifHero.push_back(inst); else if (!isNear && sc.conifFar.size() < 1400) sc.conifFar.push_back(inst); }
         }
     }
 
-    // 3. Sculpted Mossy Granite Boulders (~700 boulders)
     sc.boulders.reserve(720);
     for (int gz = -22; gz <= 75; ++gz)
     {
@@ -2563,60 +2575,44 @@ static SceneInstances GenerateSceneInstances()
             float r0 = Hash21CPU(gx * 3.11f + 1.7f, gz * 2.19f + 4.3f);
             if (r0 < 0.85f) continue;
             float r1 = Hash21CPU(gx * 1.73f + 8.1f, gz * 4.07f + 2.9f);
-            float x = gx * 2.2f + (r0 - 0.5f) * 2.0f;
-            float z = gz * 2.2f + (r1 - 0.5f) * 2.0f;
-            float dCam = std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ));
-            if (dCam < 5.5f) continue;
-
+            float x = gx * 2.2f + (r0 - 0.5f) * 2.0f, z = gz * 2.2f + (r1 - 0.5f) * 2.0f;
+            if (std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ)) < 5.5f) continue;
             float y = TerrainHeightCPU(x, z);
             if (y < -0.45f || y > 18.0f) continue;
-            Vec3 n = TerrainNormalCPU(x, z);
             bool nearShore = (y > -0.45f && y < 1.6f);
-            if (!nearShore && n.y > 0.86f && r1 < 0.65f) continue;
+            if (!nearShore && TerrainNormalCPU(x, z).y > 0.86f && r1 < 0.65f) continue;
 
             float bScale = LerpF(0.45f, nearShore ? 1.85f : 2.35f, Hash21CPU(x * 0.9f, z * 1.3f));
             BoulderInstance bi = {};
             bi.posScale[0] = x; bi.posScale[1] = y - bScale * 0.24f; bi.posScale[2] = z; bi.posScale[3] = bScale;
-            bi.rotTint[0]  = r0 * 6.2831853f;
-            bi.rotTint[1]  = (r1 - 0.5f) * 0.55f;
-            bi.rotTint[2]  = (y > 0.35f) ? LerpF(0.35f, 0.95f, r1) : 0.08f;
-            bi.rotTint[3]  = Hash21CPU(x + 3.0f, z + 11.0f);
+            bi.rotTint[0]  = r0 * 6.2831853f; bi.rotTint[1] = (r1 - 0.5f) * 0.55f;
+            bi.rotTint[2]  = (y > 0.35f) ? LerpF(0.35f, 0.95f, r1) : 0.08f; bi.rotTint[3] = Hash21CPU(x + 3.0f, z + 11.0f);
             sc.boulders.push_back(bi);
             if (sc.boulders.size() >= 700) break;
         }
         if (sc.boulders.size() >= 700) break;
     }
 
-    // 4. ULTRA-DENSE NEAR 3D GRASS CLUMPS (135,000 clumps x 9 curved 3D blades = 1.21M foreground 3D blades!)
+    // 135,000 Foreground 9-Blade 3D Grass Clumps (also cast shadows into Cascade 0!)
     sc.nearGrass.reserve(140000);
     const float cellNear = 0.132f;
     for (int gz = -90; gz <= 245; ++gz)
     {
         for (int gx = -240; gx <= 240; ++gx)
         {
-            float r0 = Hash21CPU(gx * 0.87f + 1.3f, gz * 1.29f + 2.7f);
-            float r1 = Hash21CPU(gx * 1.63f + 5.1f, gz * 0.93f + 7.9f);
+            float r0 = Hash21CPU(gx * 0.87f + 1.3f, gz * 1.29f + 2.7f), r1 = Hash21CPU(gx * 1.63f + 5.1f, gz * 0.93f + 7.9f);
             float x = camX + gx * cellNear + (r0 - 0.5f) * cellNear * 0.95f;
             float z = camZ + gz * cellNear + (r1 - 0.5f) * cellNear * 0.95f;
-
-            float dx = x - camX, dz = z - camZ;
-            float d2 = dx * dx + dz * dz;
+            float dx = x - camX, dz = z - camZ, d2 = dx * dx + dz * dz;
             if (d2 > 31.0f * 31.0f || dz < -6.5f) continue;
-
-            float dist = std::sqrt(d2);
-            float keepProb = SmoothstepF(31.5f, 14.0f, dist) * 0.96f;
-            if (Hash21CPU(x * 7.13f, z * 5.91f) > keepProb) continue;
-
+            if (Hash21CPU(x * 7.13f, z * 5.91f) > SmoothstepF(31.5f, 14.0f, std::sqrt(d2)) * 0.96f) continue;
             float y = TerrainHeightCPU(x, z);
-            if (y < 0.30f || y > 11.5f) continue;
-            Vec3 n = TerrainNormalCPU(x, z);
-            if (n.y < 0.74f) continue;
+            if (y < 0.30f || y > 11.5f || TerrainNormalCPU(x, z).y < 0.74f) continue;
 
-            float clumpSc = LerpF(0.68f, 1.48f, Hash21CPU(x * 2.1f + 11.0f, z * 2.3f + 29.0f));
             GrassInstance gi = {};
-            gi.posScale[0] = x; gi.posScale[1] = y - 0.03f; gi.posScale[2] = z; gi.posScale[3] = clumpSc;
-            gi.rotTint[0]  = r0 * 6.2831853f;
-            gi.rotTint[1]  = r1;
+            gi.posScale[0] = x; gi.posScale[1] = y - 0.03f; gi.posScale[2] = z;
+            gi.posScale[3] = LerpF(0.68f, 1.48f, Hash21CPU(x * 2.1f + 11.0f, z * 2.3f + 29.0f));
+            gi.rotTint[0]  = r0 * 6.2831853f; gi.rotTint[1] = r1;
             gi.rotTint[2]  = SmoothstepF(0.32f, 0.86f, FbmCPU(x * 0.11f + 4.0f, z * 0.11f + 9.0f, 2));
             gi.rotTint[3]  = r1 * 6.2831853f;
             sc.nearGrass.push_back(gi);
@@ -2625,35 +2621,27 @@ static SceneInstances GenerateSceneInstances()
         if (sc.nearGrass.size() >= 135000) break;
     }
 
-    // 5. MID-RANGE DENSE NORMAL-MAPPED MEADOW GRASS CARDS (165,000 clumps covering 14-76m!)
+    // 165,000 Mid-Range Normal-Mapped Meadow Clumps
     sc.midGrass.reserve(170000);
     const float cellMid = 0.39f;
     for (int gz = -20; gz <= 245; ++gz)
     {
         for (int gx = -185; gx <= 185; ++gx)
         {
-            float r0 = Hash21CPU(gx * 1.41f + 3.1f, gz * 0.97f + 6.3f);
-            float r1 = Hash21CPU(gx * 0.79f + 8.7f, gz * 1.53f + 1.9f);
+            float r0 = Hash21CPU(gx * 1.41f + 3.1f, gz * 0.97f + 6.3f), r1 = Hash21CPU(gx * 0.79f + 8.7f, gz * 1.53f + 1.9f);
             float x = camX + gx * cellMid + (r0 - 0.5f) * cellMid * 0.92f;
             float z = camZ + gz * cellMid + (r1 - 0.5f) * cellMid * 0.92f;
-
-            float dx = x - camX, dz = z - camZ;
-            float dist = std::sqrt(dx * dx + dz * dz);
+            float dist = std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ));
             if (dist < 13.0f || dist > 76.0f) continue;
-
             float keepProb = SmoothstepF(13.0f, 21.0f, dist) * SmoothstepF(76.0f, 34.0f, dist) * 0.94f + 0.06f;
             if (Hash21CPU(x * 3.71f, z * 4.19f) > keepProb) continue;
-
             float y = TerrainHeightCPU(x, z);
-            if (y < 0.30f || y > 13.0f) continue;
-            Vec3 n = TerrainNormalCPU(x, z);
-            if (n.y < 0.72f) continue;
+            if (y < 0.30f || y > 13.0f || TerrainNormalCPU(x, z).y < 0.72f) continue;
 
-            float scVal = LerpF(0.86f, 1.65f, Hash21CPU(x + 17.0f, z + 23.0f));
             GrassInstance gi = {};
-            gi.posScale[0] = x; gi.posScale[1] = y - 0.04f; gi.posScale[2] = z; gi.posScale[3] = scVal;
-            gi.rotTint[0]  = r0 * 6.2831853f;
-            gi.rotTint[1]  = r1;
+            gi.posScale[0] = x; gi.posScale[1] = y - 0.04f; gi.posScale[2] = z;
+            gi.posScale[3] = LerpF(0.86f, 1.65f, Hash21CPU(x + 17.0f, z + 23.0f));
+            gi.rotTint[0]  = r0 * 6.2831853f; gi.rotTint[1] = r1;
             gi.rotTint[2]  = SmoothstepF(0.32f, 0.86f, FbmCPU(x * 0.09f + 4.0f, z * 0.09f + 9.0f, 2));
             gi.rotTint[3]  = r1 * 6.2831853f;
             sc.midGrass.push_back(gi);
@@ -2662,32 +2650,25 @@ static SceneInstances GenerateSceneInstances()
         if (sc.midGrass.size() >= 165000) break;
     }
 
-    // 6. FAR HILLSIDE DETAILED MEADOW GRASS CARDS (120,000 lush normal-mapped clumps covering 60-150m!)
+    // 120,000 Far Hillside Normal-Mapped Meadow Clumps
     sc.farGrass.reserve(125000);
     const float cellFar = 0.85f;
     for (int gz = 40; gz <= 220; ++gz)
     {
         for (int gx = -145; gx <= 145; ++gx)
         {
-            float r0 = Hash21CPU(gx * 2.17f + 4.3f, gz * 1.31f + 9.1f);
-            float r1 = Hash21CPU(gx * 1.07f + 6.7f, gz * 2.43f + 2.3f);
+            float r0 = Hash21CPU(gx * 2.17f + 4.3f, gz * 1.31f + 9.1f), r1 = Hash21CPU(gx * 1.07f + 6.7f, gz * 2.43f + 2.3f);
             float x = camX + gx * cellFar + (r0 - 0.5f) * cellFar * 0.90f;
             float z = camZ + gz * cellFar + (r1 - 0.5f) * cellFar * 0.90f;
-
-            float dx = x - camX, dz = z - camZ;
-            float dist = std::sqrt(dx * dx + dz * dz);
+            float dist = std::sqrt((x - camX) * (x - camX) + (z - camZ) * (z - camZ));
             if (dist < 60.0f || dist > 152.0f) continue;
-
             float y = TerrainHeightCPU(x, z);
-            if (y < 0.35f || y > 14.5f) continue;
-            Vec3 n = TerrainNormalCPU(x, z);
-            if (n.y < 0.70f) continue;
+            if (y < 0.35f || y > 14.5f || TerrainNormalCPU(x, z).y < 0.70f) continue;
 
-            float scVal = LerpF(1.35f, 2.35f, Hash21CPU(x + 31.0f, z + 13.0f));
             GrassInstance gi = {};
-            gi.posScale[0] = x; gi.posScale[1] = y - 0.06f; gi.posScale[2] = z; gi.posScale[3] = scVal;
-            gi.rotTint[0]  = r0 * 6.2831853f;
-            gi.rotTint[1]  = r1;
+            gi.posScale[0] = x; gi.posScale[1] = y - 0.06f; gi.posScale[2] = z;
+            gi.posScale[3] = LerpF(1.35f, 2.35f, Hash21CPU(x + 31.0f, z + 13.0f));
+            gi.rotTint[0]  = r0 * 6.2831853f; gi.rotTint[1] = r1;
             gi.rotTint[2]  = SmoothstepF(0.32f, 0.86f, FbmCPU(x * 0.08f + 4.0f, z * 0.08f + 9.0f, 2));
             gi.rotTint[3]  = r1 * 6.2831853f;
             sc.farGrass.push_back(gi);
@@ -2709,9 +2690,7 @@ static void EnableNativeDpiAwareness()
     {
         using SetDpiCtxFn = BOOL(WINAPI *)(DPI_AWARENESS_CONTEXT);
         if (auto fn = reinterpret_cast<SetDpiCtxFn>(GetProcAddress(hUser32, "SetProcessDpiAwarenessContext")))
-        {
             if (fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return;
-        }
     }
     SetProcessDPIAware();
 }
@@ -2726,10 +2705,10 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[256];
     std::swprintf(
         buf, 256,
-        L"QD-OLED 3D HDR Landscape [%s%s | %s | Q:%s | TAA:%s | Bloom:%s] - Home:ReShade F11:FS Space:Pause C:Cam 1-3:Light T:TAA B:Bloom Q:Qual",
+        L"QD-OLED 3D HDR Landscape [%s%s | %s | Q:%s | TAA:%s | AO:%s | Bloom:%s] - Home:ReShade F11:FS Space:Pause C:Cam 1-3:Light T:TAA O:AO B:Bloom Q:Qual",
         CameraLabel(st.cameraMode), st.paused ? L"(Paused)" : L"",
         LightingLabel(st.lightingMode), QualityLabel(st.qualityMode),
-        st.enableTaa ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF");
+        st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -2743,10 +2722,8 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
             GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi))
         {
             SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-            SetWindowPos(hwnd, HWND_TOP,
-                         mi.rcMonitor.left, mi.rcMonitor.top,
-                         mi.rcMonitor.right - mi.rcMonitor.left,
-                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
                          SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
             st.isFullscreen = true;
         }
@@ -2755,8 +2732,7 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
     {
         SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(hwnd, &st.savedPlacement);
-        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         st.isFullscreen = false;
     }
 }
@@ -2766,9 +2742,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg)
     {
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_SIZE:
         if (st && wParam != SIZE_MINIMIZED)
         {
@@ -2787,6 +2761,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
             if (wParam == '3')      { st->lightingMode = 2; st->titleDirty = true; return 0; }
             if (wParam == 'T')      { st->enableTaa = !st->enableTaa; st->titleDirty = true; return 0; }
+            if (wParam == 'O')      { st->enableAo = !st->enableAo; st->titleDirty = true; return 0; }
             if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->titleDirty = true; return 0; }
             if (wParam == 'Q')      { st->qualityMode = (st->qualityMode + 1) % 3; st->titleDirty = true; return 0; }
         }
@@ -2812,6 +2787,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc)  cfg.quality = argv[++i];
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
+        else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
         else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--height") == 0 && i + 1 < argc)   cfg.height = std::atoi(argv[++i]);
@@ -2827,7 +2803,6 @@ static HostConfig ParseArgs(int argc, char **argv)
     }
     else
     {
-        // Render at full native-DPI monitor resolution (92% windowed without 1080p cap; F11 for 1:1 fullscreen!)
         int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
         if (cfg.width <= 0)  cfg.width  = std::max(1280, (sw * 92) / 100);
         if (cfg.height <= 0) cfg.height = std::max(720,  (sh * 90) / 100);
@@ -2861,10 +2836,8 @@ static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFl
 {
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = static_cast<UINT>(data.size() * sizeof(T));
-    bd.Usage = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags = bindFlags;
-    D3D11_SUBRESOURCE_DATA sd = {};
-    sd.pSysMem = data.data();
+    bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = bindFlags;
+    D3D11_SUBRESOURCE_DATA sd = {}; sd.pSysMem = data.data();
     ComPtr<ID3D11Buffer> buf;
     dev->CreateBuffer(&bd, &sd, &buf);
     return buf;
@@ -2874,8 +2847,7 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
 {
     const float TAU = 6.2831853f;
     float baseX = -3.0f, baseZ = -24.0f;
-    float groundY = TerrainHeightCPU(baseX, baseZ);
-    float eyeY = std::max(groundY + 2.35f, 4.6f);
+    float eyeY = std::max(TerrainHeightCPU(baseX, baseZ) + 2.35f, 4.6f);
 
     if (cameraMode == 2)
     {
@@ -2885,8 +2857,7 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
     else if (cameraMode == 1)
     {
         float ph = Fract(timeSec / 12.0f) * TAU;
-        float yaw = std::sin(ph) * 1.10f;
-        float pitch = -0.14f + 0.34f * (0.5f - 0.5f * std::cos(ph));
+        float yaw = std::sin(ph) * 1.10f, pitch = -0.14f + 0.34f * (0.5f - 0.5f * std::cos(ph));
         eye = { baseX + std::sin(ph * 0.5f) * 2.5f, eyeY, baseZ };
         Vec3 dir = { std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) };
         lookAt = eye + dir * 32.0f;
@@ -2894,8 +2865,7 @@ static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt
     else
     {
         float ph = timeSec * (TAU / 8.5f);
-        float yaw = std::sin(ph) * 0.82f;
-        float pitch = -0.02f + 0.07f * std::sin(ph * 2.0f + 0.4f);
+        float yaw = std::sin(ph) * 0.82f, pitch = -0.02f + 0.07f * std::sin(ph * 2.0f + 0.4f);
         eye = { baseX, eyeY, baseZ };
         Vec3 dir = { std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch) };
         lookAt = eye + dir * 32.0f;
@@ -2911,6 +2881,7 @@ int main(int argc, char **argv)
     EnableNativeDpiAwareness();
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part3;
+    std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -2918,29 +2889,33 @@ int main(int argc, char **argv)
         {
             struct Entry { const char *src; const char *name; const char *fn; const char *prof; };
             const Entry entries[] = {
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainShadow", "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainMain",   "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTerrainMain",   "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderShadow", "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderMain",   "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSBoulderMain",   "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTreeShadow",    "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeShadow",    "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTreeMain",      "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeMain",      "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShared",   "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSNearGrassMain", "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",  "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSSky",           "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSky",           "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWaterMain",     "vs_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWaterMain",     "ps_5_0" },
-                { g_PostShadersHLSL,   "Post.hlsl",    "VSFullscreen",    "vs_5_0" },
-                { g_PostShadersHLSL,   "Post.hlsl",    "PSTaaResolve",    "ps_5_0" },
-                { g_PostShadersHLSL,   "Post.hlsl",    "PSBloomExtract",  "ps_5_0" },
-                { g_PostShadersHLSL,   "Post.hlsl",    "PSBloomBlur",     "ps_5_0" },
-                { g_PostShadersHLSL,   "Post.hlsl",    "PSPresent",       "ps_5_0" },
-                { g_FlushL2ShaderHLSL, "FlushL2.hlsl", "CSFlushL2",       "cs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainShadow",      "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainMain",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTerrainMain",        "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderShadow",      "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderMain",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSBoulderMain",        "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTreeShadow",         "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeShadow",         "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTreeMain",           "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTreeMain",           "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShadow",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShared",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSNearGrassMain",      "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",       "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSSky",                "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSky",                "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWaterMain",          "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWaterMain",          "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "VSFullscreen",         "vs_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSAoAndContactShadow", "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSAoBlur",             "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSComposite",          "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSTaaResolve",         "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSBloomExtract",       "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSBloomBlur",          "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSPresent",            "ps_5_0" },
+                { g_FlushL2ShaderHLSL, "FlushL2.hlsl", "CSFlushL2",            "cs_5_0" },
             };
             for (const auto &e : entries)
             {
@@ -2957,11 +2932,11 @@ int main(int argc, char **argv)
     if (cfg.benchMode) { SetEnvironmentVariableA("SHADER_BENCH_AUTO", "1"); DeleteFileA(cfg.doneFile.c_str()); }
     else               { SetEnvironmentVariableA("SHADER_BENCH_AUTO", nullptr); }
 
-    std::printf("[BenchmarkHost] %s  Mode=%s  Res=%dx%d (Native DPI)  Camera=%s  Lighting=%s  Quality=%s  TAA=%s  Bloom=%s\n",
+    std::printf("[BenchmarkHost] %s  Mode=%s  Res=%dx%d (Native DPI)  Camera=%s  Lighting=%s  Quality=%s  TAA=%s  AO=%s  Bloom=%s\n",
                 cfg.benchMode ? "BENCHMARK" : "INTERACTIVE",
                 cfg.mode.c_str(), cfg.width, cfg.height,
                 cfg.camera.c_str(), cfg.lighting.c_str(), cfg.quality.c_str(),
-                cfg.enableTaa ? "ON" : "OFF", cfg.enableBloom ? "ON" : "OFF");
+                cfg.enableTaa ? "ON" : "OFF", cfg.enableAo ? "ON" : "OFF", cfg.enableBloom ? "ON" : "OFF");
     std::fflush(stdout);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
@@ -2991,6 +2966,7 @@ int main(int argc, char **argv)
     winState.qualityMode  = ParseQualityMode(cfg.quality);
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
+    winState.enableAo     = cfg.enableAo;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
     UpdateInteractiveTitle(hwnd, winState);
     ShowWindow(hwnd, SW_SHOW);
@@ -3032,36 +3008,41 @@ int main(int argc, char **argv)
     ComPtr<IDXGISwapChain3> swapChain3;
     if (SUCCEEDED(swapChain1.As(&swapChain3))) swapChain3->SetColorSpace1(colorSpace);
 
-    // --- Compile all 22 Graphics Shaders ---
+    // --- Compile all 26 Graphics Shaders ---
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
-    ComPtr<ID3DBlob> bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
-    ComPtr<ID3DBlob> bVsFs, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow", "vs_5_0", bVsTerSh))     return 20;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",   "vs_5_0", bVsTer))       return 21;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",   "ps_5_0", bPsTer))       return 22;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow", "vs_5_0", bVsBldSh))     return 23;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderMain",   "vs_5_0", bVsBld))       return 24;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSBoulderMain",   "ps_5_0", bPsBld))       return 25;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTreeShadow",    "vs_5_0", bVsTreeSh))    return 26;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTreeShadow",    "ps_5_0", bPsTreeSh))    return 27;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTreeMain",      "vs_5_0", bVsTree))      return 28;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTreeMain",      "ps_5_0", bPsTree))      return 29;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSGrassShared",   "vs_5_0", bVsGrass))     return 30;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSNearGrassMain", "ps_5_0", bPsNearGrass)) return 31;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",  "ps_5_0", bPsMidGrass))  return 32;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",           "vs_5_0", bVsSky))       return 33;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSSky",           "ps_5_0", bPsSky))       return 34;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",     "vs_5_0", bVsWater))     return 35;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",     "ps_5_0", bPsWater))     return 36;
-    if (!CompileShader(g_PostShadersHLSL, "Post.hlsl",  "VSFullscreen",    "vs_5_0", bVsFs))        return 37;
-    if (!CompileShader(g_PostShadersHLSL, "Post.hlsl",  "PSTaaResolve",    "ps_5_0", bPsTaa))       return 38;
-    if (!CompileShader(g_PostShadersHLSL, "Post.hlsl",  "PSBloomExtract",  "ps_5_0", bPsBloomExt))  return 39;
-    if (!CompileShader(g_PostShadersHLSL, "Post.hlsl",  "PSBloomBlur",     "ps_5_0", bPsBloomBlur)) return 40;
-    if (!CompileShader(g_PostShadersHLSL, "Post.hlsl",  "PSPresent",       "ps_5_0", bPsPresent))   return 41;
+    ComPtr<ID3DBlob> bVsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
+    ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow",      "vs_5_0", bVsBldSh))     return 23;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderMain",        "vs_5_0", bVsBld))       return 24;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSBoulderMain",        "ps_5_0", bPsBld))       return 25;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTreeShadow",         "vs_5_0", bVsTreeSh))    return 26;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTreeShadow",         "ps_5_0", bPsTreeSh))    return 27;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTreeMain",           "vs_5_0", bVsTree))      return 28;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTreeMain",           "ps_5_0", bPsTree))      return 29;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSGrassShadow",        "vs_5_0", bVsGrassSh))   return 30;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSGrassShared",        "vs_5_0", bVsGrass))     return 31;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSNearGrassMain",      "ps_5_0", bPsNearGrass)) return 32;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSSky",                "ps_5_0", bPsSky))       return 35;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "VSFullscreen",         "vs_5_0", bVsFs))        return 38;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSAoAndContactShadow", "ps_5_0", bPsAo))        return 39;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSAoBlur",             "ps_5_0", bPsAoBlur))    return 40;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSComposite",          "ps_5_0", bPsComp))      return 41;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSTaaResolve",         "ps_5_0", bPsTaa))       return 42;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSBloomExtract",       "ps_5_0", bPsBloomExt))  return 43;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSBloomBlur",          "ps_5_0", bPsBloomBlur)) return 44;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSPresent",            "ps_5_0", bPsPresent))   return 45;
 
-    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrass, vsSky, vsWater, vsFs;
-    ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater, psTaa, psBloomExt, psBloomBlur, psPresent;
+    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
+    ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater;
+    ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
     device->CreatePixelShader( bPsTer->GetBufferPointer(),       bPsTer->GetBufferSize(),       nullptr, &psTer);
@@ -3072,6 +3053,7 @@ int main(int argc, char **argv)
     device->CreatePixelShader( bPsTreeSh->GetBufferPointer(),    bPsTreeSh->GetBufferSize(),    nullptr, &psTreeSh);
     device->CreateVertexShader(bVsTree->GetBufferPointer(),      bVsTree->GetBufferSize(),      nullptr, &vsTree);
     device->CreatePixelShader( bPsTree->GetBufferPointer(),      bPsTree->GetBufferSize(),      nullptr, &psTree);
+    device->CreateVertexShader(bVsGrassSh->GetBufferPointer(),   bVsGrassSh->GetBufferSize(),   nullptr, &vsGrassSh);
     device->CreateVertexShader(bVsGrass->GetBufferPointer(),     bVsGrass->GetBufferSize(),     nullptr, &vsGrass);
     device->CreatePixelShader( bPsNearGrass->GetBufferPointer(), bPsNearGrass->GetBufferSize(), nullptr, &psNearGrass);
     device->CreatePixelShader( bPsMidGrass->GetBufferPointer(),  bPsMidGrass->GetBufferSize(),  nullptr, &psMidGrass);
@@ -3080,6 +3062,9 @@ int main(int argc, char **argv)
     device->CreateVertexShader(bVsWater->GetBufferPointer(),     bVsWater->GetBufferSize(),     nullptr, &vsWater);
     device->CreatePixelShader( bPsWater->GetBufferPointer(),     bPsWater->GetBufferSize(),     nullptr, &psWater);
     device->CreateVertexShader(bVsFs->GetBufferPointer(),        bVsFs->GetBufferSize(),        nullptr, &vsFs);
+    device->CreatePixelShader( bPsAo->GetBufferPointer(),        bPsAo->GetBufferSize(),        nullptr, &psAo);
+    device->CreatePixelShader( bPsAoBlur->GetBufferPointer(),    bPsAoBlur->GetBufferSize(),    nullptr, &psAoBlur);
+    device->CreatePixelShader( bPsComp->GetBufferPointer(),      bPsComp->GetBufferSize(),      nullptr, &psComp);
     device->CreatePixelShader( bPsTaa->GetBufferPointer(),       bPsTaa->GetBufferSize(),       nullptr, &psTaa);
     device->CreatePixelShader( bPsBloomExt->GetBufferPointer(),  bPsBloomExt->GetBufferSize(),  nullptr, &psBloomExt);
     device->CreatePixelShader( bPsBloomBlur->GetBufferPointer(), bPsBloomBlur->GetBufferSize(), nullptr, &psBloomBlur);
@@ -3125,7 +3110,6 @@ int main(int argc, char **argv)
     device->CreateInputLayout(ilGrassDesc, 6, bVsGrass->GetBufferPointer(), bVsGrass->GetBufferSize(), &ilGrass);
     device->CreateInputLayout(ilWaterDesc, 1, bVsWater->GetBufferPointer(), bVsWater->GetBufferSize(), &ilWater);
 
-    // --- Parallel 1024x1024 Botanical/PBR Texture Baking + High-Poly 3D Geometry ---
     BakedTextures tex = BakeAll1024TexturesParallel(device.Get());
 
     std::vector<TerrainVertex> terV;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV, terI);
@@ -3138,12 +3122,6 @@ int main(int argc, char **argv)
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
     SceneInstances inst = GenerateSceneInstances();
-
-    std::printf("[BenchmarkHost] Built: %zu ter tris | Broadleaf %zu hero (%zu tris) + %zu far | Conifer %zu hero (%zu tris) + %zu far | Grass %zu near + %zu mid + %zu far.\n",
-                terI.size()/3, inst.broadHero.size(), bhI.size()/3, inst.broadFar.size(),
-                inst.conifHero.size(), chI.size()/3, inst.conifFar.size(),
-                inst.nearGrass.size(), inst.midGrass.size(), inst.farGrass.size());
-    std::fflush(stdout);
 
     auto vbTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, terV);
     auto ibTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  terI);
@@ -3172,24 +3150,24 @@ int main(int argc, char **argv)
     auto vbWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, watV);
     auto ibWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  watI);
 
-    // --- 4096x4096 Directional Shadow Map ---
-    const UINT kShadowSize = 4096;
-    ComPtr<ID3D11Texture2D> shadowTex;
-    ComPtr<ID3D11DepthStencilView> shadowDsv;
-    ComPtr<ID3D11ShaderResourceView> shadowSrv;
-    {
+    // --- 2-Cascade Directional Shadow Maps (4096x4096 Near + 2048x2048 Far) ---
+    const UINT kShadowNear = 4096, kShadowFar = 2048;
+    ComPtr<ID3D11Texture2D> shTexNear, shTexFar;
+    ComPtr<ID3D11DepthStencilView> shDsvNear, shDsvFar;
+    ComPtr<ID3D11ShaderResourceView> shSrvNear, shSrvFar;
+    auto createShadowMap = [&](UINT sz, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11DepthStencilView> &d, ComPtr<ID3D11ShaderResourceView> &s) {
         D3D11_TEXTURE2D_DESC sd = {};
-        sd.Width = kShadowSize; sd.Height = kShadowSize; sd.MipLevels = 1; sd.ArraySize = 1;
+        sd.Width = sz; sd.Height = sz; sd.MipLevels = 1; sd.ArraySize = 1;
         sd.Format = DXGI_FORMAT_R32_TYPELESS; sd.SampleDesc.Count = 1;
         sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-        device->CreateTexture2D(&sd, nullptr, &shadowTex);
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = {};
-        dsvd.Format = DXGI_FORMAT_D32_FLOAT; dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        device->CreateDepthStencilView(shadowTex.Get(), &dsvd, &shadowDsv);
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {};
-        srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(shadowTex.Get(), &srvd, &shadowSrv);
-    }
+        device->CreateTexture2D(&sd, nullptr, &t);
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = {}; dsvd.Format = DXGI_FORMAT_D32_FLOAT; dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        device->CreateDepthStencilView(t.Get(), &dsvd, &d);
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {}; srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
+        device->CreateShaderResourceView(t.Get(), &srvd, &s);
+    };
+    createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear);
+    createShadowMap(kShadowFar,  shTexFar,  shDsvFar,  shSrvFar);
 
     // --- Optional 64 MB L2 Cache Flush Compute Pass ---
     ComPtr<ID3D11ComputeShader> csFlushL2;
@@ -3208,26 +3186,25 @@ int main(int argc, char **argv)
             if (SUCCEEDED(device->CreateBuffer(&bd, nullptr, &flushBuf)))
             {
                 D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-                ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-                ud.Buffer.NumElements = 16u * 1024u * 1024u;
+                ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = 16u * 1024u * 1024u;
                 device->CreateUnorderedAccessView(flushBuf.Get(), &ud, &flushUav);
             }
         }
     }
 
-    // --- Resizeable Render Targets ---
-    ComPtr<ID3D11RenderTargetView> bbRtv, sceneRtv, taaRtv[2], bloomRtv[2];
-    ComPtr<ID3D11Texture2D> sceneTex, depthTex, taaTex[2], bloomTex[2];
-    ComPtr<ID3D11ShaderResourceView> sceneSrv, depthSrv, taaSrv[2], bloomSrv[2];
+    // --- Resizeable Render Targets (MRT Direct + Ambient, GTAO/ContactShadow A/B, SceneHDR, Depth, TAA A/B, Bloom A/B) ---
+    ComPtr<ID3D11RenderTargetView> bbRtv, directRtv, ambientRtv, aoRtv[2], sceneRtv, taaRtv[2], bloomRtv[2];
+    ComPtr<ID3D11Texture2D> directTex, ambientTex, aoTex[2], sceneTex, depthTex, taaTex[2], bloomTex[2];
+    ComPtr<ID3D11ShaderResourceView> directSrv, ambientSrv, aoSrv[2], sceneSrv, depthSrv, taaSrv[2], bloomSrv[2];
     ComPtr<ID3D11DepthStencilView> depthDsv, depthDsvRO;
 
     UINT curW = static_cast<UINT>(cfg.width), curH = static_cast<UINT>(cfg.height);
     bool resetTaaHistory = true;
 
-    auto createColorTarget = [&](UINT w, UINT h, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s) -> bool {
+    auto createTarget = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s) -> bool {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = std::max(1u, w); td.Height = std::max(1u, h); td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+        td.Format = fmt; td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(device->CreateTexture2D(&td, nullptr, &t))) return false;
         if (FAILED(device->CreateRenderTargetView(t.Get(), nullptr, &r))) return false;
@@ -3236,20 +3213,27 @@ int main(int argc, char **argv)
     };
 
     auto createTargets = [&](UINT w, UINT h) -> bool {
-        bbRtv.Reset(); sceneRtv.Reset(); sceneSrv.Reset(); sceneTex.Reset();
+        bbRtv.Reset(); directRtv.Reset(); directSrv.Reset(); directTex.Reset();
+        ambientRtv.Reset(); ambientSrv.Reset(); ambientTex.Reset();
+        sceneRtv.Reset(); sceneSrv.Reset(); sceneTex.Reset();
         depthDsv.Reset(); depthDsvRO.Reset(); depthSrv.Reset(); depthTex.Reset();
         for (int k = 0; k < 2; ++k) {
+            aoRtv[k].Reset(); aoSrv[k].Reset(); aoTex[k].Reset();
             taaRtv[k].Reset(); taaSrv[k].Reset(); taaTex[k].Reset();
             bloomRtv[k].Reset(); bloomSrv[k].Reset(); bloomTex[k].Reset();
         }
         ComPtr<ID3D11Texture2D> bb;
         if (FAILED(swapChain1->GetBuffer(0, IID_PPV_ARGS(&bb)))) return false;
         if (FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv))) return false;
-        if (!createColorTarget(w, h, sceneTex, sceneRtv, sceneSrv)) return false;
-        if (!createColorTarget(w, h, taaTex[0], taaRtv[0], taaSrv[0])) return false;
-        if (!createColorTarget(w, h, taaTex[1], taaRtv[1], taaSrv[1])) return false;
-        if (!createColorTarget(w / 4, h / 4, bloomTex[0], bloomRtv[0], bloomSrv[0])) return false;
-        if (!createColorTarget(w / 4, h / 4, bloomTex[1], bloomRtv[1], bloomSrv[1])) return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, directTex,  directRtv,  directSrv))  return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, ambientTex, ambientRtv, ambientSrv)) return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16_FLOAT,       aoTex[0],   aoRtv[0],   aoSrv[0]))   return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16_FLOAT,       aoTex[1],   aoRtv[1],   aoSrv[1]))   return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, sceneTex,   sceneRtv,   sceneSrv))   return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[0],  taaRtv[0],  taaSrv[0]))  return false;
+        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[1],  taaRtv[1],  taaSrv[1]))  return false;
+        if (!createTarget(w / 4, h / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, bloomTex[0], bloomRtv[0], bloomSrv[0])) return false;
+        if (!createTarget(w / 4, h / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, bloomTex[1], bloomRtv[1], bloomSrv[1])) return false;
 
         D3D11_TEXTURE2D_DESC dd = {};
         dd.Width = w; dd.Height = h; dd.MipLevels = 1; dd.ArraySize = 1;
@@ -3257,14 +3241,12 @@ int main(int argc, char **argv)
         dd.Usage = D3D11_USAGE_DEFAULT; dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(device->CreateTexture2D(&dd, nullptr, &depthTex))) return false;
 
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = {};
-        dsvd.Format = DXGI_FORMAT_D32_FLOAT; dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = {}; dsvd.Format = DXGI_FORMAT_D32_FLOAT; dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         if (FAILED(device->CreateDepthStencilView(depthTex.Get(), &dsvd, &depthDsv))) return false;
         dsvd.Flags = D3D11_DSV_READ_ONLY_DEPTH;
         if (FAILED(device->CreateDepthStencilView(depthTex.Get(), &dsvd, &depthDsvRO))) return false;
 
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {};
-        srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {}; srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
         if (FAILED(device->CreateShaderResourceView(depthTex.Get(), &srvd, &depthSrv))) return false;
 
         curW = w; curH = h;
@@ -3287,32 +3269,31 @@ int main(int argc, char **argv)
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_ANISOTROPIC; sd.MaxAnisotropy = 16;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-        sd.MipLODBias = -0.35f; // keep distant foliage & grass razor sharp for TAA supersampling!
-        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        sd.MipLODBias = -0.35f; sd.MaxLOD = D3D11_FLOAT32_MAX;
         device->CreateSamplerState(&sd, &sampAniso);
 
-        sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd = {}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
         device->CreateSamplerState(&sd, &sampLinear);
 
-        sd = {};
-        sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        sd = {}; sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
         sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 1.0f;
         sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL; sd.MaxLOD = D3D11_FLOAT32_MAX;
         device->CreateSamplerState(&sd, &sampShadow);
     }
 
-    ComPtr<ID3D11RasterizerState> rsSolidBack, rsSolidNone, rsShadow;
+    ComPtr<ID3D11RasterizerState> rsSolidBack, rsSolidNone, rsShadowNear, rsShadowFar;
     {
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_BACK; rd.DepthClipEnable = TRUE;
         device->CreateRasterizerState(&rd, &rsSolidBack);
         rd.CullMode = D3D11_CULL_NONE;
         device->CreateRasterizerState(&rd, &rsSolidNone);
-        rd.DepthBias = 45; rd.SlopeScaledDepthBias = 1.5f;
-        device->CreateRasterizerState(&rd, &rsShadow);
+        rd.DepthBias = 22; rd.SlopeScaledDepthBias = 1.25f;
+        device->CreateRasterizerState(&rd, &rsShadowNear);
+        rd.DepthBias = 50; rd.SlopeScaledDepthBias = 1.65f;
+        device->CreateRasterizerState(&rd, &rsShadowFar);
     }
 
     ComPtr<ID3D11DepthStencilState> dsDefault, dsReadOnly, dsDisabled;
@@ -3330,11 +3311,9 @@ int main(int argc, char **argv)
     {
         D3D11_BLEND_DESC bd = {};
         bd.RenderTarget[0].BlendEnable = TRUE;
-        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
         bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
         bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         device->CreateBlendState(&bd, &bsAlpha);
@@ -3360,8 +3339,7 @@ int main(int argc, char **argv)
     const double benchDt = 1.0 / static_cast<double>(cfg.fpsLimit > 0 ? cfg.fpsLimit : 120);
     double animTimeSec = 0.0;
     Mat4 prevViewProjNoJit = {};
-    int lastLightingMode = winState.lightingMode;
-    int lastCameraMode   = winState.cameraMode;
+    int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     int taaWriteIdx = 0;
 
     if (cfg.fpsLimit > 0) timeBeginPeriod(1);
@@ -3397,8 +3375,8 @@ int main(int argc, char **argv)
         {
             winState.needsResize = false;
             context->OMSetRenderTargets(0, nullptr, nullptr);
-            ID3D11ShaderResourceView *nullSrvs[14] = {};
-            context->PSSetShaderResources(0, 14, nullSrvs);
+            ID3D11ShaderResourceView *nullSrvs[15] = {};
+            context->PSSetShaderResources(0, 15, nullSrvs);
             bbRtv.Reset();
             if (SUCCEEDED(swapChain1->ResizeBuffers(0, winState.pendingWidth, winState.pendingHeight, DXGI_FORMAT_UNKNOWN, scFlags)))
             {
@@ -3407,18 +3385,8 @@ int main(int argc, char **argv)
             }
         }
 
-        if (cfg.benchMode && FileExists(cfg.doneFile))
-        {
-            std::printf("[BenchmarkHost] Completion flag detected after %llu frames. Exiting cleanly.\n", (unsigned long long)frameCount);
-            exitCode = 0;
-            break;
-        }
-        if (cfg.timeoutSec > 0 && (GetTickCount64() - startTick) > static_cast<ULONGLONG>(cfg.timeoutSec) * 1000ULL)
-        {
-            std::fprintf(stderr, "[BenchmarkHost] ERROR: Timed out after %d seconds.\n", cfg.timeoutSec);
-            exitCode = 11;
-            break;
-        }
+        if (cfg.benchMode && FileExists(cfg.doneFile)) { exitCode = 0; break; }
+        if (cfg.timeoutSec > 0 && (GetTickCount64() - startTick) > static_cast<ULONGLONG>(cfg.timeoutSec) * 1000ULL) { exitCode = 11; break; }
 
         LARGE_INTEGER curQpc = {};
         QueryPerformanceCounter(&curQpc);
@@ -3427,30 +3395,31 @@ int main(int argc, char **argv)
         if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
         else if (!winState.paused) animTimeSec += realDt;
 
+        // High-contrast rich OLED HDR lighting (crisp sunlit highlights + deep cool shadows!)
         Vec3 sunDir, sunCol, zenith, horizon, fogCol;
-        if (winState.lightingMode == 1)
+        if (winState.lightingMode == 1) // Daylight
         {
-            sunDir  = Normalize({ 0.44f, 0.48f, 0.76f });
-            sunCol  = { 980.0f, 910.0f, 790.0f };
-            zenith  = { 95.0f, 190.0f, 390.0f };
-            horizon = { 295.0f, 345.0f, 415.0f };
-            fogCol  = { 215.0f, 260.0f, 325.0f };
+            sunDir  = Normalize({ 0.44f, 0.46f, 0.77f });
+            sunCol  = { 1120.0f, 1020.0f, 860.0f };
+            zenith  = { 68.0f, 148.0f, 340.0f };
+            horizon = { 210.0f, 260.0f, 340.0f };
+            fogCol  = { 150.0f, 195.0f, 265.0f };
         }
-        else if (winState.lightingMode == 2)
+        else if (winState.lightingMode == 2) // Moonlit Night
         {
             sunDir  = Normalize({ -0.35f, 0.36f, 0.86f });
-            sunCol  = { 115.0f, 150.0f, 220.0f };
-            zenith  = { 0.6f, 1.4f, 3.8f };
-            horizon = { 4.2f, 7.2f, 13.5f };
-            fogCol  = { 3.0f, 5.0f, 9.2f };
+            sunCol  = { 120.0f, 155.0f, 235.0f };
+            zenith  = { 0.4f, 1.0f, 3.0f };
+            horizon = { 2.8f, 5.2f, 10.5f };
+            fogCol  = { 2.2f, 3.8f, 7.5f };
         }
-        else
+        else // Golden Hour Sunset (dramatic warm low sun + deep cool shadow contrast!)
         {
             sunDir  = Normalize({ 0.28f, 0.20f, 0.94f });
-            sunCol  = { 980.0f, 515.0f, 190.0f };
-            zenith  = { 22.0f, 54.0f, 140.0f };
-            horizon = { 345.0f, 168.0f, 70.0f };
-            fogCol  = { 188.0f, 110.0f, 64.0f };
+            sunCol  = { 1150.0f, 575.0f, 195.0f };
+            zenith  = { 18.0f, 48.0f, 138.0f };
+            horizon = { 310.0f, 145.0f, 58.0f };
+            fogCol  = { 145.0f, 85.0f, 54.0f };
         }
 
         const float zn = 0.35f, zf = 280.0f;
@@ -3478,20 +3447,23 @@ int main(int argc, char **argv)
         float scW = sunWorld.x * vpNoJit.m[0][3] + sunWorld.y * vpNoJit.m[1][3] + sunWorld.z * vpNoJit.m[2][3] + vpNoJit.m[3][3];
         float sunU = (scW > 0.1f) ? (scX / scW) * 0.5f + 0.5f : 0.5f;
         float sunV = (scW > 0.1f) ? 0.5f - (scY / scW) * 0.5f : 0.5f;
-        float sunForward = Dot(Normalize(lookAt - eye), sunDir);
-        float sunScreenVis = (winState.lightingMode == 2) ? 0.0f : SmoothstepF(0.25f, 0.78f, sunForward);
+        float sunScreenVis = (winState.lightingMode == 2) ? 0.0f : SmoothstepF(0.25f, 0.78f, Dot(Normalize(lookAt - eye), sunDir));
 
-        Vec3 shadowCenter = { 0.0f, 5.0f, 14.0f };
-        Mat4 lightView = LookAtLH(shadowCenter + sunDir * 125.0f, shadowCenter, { 0.0f, 1.0f, 0.0f });
-        Mat4 lightProj = OrthoLH(145.0f, 145.0f, 10.0f, 260.0f);
-        Mat4 lightVP   = MulMat(lightView, lightProj);
+        // 2-Cascade Directional Shadow Matrices:
+        //   Cascade 0: 46m x 46m tight box centered right on foreground grass meadow & hero trees (~1.1 cm/texel!)
+        //   Cascade 1: 175m x 175m full alpine valley box
+        Vec3 c0Center = { -2.0f, 3.5f, -6.0f };
+        Mat4 lightVPNear = MulMat(LookAtLH(c0Center + sunDir * 85.0f, c0Center, { 0, 1, 0 }), OrthoLH(46.0f, 46.0f, 10.0f, 170.0f));
+        Vec3 c1Center = { 0.0f, 6.0f, 26.0f };
+        Mat4 lightVPFar  = MulMat(LookAtLH(c1Center + sunDir * 135.0f, c1Center, { 0, 1, 0 }), OrthoLH(175.0f, 175.0f, 10.0f, 280.0f));
 
         FrameCB fcb = {};
         fcb.viewProj          = vpJit;
         fcb.invViewProj       = InvertMat4(vpJit);
         fcb.viewProjNoJit     = vpNoJit;
         fcb.prevViewProjNoJit = prevViewProjNoJit;
-        fcb.lightViewProj     = lightVP;
+        fcb.lightViewProjNear = lightVPNear;
+        fcb.lightViewProjFar  = lightVPFar;
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
         fcb.sunDir[0] = sunDir.x; fcb.sunDir[1] = sunDir.y; fcb.sunDir[2] = sunDir.z; fcb.sunDir[3] = static_cast<float>(winState.lightingMode);
         fcb.sunColorNits[0] = sunCol.x; fcb.sunColorNits[1] = sunCol.y; fcb.sunColorNits[2] = sunCol.z; fcb.sunColorNits[3] = static_cast<float>(modeId);
@@ -3503,6 +3475,9 @@ int main(int argc, char **argv)
         fcb.jitterParams[2] = static_cast<float>(winState.qualityMode);
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
+        fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
+        fcb.extraParams[1] = static_cast<float>(frameCount & 63u);
+        fcb.extraParams[2] = 0.0f; // Cascade 0 first
         uploadCB(fcb);
 
         auto scaleCount = [&](size_t total, float medFrac, float lowFrac) -> UINT {
@@ -3521,7 +3496,7 @@ int main(int argc, char **argv)
 
         ID3D11Buffer *cbs[1] = { cb.Get() };
         ID3D11SamplerState *samps[3] = { sampAniso.Get(), sampLinear.Get(), sampShadow.Get() };
-        ID3D11ShaderResourceView *nullSrvs[14] = {};
+        ID3D11ShaderResourceView *nullSrvs[15] = {};
         context->VSSetConstantBuffers(0, 1, cbs);
         context->PSSetConstantBuffers(0, 1, cbs);
         context->PSSetSamplers(0, 3, samps);
@@ -3536,103 +3511,138 @@ int main(int argc, char **argv)
             context->DrawIndexedInstanced(idxCount, instCount, 0, 0, 0);
         };
 
-        // --- PASS 1: 4096x4096 Directional Shadow Map ---
-        context->PSSetShaderResources(0, 14, nullSrvs);
-        context->OMSetRenderTargets(0, nullptr, shadowDsv.Get());
-        context->ClearDepthStencilView(shadowDsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-        D3D11_VIEWPORT vpSh = { 0.0f, 0.0f, (float)kShadowSize, (float)kShadowSize, 0.0f, 1.0f };
-        context->RSSetViewports(1, &vpSh);
+        // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + Hero 480-Leaf Trees + ALL 1.2M Foreground Grass Blades!) ---
+        context->PSSetShaderResources(0, 15, nullSrvs);
+        context->OMSetRenderTargets(0, nullptr, shDsvNear.Get());
+        context->ClearDepthStencilView(shDsvNear.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+        D3D11_VIEWPORT vpSh0 = { 0.0f, 0.0f, (float)kShadowNear, (float)kShadowNear, 0.0f, 1.0f };
+        context->RSSetViewports(1, &vpSh0);
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         context->OMSetDepthStencilState(dsDefault.Get(), 0);
-        context->RSSetState(rsShadow.Get());
+        context->RSSetState(rsShadowNear.Get());
+
+        // Terrain -> Cascade 0
+        {
+            UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
+            context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+            context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
+            context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
+            context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+        }
+        // Boulders -> Cascade 0
+        {
+            UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
+            ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
+            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
+            context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
+            context->VSSetShader(vsBldSh.Get(), nullptr, 0);
+            context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
+        }
+        // ALL 135,000 Near 3D Grass Clumps (1.2M swaying blades!) -> Cascade 0 (depth-only!)
+        {
+            UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
+            ID3D11Buffer *vbsN[2] = { vbNG.Get(), vbNGI.Get() };
+            context->IASetInputLayout(ilGrass.Get()); context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
+            context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
+            context->VSSetShader(vsGrassSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
+            context->DrawIndexedInstanced(static_cast<UINT>(ngI.size()), nNG, 0, 0, 0);
+        }
+        // Hero/Mid Trees (alpha-cutout 480-leaf shadows!) -> Cascade 0
+        {
+            ID3D11ShaderResourceView *shBroad[1] = { tex.broadleafAlb.Get() };
+            ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
+            context->PSSetShaderResources(6, 1, shBroad); context->PSSetShaderResources(8, 1, shConif);
+            context->IASetInputLayout(ilTree.Get());
+            context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
+            drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
+            drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
+        }
+
+        // --- PASS 1b: 2048x2048 CASCADE 1 SHADOW MAP (Full Valley + ALL 3,300 Trees) ---
+        fcb.extraParams[2] = 1.0f;
+        uploadCB(fcb);
+        context->OMSetRenderTargets(0, nullptr, shDsvFar.Get());
+        context->ClearDepthStencilView(shDsvFar.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+        D3D11_VIEWPORT vpSh1 = { 0.0f, 0.0f, (float)kShadowFar, (float)kShadowFar, 0.0f, 1.0f };
+        context->RSSetViewports(1, &vpSh1);
+        context->RSSetState(rsShadowFar.Get());
 
         {
             UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
-            context->IASetInputLayout(ilTer.Get());
-            context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+            context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsTerSh.Get(), nullptr, 0);
-            context->PSSetShader(nullptr, nullptr, 0);
+            context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
             context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
         }
         {
             UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
             ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-            context->IASetInputLayout(ilBld.Get());
-            context->IASetVertexBuffers(0, 2, vbs, strides, offs);
+            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
             context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
             context->VSSetShader(vsBldSh.Get(), nullptr, 0);
             context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
         }
         {
-            ID3D11ShaderResourceView *shBroad[1] = { tex.broadleafAlb.Get() };
-            ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
-            context->PSSetShaderResources(6, 1, shBroad);
-            context->PSSetShaderResources(8, 1, shConif);
             context->IASetInputLayout(ilTree.Get());
-            context->VSSetShader(vsTreeSh.Get(), nullptr, 0);
-            context->PSSetShader(psTreeSh.Get(), nullptr, 0);
+            context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
             drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
             drawTreeBatch(vbCF.Get(), ibCF.Get(), static_cast<UINT>(cfI.size()), vbCFI.Get(), nCF);
         }
 
-        // --- PASS 2: Main High-Res 3D HDR Linear-Nits Scene ---
+        // --- PASS 2: Main High-Res Opaque MRT (DirectLit + AmbientLit + Depth) ---
         D3D11_VIEWPORT vpMain = { 0.0f, 0.0f, (float)curW, (float)curH, 0.0f, 1.0f };
         context->RSSetViewports(1, &vpMain);
-        ID3D11RenderTargetView *scRtvs[1] = { sceneRtv.Get() };
-        context->OMSetRenderTargets(1, scRtvs, depthDsv.Get());
+        ID3D11RenderTargetView *mrt[2] = { directRtv.Get(), ambientRtv.Get() };
+        context->OMSetRenderTargets(2, mrt, depthDsv.Get());
+        const float clearZero[4] = { 0, 0, 0, 0 };
+        context->ClearRenderTargetView(directRtv.Get(), clearZero);
+        context->ClearRenderTargetView(ambientRtv.Get(), clearZero);
         context->ClearDepthStencilView(depthDsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
-        ID3D11ShaderResourceView *sceneSrvs[13] = {
+        ID3D11ShaderResourceView *sceneSrvs[14] = {
             tex.grassAlb.Get(), tex.grassNrm.Get(), tex.rockAlb.Get(), tex.rockNrm.Get(),
             tex.barkAlb.Get(), tex.barkNrm.Get(),
             tex.broadleafAlb.Get(), tex.broadleafNrm.Get(),
             tex.coniferAlb.Get(), tex.coniferNrm.Get(),
             tex.grassCardAlb.Get(), tex.grassCardNrm.Get(),
-            shadowSrv.Get()
+            shSrvNear.Get(), shSrvFar.Get()
         };
-        context->PSSetShaderResources(0, 13, sceneSrvs);
+        context->PSSetShaderResources(0, 14, sceneSrvs);
 
         // 2a. 512x512 Terrain
         context->RSSetState(rsSolidBack.Get());
         {
             UINT stride = sizeof(TerrainVertex), off = 0; ID3D11Buffer *vb = vbTer.Get();
-            context->IASetInputLayout(ilTer.Get());
-            context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+            context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsTer.Get(), nullptr, 0);
-            context->PSSetShader(psTer.Get(), nullptr, 0);
+            context->VSSetShader(vsTer.Get(), nullptr, 0); context->PSSetShader(psTer.Get(), nullptr, 0);
             context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
         }
-        // 2b. Mossy Granite Boulders
+        // 2b. Mossy Boulders
         {
             UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
             ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-            context->IASetInputLayout(ilBld.Get());
-            context->IASetVertexBuffers(0, 2, vbs, strides, offs);
+            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
             context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsBld.Get(), nullptr, 0);
-            context->PSSetShader(psBld.Get(), nullptr, 0);
+            context->VSSetShader(vsBld.Get(), nullptr, 0); context->PSSetShader(psBld.Get(), nullptr, 0);
             context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
         }
-        // 2c. 2-LOD Multi-Species 300-Branch 3D Trees
+        // 2c. Multi-Species 300-Branch Trees
         context->RSSetState(rsSolidNone.Get());
         {
             context->IASetInputLayout(ilTree.Get());
-            context->VSSetShader(vsTree.Get(), nullptr, 0);
-            context->PSSetShader(psTree.Get(), nullptr, 0);
+            context->VSSetShader(vsTree.Get(), nullptr, 0); context->PSSetShader(psTree.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
             drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
             drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
             drawTreeBatch(vbCF.Get(), ibCF.Get(), static_cast<UINT>(cfI.size()), vbCFI.Get(), nCF);
         }
-        // 2d. 3-Tier Ultra-Dense Meadow Grass (Near 3D Blades + Mid Normal-Mapped Cards + Far Hillside Cards!)
+        // 2d. 3-Tier Ultra-Dense Grass
         {
             UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
-            context->IASetInputLayout(ilGrass.Get());
-            context->VSSetShader(vsGrass.Get(), nullptr, 0);
+            context->IASetInputLayout(ilGrass.Get()); context->VSSetShader(vsGrass.Get(), nullptr, 0);
 
             ID3D11Buffer *vbsN[2] = { vbNG.Get(), vbNGI.Get() };
             context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
@@ -3650,34 +3660,64 @@ int main(int argc, char **argv)
             context->IASetVertexBuffers(0, 2, vbsF, strides, offs);
             context->DrawIndexedInstanced(static_cast<UINT>(mgI.size()), nFG, 0, 0, 0);
         }
-        // 2e. Sky Dome + Volumetric Clouds
-        context->OMSetRenderTargets(1, scRtvs, depthDsvRO.Get());
-        context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
+
+        // --- PASS 2.5a: Real-Time Screen-Space Ray-Traced GTAO + 16-Step Sun Contact Shadows ---
+        context->OMSetDepthStencilState(dsDisabled.Get(), 0);
         context->IASetInputLayout(nullptr);
+        context->PSSetShaderResources(0, 15, nullSrvs);
+        context->VSSetShader(vsFs.Get(), nullptr, 0);
+
+        ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
+        context->OMSetRenderTargets(1, aoOut0, nullptr);
+        ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
+        context->PSSetShaderResources(0, 3, aoIn0);
+        context->PSSetShader(psAo.Get(), nullptr, 0);
+        context->Draw(3, 0);
+        context->PSSetShaderResources(0, 3, nullSrvs);
+
+        // --- PASS 2.5b: Depth-Aware Bilateral Blur of GTAO + Contact Shadows ---
+        ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
+        context->OMSetRenderTargets(1, aoOut1, nullptr);
+        ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
+        context->PSSetShaderResources(0, 3, aoIn1);
+        context->PSSetShader(psAoBlur.Get(), nullptr, 0);
+        context->Draw(3, 0);
+        context->PSSetShaderResources(0, 3, nullSrvs);
+
+        // --- PASS 2.5c: Lighting Composite (Direct*ContactShadow + Ambient*GTAO + Clean Aerial Fog -> sceneRtv) ---
+        ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
+        context->OMSetRenderTargets(1, scOut, nullptr);
+        ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), aoSrv[1].Get() };
+        context->PSSetShaderResources(0, 4, compIn);
+        context->PSSetShader(psComp.Get(), nullptr, 0);
+        context->Draw(3, 0);
+        context->PSSetShaderResources(0, 4, nullSrvs);
+
+        // --- PASS 2e: Sky Dome + Volumetric Clouds (depth-tested read-only into sceneRtv at z = 1.0) ---
+        context->OMSetRenderTargets(1, scOut, depthDsvRO.Get());
+        context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
         context->VSSetShader(vsSky.Get(), nullptr, 0);
         context->PSSetShader(psSky.Get(), nullptr, 0);
         context->Draw(3, 0);
 
-        // 2f. Depth-Aware Alpine Lake Water
+        // --- PASS 2f: Depth-Aware Alpine Lake Water ---
         context->OMSetBlendState(bsAlpha.Get(), nullptr, 0xFFFFFFFF);
         {
+            context->PSSetShaderResources(0, 14, sceneSrvs);
             ID3D11ShaderResourceView *dSrv[1] = { depthSrv.Get() };
-            context->PSSetShaderResources(13, 1, dSrv);
+            context->PSSetShaderResources(14, 1, dSrv);
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
-            context->IASetInputLayout(ilWater.Get());
-            context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+            context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibWat.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsWater.Get(), nullptr, 0);
-            context->PSSetShader(psWater.Get(), nullptr, 0);
+            context->VSSetShader(vsWater.Get(), nullptr, 0); context->PSSetShader(psWater.Get(), nullptr, 0);
             context->DrawIndexed(static_cast<UINT>(watI.size()), 0, 0);
         }
 
         // --- PASS 3: Catmull-Rom Depth-Reprojected YCoCg TAA ---
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
-        context->RSSetState(rsSolidNone.Get());
         context->IASetInputLayout(nullptr);
-        context->PSSetShaderResources(0, 14, nullSrvs);
+        context->PSSetShaderResources(0, 15, nullSrvs);
 
         int taaReadIdx = 1 - taaWriteIdx;
         ID3D11RenderTargetView *taaOut[1] = { taaRtv[taaWriteIdx].Get() };
@@ -3689,7 +3729,7 @@ int main(int argc, char **argv)
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
 
-        // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Volumetric Sun Shafts ---
+        // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Sun Shafts ---
         if (winState.enableBloom)
         {
             D3D11_VIEWPORT vpBl = { 0.0f, 0.0f, (float)std::max(1u, curW / 4), (float)std::max(1u, curH / 4), 0.0f, 1.0f };
