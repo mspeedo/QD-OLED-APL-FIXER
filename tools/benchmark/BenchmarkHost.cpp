@@ -2650,6 +2650,13 @@ static SceneInstances GenerateSceneInstances()
     };
     halveTrees(sc.broadHero, heroCount);
     halveTrees(sc.broadFar, 0);
+    // Remove the closest visible left-hand hero tree in the static view.
+    // Do this after thinning so every other tree retains its original position,
+    // rotation and selection. Both the main and shadow draws use this list.
+    sc.broadHero.erase(std::remove_if(sc.broadHero.begin(), sc.broadHero.end(),
+        [](const TreeInstance &t) {
+            return t.posScale[0] == -13.0f && t.posScale[2] == -12.5f;
+        }), sc.broadHero.end());
 
     // 3. 2,200 Sculpted 3D Granite Boulders, Shoreline Rocks & Distant Mountain Scree / Crag Outcrops!
     sc.boulders.reserve(2250);
@@ -3605,7 +3612,8 @@ int main(int argc, char **argv)
         ComputeCamera(winState.cameraMode, static_cast<float>(animTimeSec), eye, lookAt);
         float aspect = static_cast<float>(curW) / std::max(1.0f, static_cast<float>(curH));
         Mat4 view = LookAtLH(eye, lookAt, { 0.0f, 1.0f, 0.0f });
-        Mat4 projNoJit = PerspectiveFovLH(0.92f, aspect, zn, zf);
+        const float cameraFovY = 1.00f; // 57.3 degrees vertical (previously 52.7)
+        Mat4 projNoJit = PerspectiveFovLH(cameraFovY, aspect, zn, zf);
         Mat4 vpNoJit = MulMat(view, projNoJit);
 
         float jitX = 0.0f, jitY = 0.0f;
@@ -3615,7 +3623,7 @@ int main(int argc, char **argv)
             jitX = (h[0] - 0.5f) * (2.0f / static_cast<float>(curW));
             jitY = (h[1] - 0.5f) * (2.0f / static_cast<float>(curH));
         }
-        Mat4 projJit = PerspectiveFovLH(0.92f, aspect, zn, zf, jitX, jitY);
+        Mat4 projJit = PerspectiveFovLH(cameraFovY, aspect, zn, zf, jitX, jitY);
         Mat4 vpJit = MulMat(view, projJit);
         if (resetTaaHistory) prevViewProjNoJit = vpNoJit;
 

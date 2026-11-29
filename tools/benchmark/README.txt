@@ -14,6 +14,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
   - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
   - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained.
+  - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
   - Up to 24,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Quality presets reduce population consistently.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
