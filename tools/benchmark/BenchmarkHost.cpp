@@ -1256,9 +1256,22 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
     float3 p = v.pos * v.posScale.w;
-    float3 r = float3(p.x*c-p.z*s,p.y,p.x*s+p.z*c);
-    N = normalize(float3(v.norm.x*c-v.norm.z*s,v.norm.y,v.norm.x*s+v.norm.z*c));
+    // Match the three existing grass height bands using a fixed scene origin,
+    // not the moving camera. Stretch stems, never the flower heads or widths.
+    float dist = length(v.posScale.xz - float2(-3.0, -24.0));
+    float mid = smoothstep(13.0, 34.0, dist);
+    float distant = smoothstep(60.0, 100.0, dist);
+    float variation = saturate(v.rotTint.y);
+    float targetHeight = lerp(lerp(0.78, 1.08, variation), lerp(1.02, 1.38, variation), mid);
+    targetHeight = lerp(targetHeight, lerp(1.38, 1.83, variation), distant);
+    float baseHeight = (v.rotTint.z < 0.5 ? 0.58 : (v.rotTint.z < 1.5 ? 0.52 : 0.62)) * v.posScale.w;
+    float stemStretch = max(1.0, targetHeight / max(baseHeight, 0.001));
     float bend = saturate(v.meta.x);
+    p.y += bend * baseHeight * (stemStretch - 1.0);
+    float3 r = float3(p.x*c-p.z*s,p.y,p.x*s+p.z*c);
+    float3 localN = v.norm;
+    if (v.meta.y < 0.5) localN.y /= stemStretch;
+    N = normalize(float3(localN.x*c-localN.z*s,localN.y,localN.x*s+localN.z*c));
     float wind = 0.06*sin(g_CamPos.w*2.2+v.rotTint.w+v.posScale.x*0.23)
                + 0.035*sin(g_CamPos.w*3.7+v.posScale.z*0.17);
     r.x += wind*bend*bend*v.posScale.w;
@@ -2545,7 +2558,7 @@ static void BuildWildflowerMesh(std::vector<GrassVertex> &verts,std::vector<uint
         GrassVertex g={}; n=Normalize(n);
         g.pos[0]=p.x;g.pos[1]=p.y;g.pos[2]=p.z;
         g.norm[0]=n.x;g.norm[1]=n.y;g.norm[2]=n.z;
-        g.uv[0]=u;g.uv[1]=v;g.meta[0]=ClampF(p.y/height,0,1);g.meta[1]=part;
+        g.uv[0]=u;g.uv[1]=v;g.meta[0]=part>0.5f?1.0f:ClampF(p.y/height,0,1);g.meta[1]=part;
         verts.push_back(g); return static_cast<uint32_t>(verts.size()-1);
     };
     auto tri=[&](uint32_t a,uint32_t b,uint32_t c){indices.push_back(a);indices.push_back(b);indices.push_back(c);};
