@@ -741,7 +741,11 @@ float3 EvalSkyNits(float3 origin, float3 rd, int cloudSteps, int lightSteps)
                     // Broad multiple-scattering approximation keeps shaded
                     // cloud interiors from becoming unnaturally black.
                     float multi = 0.18 * sqrt(sunT) + 0.10;
-                    float3 lit = ambient + g_SunColorNits.rgb * (0.90 * phase * sunT + multi);
+                    // Preserve self-shadowed interiors while giving thin, sun-facing
+                    // cloud edges and dense billows distinct highlight structure.
+                    float edgeLight = (1.0 - saturate(dens*1.5)) * sunT;
+                    float bright = 0.96 + 0.18 * edgeLight + 0.08 * saturate(dens);
+                    float3 lit = ambient + g_SunColorNits.rgb * (bright * phase * sunT + multi);
                     float a = 1.0 - exp(-dens * dt * CLOUD_EXTINCTION);
                     cLight += trans * lit * a;
                     trans *= (1.0 - a);
@@ -857,7 +861,14 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 
     float3 screeCol = lerp(rockAlb * 0.72, grassAlb * float3(0.35, 0.45, 0.22), 0.25);
     float3 shoreCol = rockAlb * float3(0.48, 0.42, 0.34);
-    float3 snowCol  = float3(0.84, 0.89, 0.96) * lerp(0.74, 1.0, rockCrev);
+    // Bright snow retains granular diffuse texture and wind-sculpted relief.
+    // Mip-filtered world-space texture avoids distant glitter and aliasing.
+    float snowGrain = g_TexRockAlbedo.Sample(g_AnisoWrap,wp.xz*2.4).g;
+    float snowRipple = g_TexRockAlbedo.Sample(g_AnisoWrap,wp.xz*float2(0.55,1.8)).r;
+    float snowRelief = saturate(0.50*rockCrev+0.30*snowGrain+0.20*snowRipple);
+    float3 snowCol = float3(0.94,0.97,1.0)*lerp(0.68,1.0,snowRelief);
+    float3 snowN = normalize(lerp(N,rockN,0.28));
+    detailN = normalize(lerp(detailN,snowN,snowMask));
 
     float3 albedo = lerp(meadowCol, screeCol, screeMask);
     albedo = lerp(albedo, rockAlb * 0.88, rockMask);
@@ -869,6 +880,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float ao  = saturate(i.meta.x * lerp(0.65, 1.05, lerp(1.0, rockCrev, max(rockMask, screeMask))));
 
     float rough = lerp(lerp(0.72, 0.48, rockMask), 0.28, max(snowMask, shoreMask * 0.8));
+    rough = lerp(rough,lerp(0.38,0.57,snowRelief),snowMask);
     float specGGX = EvalGGXSpecular(detailN, V, g_SunDir.xyz, rough, 0.04) * sh;
 
     float3 direct = albedo * g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * (specGGX * 0.72);
@@ -1099,7 +1111,7 @@ static const char *g_SceneHLSL_Part3 = R"HLSL(
 // PASS D: ULTRA-DENSE 3-TIER GRASS (CASTS REAL SHADOWS INTO 4K CASCADE 0!)
 // ============================================================================
 struct GrassVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float2 meta : TEXCOORD1; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
-struct GrassPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; };
+struct GrassPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; nointerpolation float dewSeed : TEXCOORD4; };
 
 float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust)
 {
@@ -1134,11 +1146,12 @@ GrassPSIn VSGrassShared(GrassVSIn v)
     GrassPSIn o;
     o.worldPos = wp; o.worldNrm = n; o.uv = v.uv;
     o.meta = float4(v.meta.x, v.rotTint.z, gust, v.meta.y);
+    o.dewSeed = v.rotTint.y;
     o.pos = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
 
-SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, float roughness)
+SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, float roughness, float dewSpec)
 {
     float3 wp  = i.worldPos;
     float3 V   = normalize(g_CamPos.xyz - wp);
@@ -1153,7 +1166,7 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
     float3 specTint = lerp(float3(1.0, 0.96, 0.84), normalize(albedo + 0.04) * 1.35, 0.32);
 
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * float3(1.06, 1.22, 0.40) * (backLit * 1.05))
-                   + g_SunColorNits.rgb * specTint * (specGGX * 0.78);
+                   + g_SunColorNits.rgb * (specTint * (specGGX * 0.78) + dewSpec * sh);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.140, tip) * ao;
     float3 ambient = albedo * (ambSky + EvalShadowFill(diffN, sh, ndl, ao)) + EvalNightLights(wp, diffN, albedo);
 
@@ -1179,7 +1192,20 @@ SceneMRT PSNearGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace)
     float3 tipCol   = lerp(lushTip, stalkTip, i.meta.w * smoothstep(0.50, 0.95, tip));
 
     float rib = 0.82 + 0.18 * (1.0 - abs(across));
-    return ShadeGrassPBR(i, lerp(rootCol, tipCol, tip) * rib, N, specN, lerp(0.36, 0.24, tip));
+    // Sparse analytic droplet highlights anchored in blade UVs (no animated
+    // screen-space noise). Curved droplet normals produce real view/light-
+    // dependent glints with smooth coverage and the existing TAA.
+    float dewSpec = 0.0;
+    if (i.dewSeed > 0.82 && g_SunDir.w < 1.5)
+    {
+        float2 q = (i.uv-float2(0.50,lerp(0.46,0.84,frac(i.dewSeed*23.7))))/float2(0.24,0.047);
+        float r2 = dot(q,q);
+        float coverage = 1.0-smoothstep(0.72,1.0,r2);
+        float3 dropN = normalize(N*sqrt(max(1.0-r2,0.04))+rightEst*q.x+float3(0,1,0)*q.y);
+        float3 halfV = normalize(normalize(g_CamPos.xyz-i.worldPos)+g_SunDir.xyz);
+        dewSpec = coverage * pow(saturate(dot(dropN,halfV)),32.0)*2.8;
+    }
+    return ShadeGrassPBR(i, lerp(rootCol, tipCol, tip) * rib, N, specN, lerp(0.36, 0.24, tip),dewSpec);
 }
 
 SceneMRT PSMidGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace)
@@ -1192,7 +1218,7 @@ SceneMRT PSMidGrassMain(GrassPSIn i, bool isFrontFace : SV_IsFrontFace)
 
     float3 tint  = lerp(float3(0.62, 0.86, 0.54), float3(0.96, 0.78, 0.40), i.meta.y);
     float3 diffN = normalize(lerp(baseN, specN, 0.45));
-    return ShadeGrassPBR(i, cardAlb.rgb * tint, diffN, specN, lerp(0.40, 0.26, cardNrm.a));
+    return ShadeGrassPBR(i, cardAlb.rgb * tint, diffN, specN, lerp(0.40, 0.26, cardNrm.a),0.0);
 }
 
 // ============================================================================
@@ -1251,7 +1277,8 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
 
     float3 n1 = g_TexRockNormal.Sample(g_AnisoWrap, wp.xz * 0.16 + float2( t * 0.032,  t * 0.018)).xyz * 2.0 - 1.0;
     float3 n2 = g_TexRockNormal.Sample(g_AnisoWrap, wp.xz * 0.34 + float2(-t * 0.044,  t * 0.029)).xyz * 2.0 - 1.0;
-    float3 wn = normalize(float3((n1.x + n2.x) * 0.11, 1.0, (n1.y + n2.y) * 0.11));
+    float3 nFine = g_TexRockNormal.Sample(g_AnisoWrap,wp.xz*1.65+float2(t*0.085,-t*0.054)).xyz*2.0-1.0;
+    float3 wn = normalize(float3((n1.x+n2.x)*0.11+nFine.x*0.045,1.0,(n1.y+n2.y)*0.11+nFine.y*0.045));
 
     float3 reflDir = reflect(-V, wn);
     reflDir.y = abs(reflDir.y);
@@ -1262,7 +1289,9 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
     float3 reflSky = EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps);
 
     float3 H = normalize(g_SunDir.xyz + V);
-    float spec = pow(saturate(dot(wn, H)), 340.0);
+    float nh = saturate(dot(wn,H));
+    // Broad reflection path plus small, intense ripples. Keep true shadowing.
+    float spec = 0.18*pow(nh,65.0)+0.72*pow(nh,340.0)+0.40*pow(nh,760.0);
     float sh   = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, 1.0);
     float3 glint = g_SunColorNits.rgb * (spec * sh * ((g_SunDir.w > 1.5) ? 3.5 : 6.4));
 
@@ -1300,7 +1329,8 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
     float variation = saturate(v.rotTint.y);
     float targetHeight = lerp(lerp(0.78, 1.08, variation), lerp(1.02, 1.38, variation), mid);
     targetHeight = lerp(targetHeight, lerp(1.38, 1.83, variation), distant);
-    float baseHeight = (v.rotTint.z < 0.5 ? 0.58 : (v.rotTint.z < 1.5 ? 0.52 : 0.62)) * v.posScale.w;
+    float species = fmod(v.rotTint.z,3.0);
+    float baseHeight = (species < 0.5 ? 0.58 : (species < 1.5 ? 0.52 : 0.62)) * v.posScale.w;
     float stemStretch = max(1.0, targetHeight / max(baseHeight, 0.001));
     float bend = saturate(v.meta.x);
     p.y += bend * baseHeight * (stemStretch - 1.0);
@@ -1335,10 +1365,15 @@ SceneMRT PSFlowerMain(FlowerPSIn i)
     float rough=0.48;
     if(part>0.5 && part<1.5)
     {
-        float3 petal=i.meta.z<0.5?float3(0.86,0.88,0.81):(i.meta.z<1.5?float3(0.94,0.65,0.028):float3(0.27,0.09,0.72));
+        float species=fmod(i.meta.z,3.0);
+        float3 petal=species<0.5?float3(0.86,0.88,0.81):(species<1.5?float3(0.94,0.65,0.028):float3(0.27,0.09,0.72));
+        // Alternate saturated red, orange and blue cultivars reuse the same
+        // geometry/draw batches; values authored in linear BT.2020.
+        if(i.meta.z>=3.0)
+            petal=species<0.5?float3(0.91,0.025,0.012):(species<1.5?float3(0.98,0.22,0.012):float3(0.035,0.09,0.95));
         float vein=1.0-0.10*pow(saturate(1.0-abs(i.uv.x*2.0-1.0)),6.0);
         albedo=petal*lerp(0.70,1.0,i.uv.y)*vein*lerp(0.85,1.10,i.meta.w);
-        rough=i.meta.z>0.5&&i.meta.z<1.5?0.25:0.37;
+        rough=species>0.5&&species<1.5?0.25:0.37;
     }
     else if(part>1.5) { albedo=float3(0.82,0.40,0.025)*lerp(0.68,1.0,i.uv.y); rough=0.62; }
     float sh=SampleShadowCSM(i.wp,N,i.pos.xy,0.65);
@@ -2984,7 +3019,8 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
         g.posScale[0]=x;g.posScale[1]=y-0.04f;g.posScale[2]=z;
         g.posScale[3]=LerpF(0.62f,0.92f,r0)*LerpF(1.0f,1.12f,SmoothstepF(20.0f,75.0f,dist));
         g.rotTint[0]=r0*6.2831853f;g.rotTint[1]=Hash21CPU(x+31.7f,z+17.9f);
-        g.rotTint[2]=static_cast<float>(species);g.rotTint[3]=r1*6.2831853f;
+        bool vivid = Hash21CPU(x*1.17f+23.1f,z*1.91f+9.7f) < 0.36f;
+        g.rotTint[2]=static_cast<float>(species+(vivid?3:0));g.rotTint[3]=r1*6.2831853f;
         sc.flowers[species].push_back(g);
     }
     for(auto &flowers:sc.flowers){
