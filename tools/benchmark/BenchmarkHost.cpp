@@ -2592,7 +2592,75 @@ struct SceneInstances
     std::array<std::vector<GrassInstance>,3> flowers;
 };
 
-static SceneInstances GenerateSceneInstances()
+// Use the actual mesh's horizontal crown extent, not a fixed trunk radius.
+// A slightly smaller effective radius allows occasional outer leaf tips to
+// meet while preventing the main crowns from merging into dense clumps.
+static float TreeCrownRadius(const std::vector<TreeVertex> &vertices)
+{
+    float radiusSq = 0.0f;
+    for (const auto &v : vertices)
+        radiusSq = std::max(radiusSq, v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]);
+    return 0.88f * std::sqrt(radiusSq);
+}
+
+static void EnforceTreeSpacing(std::vector<TreeInstance> &nearTrees,
+                               std::vector<TreeInstance> &farTrees,
+                               size_t handPlacedCount,
+                               float nearRadius, float farRadius)
+{
+    struct Candidate { size_t index; bool far; float priority; };
+    struct Accepted { float x, z, radius; };
+    std::vector<Candidate> order;
+    std::vector<Accepted> accepted;
+    std::vector<uint8_t> nearKeep(nearTrees.size(), 0), farKeep(farTrees.size(), 0);
+    handPlacedCount = std::min(handPlacedCount, nearTrees.size());
+    for (size_t i = 0; i < handPlacedCount; ++i)
+        order.push_back({i, false, -2.0f}); // prioritize authored foreground trees
+    auto add = [&](const std::vector<TreeInstance> &trees, size_t start, bool far) {
+        for (size_t i = start; i < trees.size(); ++i)
+        {
+            const auto &t = trees[i];
+            float priority = Hash21CPU(t.posScale[0] * 1.93f + 17.1f, t.posScale[2] * 2.71f + 8.3f);
+            order.push_back({i, far, priority});
+        }
+    };
+    add(nearTrees, handPlacedCount, false);
+    add(farTrees, 0, true);
+    // Fixed seed derived from world coordinates; avoids scan-line bias and
+    // applies the same spacing rule across the near/far LOD boundary.
+    std::stable_sort(order.begin(), order.end(), [](const Candidate &a, const Candidate &b) {
+        return a.priority < b.priority;
+    });
+    for (const auto &c : order)
+    {
+        const auto &t = c.far ? farTrees[c.index] : nearTrees[c.index];
+        float radius = (c.far ? farRadius : nearRadius) * t.posScale[3];
+        bool clear = true;
+        for (const auto &a : accepted)
+        {
+            float dx = t.posScale[0] - a.x, dz = t.posScale[2] - a.z;
+            float minSpacing = std::max(5.5f, radius + a.radius + 0.50f);
+            if (dx * dx + dz * dz < minSpacing * minSpacing) { clear = false; break; }
+        }
+        if (!clear) continue;
+        accepted.push_back({t.posScale[0], t.posScale[2], radius});
+        (c.far ? farKeep : nearKeep)[c.index] = 1;
+    }
+    // Keep original instance ordering so quality presets remain consistent.
+    auto compact = [](std::vector<TreeInstance> &trees, const std::vector<uint8_t> &keep) {
+        size_t out = 0;
+        for (size_t i = 0; i < trees.size(); ++i)
+            if (keep[i]) trees[out++] = trees[i];
+        trees.resize(out);
+    };
+    size_t before = nearTrees.size() + farTrees.size();
+    compact(nearTrees, nearKeep);
+    compact(farTrees, farKeep);
+    std::printf("[BenchmarkHost] Tree spacing: %zu -> %zu trees (effective crown radii %.2f / %.2f m)\n",
+        before, nearTrees.size() + farTrees.size(), nearRadius, farRadius);
+}
+
+static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCrownRadius)
 {
     SceneInstances sc;
     const float camX = -3.0f, camZ = -24.0f;
@@ -2670,8 +2738,10 @@ static SceneInstances GenerateSceneInstances()
         }
         trees.resize(target);
     };
+    size_t retainedHandPlaced = std::min(heroCount, sc.broadHero.size() / 2);
     halveTrees(sc.broadHero, heroCount);
     halveTrees(sc.broadFar, 0);
+    const size_t beforeRemoval = sc.broadHero.size();
     // Remove the closest visible left-hand hero tree in the static view.
     // Do this after thinning so every other tree retains its original position,
     // rotation and selection. Both the main and shadow draws use this list.
@@ -2679,6 +2749,9 @@ static SceneInstances GenerateSceneInstances()
         [](const TreeInstance &t) {
             return t.posScale[0] == -13.0f && t.posScale[2] == -12.5f;
         }), sc.broadHero.end());
+    const size_t removed = beforeRemoval - sc.broadHero.size();
+    retainedHandPlaced -= std::min(retainedHandPlaced, removed);
+    EnforceTreeSpacing(sc.broadHero, sc.broadFar, retainedHandPlaced, nearCrownRadius, farCrownRadius);
 
     // 3. 2,200 Sculpted 3D Granite Boulders, Shoreline Rocks & Distant Mountain Scree / Crag Outcrops!
     sc.boulders.reserve(2250);
@@ -3308,7 +3381,7 @@ int main(int argc, char **argv)
     std::vector<GrassVertex>   ngV;   std::vector<uint32_t> ngI;   BuildNearGrassClumpMesh(ngV, ngI);
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
-    SceneInstances inst = GenerateSceneInstances();
+    SceneInstances inst = GenerateSceneInstances(TreeCrownRadius(bhV), TreeCrownRadius(bfV));
     std::array<ComPtr<ID3D11Buffer>,3> vbFlower,ibFlower,vbFlowerInst;
     std::array<UINT,3> flowerIndexCount={};
     for(int f=0;f<3;++f){

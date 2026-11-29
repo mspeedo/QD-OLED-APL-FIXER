@@ -7,6 +7,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
+  - Deterministic size-aware tree spacing across both LODs: at least 5.5 m between trunks, or 88% of both measured crown radii plus 0.5 m, whichever is larger. Hand-placed foreground trees have priority; overlapping groups are thinned without moving retained trees.
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
   - 2-Cascade Directional Shadow Maps:
       * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
