@@ -1,16 +1,19 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time D3D11 rasterized 3D HDR Alpine Valley landscape:
-  - 384x384 (295k tris) alpine valley terrain with 512x512 16x-anisotropic PBR textures & tri-planar granite cliffs
-  - 3,200 instanced multi-species 3D trees (1,400 broadleaf oak/maple with ~7,500 individual leaves/tree + 1,800 alpine spruce conifers with ~47,000 needles/tree, 3D branching trunks/limbs, alpha-coverage-preserved mips, spherical crown lighting & backlit SSS)
-  - Ultra-dense 2-tier wind-swept meadow grass (140,000 foreground 9-blade curved 3D grass & wildflower clumps + 160,000 mid-range multi-blade meadow cards)
-  - 650 instanced sculpted mossy granite boulders along cliffs, meadows & shoreline
+Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
+  - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
+  - 512x512 (524k tris) alpine valley terrain with 1024x1024 16x-aniso PBR textures & tri-planar granite cliffs
+  - 3,300 instanced multi-species 2-LOD recursively branching 3D trees:
+      * Hero/Mid Broadleaf: 307 real 3D branches (trunk + roots + primary/secondary/tertiary) + 320 domed 1024x1024 normal-mapped leaf clusters (~35,000 leaves/tree with per-leaf GGX sun specular highlights)
+      * Hero/Mid Conifers: 273 real 3D boughs + 260 feathered 1024x1024 normal-mapped frond shells (~165,000 needles/tree)
+      * Far Detailed LODs (62-165m): full 1024x1024 normal-mapped crowns + alpha-coverage-preserved mips
+  - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
+  - 700 instanced sculpted mossy granite boulders along cliffs, meadows & shoreline
   - 4096x4096 directional shadow map with 12-tap rotated Poisson-disk PCF dappled leaf shadows
   - Depth-aware animated alpine lake (turquoise shallows, shoreline foam, Fresnel sky reflections & ~2,200 nit sun glints)
   - HDR sky dome with volumetric clouds, sun shafts (god rays), night stars + lakeside campfires
-  - Real Halton(2,3) depth-reprojected YCoCg TAA (Karis tone-weighted 3x3 variance clipping — clean foliage AA + genuine TAA motion softness for sharpening testing!)
-  - 1/4-res separable HDR bloom + ST.2084 HDR10 PQ / linear scRGB / ACES SDR output
+  - Real Halton(2,3) depth-reprojected YCoCg TAA with 5-tap Catmull-Rom crisp history filter + 1/4-res HDR bloom
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
@@ -43,7 +46,7 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   1/2/3   Switch lighting: 1=Sunset (~16% APL), 2=Daylight (~30% APL), 3=Night (~4% APL + campfires/stars)
   T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
-  Q       Cycle scene density & cloud quality: High (3,200 multi-species trees / 300k grass clumps) -> Med -> Low
+  Q       Cycle scene density & cloud quality: High (3,300 300-branch trees / 420k grass clumps) -> Med -> Low
 
 CLI Arguments for run_bench.bat
 -------------------------------
