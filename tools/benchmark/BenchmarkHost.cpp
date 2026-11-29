@@ -501,7 +501,7 @@ float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float 
     float sh1 = 1.0;
     if (uv1.x > 0.002 && uv1.x < 0.998 && uv1.y > 0.002 && uv1.y < 0.998 && sc1.z > 0.0 && sc1.z < 1.0)
     {
-        float r1 = 1.85 / 2048.0;
+        float r1 = 2.0 / 4096.0;
         float acc = 0.0;
         [unroll]
         for (int k = 0; k < 8; ++k)
@@ -881,8 +881,8 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
         specN = leafGeoN;
         float aut = smoothstep(0.62, 0.96, i.meta.z);
         float lv  = i.leafVar; // unique per-leaf shade diversity!
-        float3 summerLeaf = lerp(float3(0.32, 0.62, 0.20), float3(0.76, 0.92, 0.30), saturate(lv * 0.65 + i.meta.w * 0.45));
-        float3 autumnLeaf = lerp(float3(0.68, 0.24, 0.05), float3(1.12, 0.62, 0.10), saturate(lv * 0.70 + i.meta.w * 0.35));
+        float3 summerLeaf = lerp(float3(0.24, 0.48, 0.14), float3(0.56, 0.70, 0.22), saturate(lv * 0.65 + i.meta.w * 0.45));
+        float3 autumnLeaf = lerp(float3(0.56, 0.20, 0.04), float3(0.95, 0.50, 0.08), saturate(lv * 0.70 + i.meta.w * 0.35));
         albedo    = leafAlb.rgb * lerp(summerLeaf, autumnLeaf, aut) * lerp(0.74, 1.24, frac(lv * 13.7));
         sssWeight = 0.82;
         roughness = lerp(0.36, 0.20, leafNrm.a);
@@ -893,8 +893,8 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
         clip(conifAlb.a - 0.40);
         N = normalize(lerp(baseN, conifGeoN, 0.55));
         specN = conifGeoN;
-        float3 deepSpruce = lerp(float3(0.30, 0.56, 0.32), float3(0.58, 0.82, 0.38), saturate(i.leafVar * 0.4 + i.meta.w * 0.7));
-        albedo    = conifAlb.rgb * lerp(deepSpruce, float3(0.72, 0.66, 0.32), smoothstep(0.76, 1.0, i.meta.z) * 0.28);
+        float3 deepSpruce = lerp(float3(0.24, 0.46, 0.26), float3(0.46, 0.68, 0.32), saturate(i.leafVar * 0.4 + i.meta.w * 0.7));
+        albedo    = conifAlb.rgb * lerp(deepSpruce, float3(0.62, 0.56, 0.28), smoothstep(0.76, 1.0, i.meta.z) * 0.28);
         sssWeight = 0.52;
         roughness = lerp(0.42, 0.24, conifNrm.a);
         specScale = 0.92;
@@ -905,11 +905,12 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
     float ao  = saturate(i.meta.y);
 
     float specGGX = EvalGGXSpecular(specN, V, g_SunDir.xyz, roughness, 0.045) * sh * ao;
-    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.0) * sssWeight * (0.20 + 0.80 * sh) * (0.35 + 0.65 * i.meta.w);
+    // Strictly zero sun backlighting when in mountain/terrain shadow (prevents glowing leaves behind peaks!)
+    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.0) * sssWeight * sh * (0.35 + 0.65 * i.meta.w);
 
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * float3(1.08, 1.24, 0.44) * (backLit * 1.00))
                    + g_SunColorNits.rgb * (specGGX * specScale);
-    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.145, saturate(N.y * 0.5 + 0.5)) * ao;
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.036, g_ZenithNits.rgb * 0.135, saturate(N.y * 0.5 + 0.5)) * ao * lerp(0.56, 1.0, sh);
     float3 ambient = albedo * ambSky + EvalNightLights(wp, N, albedo);
 
     SceneMRT o;
@@ -2179,8 +2180,8 @@ static void Append3DConiferSprig(
 //    Far  LOD: 54 real 3D branches + ~2,800 REAL INDIVIDUAL 3D LEAVES (20-30cm each for full distant canopy!)
 static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
 {
-    const float maxH = 8.8f;
-    const Vec3 crownCenter = { 0.0f, 5.6f, 0.0f };
+    const float maxH = 9.4f;
+    const Vec3 crownCenter = { 0.0f, 6.2f, 0.0f };
     const float GOLDEN = 2.3999632f;
 
     int trunkRings = heroLod ? 12 : 7, trunkSegs = heroLod ? 12 : 7;
@@ -2188,7 +2189,7 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
     for (int r = 0; r < trunkRings; ++r)
     {
         float t = static_cast<float>(r) / (trunkRings - 1);
-        float y = LerpF(-0.35f, 5.6f, t);
+        float y = LerpF(-0.35f, 6.1f, t);
         float bendX = std::sin(t * 2.6f) * 0.26f;
         float bendZ = std::cos(t * 2.0f - 0.5f) * 0.20f - 0.14f;
         float flare = (r == 0) ? 0.22f : ((r == 1) ? 0.08f : 0.0f);
@@ -2217,15 +2218,16 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
     for (int b = 0; b < numPrimary; ++b)
     {
         float f = static_cast<float>(b) / std::max(1, numPrimary - 1);
-        float yStart = LerpF(2.25f, 5.45f, f);
-        float azim = b * GOLDEN + 0.3f, elev = LerpF(0.28f, 1.08f, f);
-        float len  = LerpF(3.65f, 1.75f, f * f), r0 = LerpF(0.16f, 0.068f, f);
+        float yStart = LerpF(3.15f, 5.95f, f);
+        float ty = ClampF((yStart + 0.35f) / 6.45f, 0.0f, 1.0f);
+        float azim = b * GOLDEN + 0.3f, elev = LerpF(0.42f, 1.10f, f);
+        float len  = LerpF(3.55f, 1.75f, f * f), r0 = LerpF(0.16f, 0.068f, f);
 
-        Vec3 p0 = { std::sin(f * 2.3f) * 0.18f, yStart, std::cos(f * 1.8f) * 0.12f };
+        Vec3 p0 = { std::sin(ty * 2.6f) * 0.26f, yStart, std::cos(ty * 2.0f - 0.5f) * 0.20f - 0.14f };
         Vec3 dir = Normalize({ std::cos(azim) * std::cos(elev), std::sin(elev), std::sin(azim) * std::cos(elev) });
         Vec3 p1 = p0 + dir * (len * 0.36f) + Vec3{ 0.0f, 0.18f, 0.0f };
         Vec3 p2 = p0 + dir * (len * 0.72f) + Vec3{ 0.0f, 0.26f, 0.0f };
-        Vec3 p3 = p0 + dir * len + Vec3{ 0.0f, 0.02f + 0.35f * f, 0.0f };
+        Vec3 p3 = p0 + dir * len + Vec3{ 0.0f, 0.08f + 0.35f * f, 0.0f };
         AppendWoodTube(verts, indices, { p0, p1, p2, p3 }, { r0, r0 * 0.72f, r0 * 0.44f, 0.022f }, heroLod ? 5 : 4, maxH);
 
         for (int s = 0; s < secPerPrim; ++s)
@@ -2235,7 +2237,7 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
             float rS = Hash21CPU(b * 11.3f + s * 4.1f, 2.7f);
             float side = (s & 1) ? 1.0f : -1.0f;
             float sAz = azim + side * LerpF(0.45f, 0.95f, rS);
-            float sEl = LerpF(0.10f, 0.78f, rS * 0.7f + f * 0.3f);
+            float sEl = LerpF(0.16f, 0.78f, rS * 0.7f + f * 0.3f);
             float sLen = len * LerpF(0.38f, 0.58f, 1.0f - st * 0.5f);
             Vec3 sDir = Normalize({ std::cos(sAz) * std::cos(sEl), std::sin(sEl), std::sin(sAz) * std::cos(sEl) });
             Vec3 sp1 = sOrigin + sDir * (sLen * 0.52f) + Vec3{ 0.0f, 0.10f, 0.0f };
@@ -2254,7 +2256,7 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
                     float rT = Hash21CPU(b * 19.1f + s * 7.3f + tw * 3.1f, 5.9f);
                     float rU = Hash21CPU(b * 5.7f + s * 13.7f + tw * 9.3f, 8.1f);
                     float twAz = sAz + ((tw & 1) ? 0.58f : -0.58f) + (rT - 0.5f) * 0.5f;
-                    float twEl = LerpF(-0.15f, 0.72f, rU);
+                    float twEl = LerpF(-0.08f, 0.72f, rU);
                     Vec3 twDir = Normalize({ std::cos(twAz) * std::cos(twEl), std::sin(twEl), std::sin(twAz) * std::cos(twEl) });
                     float twLen = LerpF(0.55f, 0.95f, rT);
                     Vec3 twTip = twOrig + twDir * twLen;
@@ -2279,7 +2281,7 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
     {
         float a = s * GOLDEN, r0 = Hash21CPU(s * 7.1f, 3.3f), r1 = Hash21CPU(s * 3.9f, 8.2f);
         float rad = LerpF(0.4f, 1.9f, r0);
-        Vec3 cPos = { std::cos(a) * rad, LerpF(6.2f, 7.8f, r1), std::sin(a) * rad };
+        Vec3 cPos = { std::cos(a) * rad, LerpF(6.7f, 8.3f, r1), std::sin(a) * rad };
         Scatter3DLeafCluster(verts, indices, cPos, heroLod ? 0.85f : 1.05f, heroLod ? 58 : 28,
                              heroLod ? 0.11f : 0.22f, heroLod ? 0.19f : 0.34f, crownCenter, maxH, 5000.0f + s * 37.0f);
     }
@@ -2289,8 +2291,8 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
 //    Hero LOD: 273 real 3D boughs & sub-boughs + ~1,050 compact 3D crossed bottle-brush needle sprigs!
 static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uint32_t> &indices, bool heroLod)
 {
-    const float maxH = 9.5f;
-    const Vec3 crownCenter = { 0.0f, 4.6f, 0.0f };
+    const float maxH = 9.8f;
+    const Vec3 crownCenter = { 0.0f, 5.2f, 0.0f };
     const float GOLDEN = 2.3999632f;
 
     int trunkRings = heroLod ? 10 : 6;
@@ -2298,7 +2300,7 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
     for (int r = 0; r < trunkRings; ++r)
     {
         float t = static_cast<float>(r) / (trunkRings - 1);
-        trunkPts.push_back({ std::sin(t * 2.2f) * 0.09f, LerpF(-0.35f, 8.7f, t), 0.0f });
+        trunkPts.push_back({ std::sin(t * 2.2f) * 0.09f, LerpF(-0.35f, 9.0f, t), 0.0f });
         trunkRads.push_back(LerpF(0.34f, 0.032f, std::pow(t, 0.78f)) + ((r == 0) ? 0.10f : 0.0f));
     }
     AppendWoodTube(verts, indices, trunkPts, trunkRads, heroLod ? 10 : 7, maxH);
@@ -2307,7 +2309,7 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
     for (int w = 0; w < whorls; ++w)
     {
         float f = static_cast<float>(w) / std::max(1, whorls - 1);
-        float yBase = LerpF(1.15f, 8.55f, f), bLen = LerpF(2.95f, 0.55f, std::pow(f, 0.80f));
+        float yBase = LerpF(2.15f, 8.85f, f), bLen = LerpF(2.85f, 0.55f, std::pow(f, 0.80f));
         int inWhorl = heroLod ? ((w < 8) ? 5 : 4) : ((w < 6) ? 5 : 4);
         float aoWhorl = LerpF(0.26f, 0.92f, f);
 
@@ -2315,12 +2317,12 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
         {
             float r0 = Hash21CPU(w * 9.7f + k * 3.1f, 2.4f), r1 = Hash21CPU(w * 4.3f + k * 8.9f, 6.1f);
             float az = (static_cast<float>(k) / inWhorl) * 6.2831853f + w * GOLDEN + (r0 - 0.5f) * 0.26f;
-            float droopAng = LerpF(-0.26f, 0.34f, f) + (r1 - 0.5f) * 0.12f;
+            float droopAng = LerpF(-0.14f, 0.34f, f) + (r1 - 0.5f) * 0.10f;
             Vec3 bDir = Normalize({ std::cos(az) * std::cos(droopAng), std::sin(droopAng), std::sin(az) * std::cos(droopAng) });
 
-            Vec3 p0 = { 0.0f, yBase + (r0 - 0.5f) * 0.22f, 0.0f };
-            Vec3 p1 = p0 + bDir * (bLen * 0.52f) - Vec3{ 0.0f, 0.16f * (1.0f - f), 0.0f };
-            Vec3 p2 = p0 + bDir * (bLen * 0.92f) - Vec3{ 0.0f, 0.06f * (1.0f - f), 0.0f };
+            Vec3 p0 = { 0.0f, yBase + (r0 - 0.5f) * 0.18f, 0.0f };
+            Vec3 p1 = p0 + bDir * (bLen * 0.52f) - Vec3{ 0.0f, 0.10f * (1.0f - f), 0.0f };
+            Vec3 p2 = p0 + bDir * (bLen * 0.92f) - Vec3{ 0.0f, 0.04f * (1.0f - f), 0.0f };
             float br0 = 0.068f * (1.0f - 0.55f * f);
 
             if (heroLod || w < 7)
@@ -2347,7 +2349,7 @@ static void BuildConiferTreeMesh(std::vector<TreeVertex> &verts, std::vector<uin
     for (int s = 0; s < 5; ++s)
     {
         float a = s * 1.2566f;
-        Append3DConiferSprig(verts, indices, { 0.0f, 8.2f, 0.0f }, Normalize({ std::cos(a) * 0.25f, 0.96f, std::sin(a) * 0.25f }),
+        Append3DConiferSprig(verts, indices, { 0.0f, 8.5f, 0.0f }, Normalize({ std::cos(a) * 0.25f, 0.96f, std::sin(a) * 0.25f }),
                              1.25f, 0.42f, crownCenter, 0.95f, s * 0.2f, maxH);
     }
 }
@@ -3121,7 +3123,7 @@ int main(int argc, char **argv)
     auto ibWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  watI);
 
     // --- 2-Cascade Directional Shadow Maps ---
-    const UINT kShadowNear = 4096, kShadowFar = 2048;
+    const UINT kShadowNear = 4096, kShadowFar = 4096;
     ComPtr<ID3D11Texture2D> shTexNear, shTexFar;
     ComPtr<ID3D11DepthStencilView> shDsvNear, shDsvFar;
     ComPtr<ID3D11ShaderResourceView> shSrvNear, shSrvFar;
@@ -3368,7 +3370,8 @@ int main(int argc, char **argv)
         Vec3 sunDir, sunCol, zenith, horizon, fogCol;
         if (winState.lightingMode == 1)
         {
-            sunDir  = Normalize({ 0.44f, 0.46f, 0.77f });
+            // Daylight: visible right above the central mountain saddle (yaw -4.0 deg, elev 22.0 deg)
+            sunDir  = Normalize({ -0.065f, 0.375f, 0.925f });
             sunCol  = { 1120.0f, 1020.0f, 860.0f };
             zenith  = { 68.0f, 148.0f, 340.0f };
             horizon = { 210.0f, 260.0f, 340.0f };
@@ -3376,7 +3379,8 @@ int main(int argc, char **argv)
         }
         else if (winState.lightingMode == 2)
         {
-            sunDir  = Normalize({ -0.35f, 0.36f, 0.86f });
+            // Night: luminous moon framed in the central mountain pass (yaw -6.0 deg, elev 19.8 deg)
+            sunDir  = Normalize({ -0.098f, 0.339f, 0.936f });
             sunCol  = { 120.0f, 155.0f, 235.0f };
             zenith  = { 0.4f, 1.0f, 3.0f };
             horizon = { 2.8f, 5.2f, 10.5f };
@@ -3384,7 +3388,8 @@ int main(int argc, char **argv)
         }
         else
         {
-            sunDir  = Normalize({ 0.28f, 0.20f, 0.94f });
+            // Sunset (default): dramatic sun visible dead-center between the twin mountain peaks (yaw -5.5 deg, elev 18.8 deg)
+            sunDir  = Normalize({ -0.091f, 0.322f, 0.942f });
             sunCol  = { 1150.0f, 575.0f, 195.0f };
             zenith  = { 18.0f, 48.0f, 138.0f };
             horizon = { 310.0f, 145.0f, 58.0f };
@@ -3420,8 +3425,9 @@ int main(int argc, char **argv)
 
         Vec3 c0Center = { -2.0f, 3.5f, -6.0f };
         Mat4 lightVPNear = MulMat(LookAtLH(c0Center + sunDir * 85.0f, c0Center, { 0, 1, 0 }), OrthoLH(46.0f, 46.0f, 10.0f, 170.0f));
-        Vec3 c1Center = { 0.0f, 8.0f, 32.0f };
-        Mat4 lightVPFar  = MulMat(LookAtLH(c1Center + sunDir * 145.0f, c1Center, { 0, 1, 0 }), OrthoLH(195.0f, 195.0f, 10.0f, 300.0f));
+        // Cascade 1 covers the full 290m mountain amphitheater (z=-45..225) so distant peaks cast real shadows on all foothills & far trees!
+        Vec3 c1Center = { 0.0f, 18.0f, 90.0f };
+        Mat4 lightVPFar  = MulMat(LookAtLH(c1Center + sunDir * 220.0f, c1Center, { 0, 1, 0 }), OrthoLH(290.0f, 290.0f, 10.0f, 460.0f));
 
         FrameCB fcb = {};
         fcb.viewProj          = vpJit;
@@ -3520,7 +3526,7 @@ int main(int argc, char **argv)
             drawTreeBatch(vbCH.Get(), ibCH.Get(), static_cast<UINT>(chI.size()), vbCHI.Get(), nCH);
         }
 
-        // --- PASS 1b: 2048x2048 CASCADE 1 SHADOW MAP (Full Valley + Mountain Outcrops + All Trees) ---
+        // --- PASS 1b: 4096x4096 CASCADE 1 SHADOW MAP (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
         fcb.extraParams[2] = 1.0f;
         uploadCB(fcb);
         context->OMSetRenderTargets(0, nullptr, shDsvFar.Get());
