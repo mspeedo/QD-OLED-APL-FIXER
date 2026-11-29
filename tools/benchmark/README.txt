@@ -1,11 +1,15 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time procedural 3D HDR Alpine Valley landscape (raymarched terrain,
-mountain lake with animated specular glints up to ~2,200 nits, volumetric clouds,
-soft terrain shadows, dark OLED crevices, and vivid sunset/foliage colors) with
-looping camera panning motion — providing realistic real-game GPU load, active
-motion-boost / APL transitions, and great visual inspection!
+Renders a real-time D3D11 rasterized 3D HDR Alpine Valley landscape:
+  - 256x256 (130k tris) alpine valley terrain with mipmapped 16x-anisotropic PBR rock/grass/snow textures & normal maps
+  - Up to 3,600 instanced 3D pine/spruce trees (bark trunks + 6-tier needle alpha-cutout swaying boughs)
+  - Up to 180,000 instanced 3D wind-swept meadow grass tufts (3 crossed curved blades with backlit subsurface scattering)
+  - 2048x2048 directional shadow map with 9-tap hardware PCF soft shadows
+  - Animated alpine lake with Fresnel sky reflections & ~2,200 nit specular sun glints
+  - HDR sky dome with volumetric clouds, sun disc, and night stars + lakeside campfires
+  - Real Halton(2,3) depth-reprojected YCoCg TAA (Karis tone-weighted 3x3 variance clipping — clean foliage AA + genuine TAA motion softness for sharpening testing!)
+  - 1/4-res separable HDR bloom + ST.2084 HDR10 PQ / linear scRGB / ACES SDR output
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
@@ -36,8 +40,9 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   Space   Pause / resume camera pan
   C       Cycle camera mode: Pan -> APL-Sweep -> Static
   1/2/3   Switch lighting: 1=Sunset (~16% APL), 2=Daylight (~30% APL), 3=Night (~4% APL + campfires/stars)
-  T       Toggle simulated linear-HDR TAA blur (great for live sharpening A/B testing!)
-  Q       Cycle raymarch quality: High -> Med -> Low
+  T       Toggle real Halton depth-reprojected TAA (ON/OFF — great for live sharpening A/B testing!)
+  B       Toggle 1/4-res HDR Bloom (ON/OFF)
+  Q       Cycle scene density & cloud quality: High (3,600 trees / 180k grass) -> Med -> Low
 
 CLI Arguments for run_bench.bat
 -------------------------------
@@ -54,6 +59,7 @@ Extra BenchmarkHost.exe Flags (for custom CLI runs)
 ---------------------------------------------------
   --camera pan|apl-sweep|static   Camera motion mode (default: pan)
   --lighting sunset|daylight|night Lighting preset (default: sunset)
-  --quality low|medium|high       3D terrain/cloud raymarch detail (default: high)
-  --taa-blur                      Enable simulated linear-HDR TAA softness before PQ/scRGB output
+  --quality low|medium|high       Tree/grass instance density & cloud steps (default: high)
+  --no-taa                        Disable Halton depth-reprojected TAA
+  --no-bloom                      Disable 1/4-res separable HDR bloom
   --flush-l2                      Flush 64 MB L2 cache right before ReShade (worst-case cold-VRAM test)
