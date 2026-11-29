@@ -224,12 +224,19 @@ static float FrontMeadowMaskCPU(float x, float z)
     return SmoothstepF(22.0f, 68.0f, z) * (1.0f - SmoothstepF(40.0f, 82.0f, x));
 }
 
-// A distant left-hand massif, separate from the open central meadow.
+// Connected left-hand range: keep the original massif and extend its
+// ridgeline toward the outer edge and inner-left horizon. A smooth union
+// joins the shoulders without seams, leaving the central valley unobstructed.
 static float LeftMountainMaskCPU(float x, float z)
 {
-    float dx = (x + 103.0f) / 46.0f;
-    float dz = (z - 112.0f) / 58.0f;
-    return 1.0f - SmoothstepF(0.0f, 1.0f, std::sqrt(dx*dx + dz*dz));
+    auto lobe = [=](float cx, float cz, float rx, float rz) {
+        float dx = (x-cx)/rx, dz = (z-cz)/rz;
+        return 1.0f - SmoothstepF(0.0f, 1.0f, std::sqrt(dx*dx + dz*dz));
+    };
+    float main = lobe(-103.0f,112.0f,46.0f,58.0f);
+    float outer = 0.85f*lobe(-125.0f,76.0f,46.0f,65.0f);
+    float inner = 0.90f*lobe(-66.0f,166.0f,60.0f,78.0f);
+    return 1.0f - (1.0f-main)*(1.0f-outer)*(1.0f-inner);
 }
 
 static float TerrainHeightCPU(float x, float z)
@@ -831,7 +838,10 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float frontMeadow = smoothstep(22.0, 68.0, wp.z) * (1.0 - smoothstep(40.0, 82.0, wp.x));
     // Same envelope as LeftMountainMaskCPU: grass at the base, granite
     // and natural alpine ledges higher up. Keep the continuous rock face.
-    float leftMountain = 1.0 - smoothstep(0.0, 1.0, length((wp.xz-float2(-103.0,112.0))/float2(46.0,58.0)));
+    float leftMain = 1.0 - smoothstep(0.0,1.0,length((wp.xz-float2(-103.0,112.0))/float2(46.0,58.0)));
+    float leftOuter = 0.85*(1.0-smoothstep(0.0,1.0,length((wp.xz-float2(-125.0,76.0))/float2(46.0,65.0))));
+    float leftInner = 0.90*(1.0-smoothstep(0.0,1.0,length((wp.xz-float2(-66.0,166.0))/float2(60.0,78.0))));
+    float leftMountain = 1.0 - (1.0-leftMain)*(1.0-leftOuter)*(1.0-leftInner);
     frontMeadow *= 1.0 - smoothstep(0.10,0.52,leftMountain) * smoothstep(12.0,24.0,wp.y);
     rockMask *= lerp(1.0, 0.13, frontMeadow);
     screeMask *= lerp(1.0, 0.10, frontMeadow);
