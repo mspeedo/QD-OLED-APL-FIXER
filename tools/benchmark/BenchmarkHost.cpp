@@ -224,6 +224,14 @@ static float FrontMeadowMaskCPU(float x, float z)
     return SmoothstepF(22.0f, 68.0f, z) * (1.0f - SmoothstepF(40.0f, 82.0f, x));
 }
 
+// A distant left-hand massif, separate from the open central meadow.
+static float LeftMountainMaskCPU(float x, float z)
+{
+    float dx = (x + 103.0f) / 46.0f;
+    float dz = (z - 112.0f) / 58.0f;
+    return 1.0f - SmoothstepF(0.0f, 1.0f, std::sqrt(dx*dx + dz*dz));
+}
+
 static float TerrainHeightCPU(float x, float z)
 {
     float valleyX = std::sin(z * 0.026f) * 15.0f + std::cos(z * 0.014f) * 9.0f;
@@ -284,6 +292,20 @@ static float TerrainHeightCPU(float x, float z)
     // rebuilding a mountain or changing the lake basin and camera platform.
     float leftRise = leftOpening * lakeBasin * (1.0f - SmoothstepF(-12.0f, 0.0f, x));
     h += leftRise * (1.2f + 2.0f * hillNoise);
+
+    // Keep the new mountain well behind the foreground and on the far left.
+    // A rounded massif envelope with asymmetric ridged granite spurs,
+    // erosion gullies and small strata gives a natural uneven silhouette.
+    float leftMountain = LeftMountainMaskCPU(x, z);
+    if (leftMountain > 0.0f)
+    {
+        float ridge = 1.0f - std::fabs(2.0f * Noise2DCPU(x*0.043f+17.3f,z*0.043f+8.1f)-1.0f);
+        float crag = 1.0f - std::fabs(2.0f * Noise2DCPU(x*0.112f+4.7f,z*0.112f+9.4f)-1.0f);
+        float erosion = std::fabs(2.0f * Noise2DCPU(x*0.079f+6.1f,z*0.079f+12.2f)-1.0f);
+        float rise = 25.0f + 11.0f*ridge*ridge + 4.0f*crag*crag + 5.0f*nMacro - 3.5f*(1.0f-erosion);
+        float strata = 0.65f*std::sin((h+rise*leftMountain)*0.81f+nMid*3.4f);
+        h += leftMountain * lakeBasin * (rise + strata);
+    }
     return h;
 }
 
@@ -807,6 +829,10 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float autumnMask = smoothstep(0.50, 0.78, i.meta.y) * smoothstep(0.70, 0.90, slope) * smoothstep(11.0, 2.0, wp.y);
 
     float frontMeadow = smoothstep(22.0, 68.0, wp.z) * (1.0 - smoothstep(40.0, 82.0, wp.x));
+    // Same envelope as LeftMountainMaskCPU: grass at the base, granite
+    // and natural alpine ledges higher up. Keep the continuous rock face.
+    float leftMountain = 1.0 - smoothstep(0.0, 1.0, length((wp.xz-float2(-103.0,112.0))/float2(46.0,58.0)));
+    frontMeadow *= 1.0 - smoothstep(0.10,0.52,leftMountain) * smoothstep(12.0,24.0,wp.y);
     rockMask *= lerp(1.0, 0.13, frontMeadow);
     screeMask *= lerp(1.0, 0.10, frontMeadow);
     snowMask *= 1.0 - frontMeadow;
