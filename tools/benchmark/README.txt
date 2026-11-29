@@ -50,7 +50,7 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
 
 CLI Arguments for run_bench.bat
 -------------------------------
-  run_bench.bat [mode] [width] [height] [fps] [camera] [lighting] [quality]
+  run_bench.bat [mode] [width] [height] [fps] [camera] [lighting] [quality] [peak_nits]
 
 Examples:
   run_bench.bat pq 3440 1440 120 pan sunset high
@@ -58,9 +58,11 @@ Examples:
   run_bench.bat pq 3440 1440 120 apl-sweep sunset high
   run_bench.bat scrgb 3440 1440 120 pan daylight high
   run_bench.bat pq 3840 2160 120 pan night medium
+  run_bench.bat pq 3440 1440 120 pan daylight high 1600
 
 Extra BenchmarkHost.exe Flags (for custom CLI runs)
 ---------------------------------------------------
+  --peak-nits 100..10000          HDR output peak in nits (default: 1300; PQ and scRGB only)
   --camera pan|apl-sweep|static   Camera motion mode (default: pan)
   --lighting sunset|daylight|night Lighting preset (default: sunset)
   --quality low|medium|high       Tree/grass instance density & cloud steps (default: high)
@@ -68,3 +70,18 @@ Extra BenchmarkHost.exe Flags (for custom CLI runs)
   --no-ao                         Disable Screen-Space Ray-Traced GTAO + Contact Shadows
   --no-bloom                      Disable 1/4-res separable HDR bloom
   --flush-l2                      Flush 64 MB L2 cache right before ReShade (worst-case cold-VRAM test)
+
+
+HDR Peak Mapping
+----------------
+The default HDR output peak is 1300 nits, for both interactive and automated runs.
+For example: BenchmarkHost.exe --mode pq --peak-nits 1600
+The peak is a ceiling on the brightest linear RGB channel, not a forced exposure.
+The original scene lighting, materials, TAA and bloom are unchanged. The final
+HDR pass leaves pixels at or below 80% of the requested peak unchanged and maps
+higher values through a smooth hue-preserving shoulder to the target peak at
+10000 source nits. RGB ratios remain unchanged; absolute highlight brightness
+and contrast above the knee are necessarily compressed. Source values above
+10000 nits share the same output ceiling. PQ remains absolute ST.2084 (10000-nit
+reference); scRGB remains 80 nits per unit. SDR output is unchanged. HDR10
+10-bit quantization may cause small deviations from the nominal ceiling.

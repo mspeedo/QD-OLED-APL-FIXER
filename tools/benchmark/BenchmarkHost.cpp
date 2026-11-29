@@ -286,6 +286,7 @@ struct HostConfig
     std::string doneFile = "bench_done.flag";
     int timeoutSec = 0;
     int fpsLimit = 120;
+    float peakNits = 1300.0f;
     bool benchMode = false;
     bool enableTaa = true;
     bool enableBloom = true;
@@ -328,7 +329,7 @@ struct alignas(16) FrameCB
     float screenParams[4];
     float jitterParams[4];
     float sunScreen[4];
-    float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass
+    float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -1475,6 +1476,26 @@ float3 LinearToSRGB(float3 c)
     return lerp(c * 12.92, 1.055 * pow(max(c, 1e-6), 1.0 / 2.4) - 0.055, step(0.0031308, c));
 }
 
+// Map the scene's original 10,000-nit HDR range into the requested display range.
+// Leave the lower 80% of the target range untouched. Above that knee, a
+// continuously differentiable rational shoulder retains highlight gradients.
+// A single linear-RGB multiplier preserves chromaticity (no channel clipping
+// or saturation loss). The brightest channel is bounded, not just luminance.
+float3 MapHDRPeak(float3 nits, float peakNits)
+{
+    const float sourcePeak = 10000.0;
+    float knee = peakNits * 0.80;
+    float maxRGB = max(nits.r, max(nits.g, nits.b));
+    if (maxRGB <= knee) return nits;
+
+    float headroom = peakNits - knee;
+    float x = min(maxRGB, sourcePeak) - knee;
+    // Unit slope at the knee; sourcePeak maps exactly to peakNits.
+    float shoulder = max(0.0, 1.0 / headroom - 1.0 / (sourcePeak - knee));
+    float mapped = min(peakNits, knee + x / (1.0 + x * shoulder));
+    return nits * (mapped / maxRGB);
+}
+
 float4 PSPresent(FullscreenPSIn i) : SV_Target
 {
     float3 nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
@@ -1482,6 +1503,7 @@ float4 PSPresent(FullscreenPSIn i) : SV_Target
         nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * 0.40;
 
     int modeId = int(g_SunColorNits.w + 0.5);
+    if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
     if (modeId == 2)      return float4(LinearToPQ(nits / 10000.0), 1.0);
     else if (modeId == 1) return float4(nits / 80.0, 1.0);
     else                  return float4(LinearToSRGB(ACESFilm(nits / 200.0)), 1.0);
@@ -2659,6 +2681,18 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--done-file") == 0 && i + 1 < argc) cfg.doneFile = argv[++i];
         else if (std::strcmp(argv[i], "--timeout") == 0 && i + 1 < argc)  cfg.timeoutSec = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--fps") == 0 && i + 1 < argc)      cfg.fpsLimit = std::max(0, std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--peak-nits") == 0)
+        {
+            char *end = nullptr;
+            const char *value = (i + 1 < argc) ? argv[++i] : "";
+            float peak = std::strtof(value, &end);
+            if (end == value || *end != '\0' || !std::isfinite(peak) || peak < 100.0f || peak > 10000.0f)
+            {
+                std::fprintf(stderr, "[BenchmarkHost] ERROR: --peak-nits requires a number from 100 to 10000.\n");
+                std::exit(EXIT_FAILURE);
+            }
+            cfg.peakNits = peak;
+        }
     }
     if (cfg.benchMode)
     {
@@ -2794,6 +2828,7 @@ int main(int argc, char **argv)
     }
 
     HostConfig cfg = ParseArgs(argc, argv);
+    if (cfg.mode != "sdr") std::printf("[BenchmarkHost] HDR peak: %.1f nits\n", cfg.peakNits);
     if (cfg.benchMode) { SetEnvironmentVariableA("SHADER_BENCH_AUTO", "1"); DeleteFileA(cfg.doneFile.c_str()); }
     else               { SetEnvironmentVariableA("SHADER_BENCH_AUTO", nullptr); }
 
@@ -3328,6 +3363,7 @@ int main(int argc, char **argv)
         fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
         fcb.extraParams[1] = static_cast<float>(frameCount & 63u);
         fcb.extraParams[2] = 0.0f;
+        fcb.extraParams[3] = cfg.peakNits;
         uploadCB(fcb);
 
         auto scaleCount = [&](size_t total, float medFrac, float lowFrac) -> UINT {
