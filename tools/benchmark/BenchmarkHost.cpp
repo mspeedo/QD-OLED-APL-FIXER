@@ -478,14 +478,16 @@ float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float 
     float ca = cos(ang), sa = sin(ang);
     float2x2 rot = float2x2(ca, -sa, sa, ca);
 
-    float3 bNear = worldPos + worldNorm * (0.028 * nearBiasScale) + g_SunDir.xyz * (0.025 * nearBiasScale);
+    float3 nearN = dot(worldNorm, g_SunDir.xyz) >= 0.0 ? worldNorm : -worldNorm;
+    float3 bNear = worldPos + nearN * (0.012 * nearBiasScale) + g_SunDir.xyz * (0.012 * nearBiasScale);
     float4 lp0 = mul(float4(bNear, 1.0), g_LightViewProjNear);
     float3 sc0 = lp0.xyz / max(lp0.w, 1e-5);
     float2 uv0 = float2(sc0.x * 0.5 + 0.5, 0.5 - sc0.y * 0.5);
     float edge0 = max(abs(uv0.x - 0.5), abs(uv0.y - 0.5));
 
     float sh0 = 1.0;
-    if (edge0 < 0.495 && sc0.z > 0.0 && sc0.z < 1.0)
+    bool nearValid = edge0 < 0.495 && sc0.z > 0.0 && sc0.z < 1.0;
+    if (nearValid)
     {
         float r0 = 1.65 / 4096.0;
         float acc = 0.0;
@@ -496,14 +498,19 @@ float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float 
         if (edge0 < 0.43) return sh0;
     }
 
-    float3 bFar = worldPos + worldNorm * 0.11 + g_SunDir.xyz * 0.09;
+    uint farWidth, farHeight;
+    g_TexShadowFar.GetDimensions(farWidth, farHeight);
+    float texelWorld = 290.0 / max(float(farWidth), 1.0);
+    // Offset in the light-facing direction, never away from thin foliage casters.
+    float3 biasN = dot(worldNorm, g_SunDir.xyz) >= 0.0 ? worldNorm : -worldNorm;
+    float3 bFar = worldPos + biasN * (0.32 * texelWorld) + g_SunDir.xyz * (0.42 * texelWorld);
     float4 lp1 = mul(float4(bFar, 1.0), g_LightViewProjFar);
     float3 sc1 = lp1.xyz / max(lp1.w, 1e-5);
     float2 uv1 = float2(sc1.x * 0.5 + 0.5, 0.5 - sc1.y * 0.5);
     float sh1 = 1.0;
     if (uv1.x > 0.002 && uv1.x < 0.998 && uv1.y > 0.002 && uv1.y < 0.998 && sc1.z > 0.0 && sc1.z < 1.0)
     {
-        float r1 = 2.0 / 4096.0;
+        float r1 = 1.25 / max(float(farWidth), 1.0);
         float acc = 0.0;
         [unroll]
         for (int k = 0; k < 8; ++k)
@@ -511,7 +518,7 @@ float SampleShadowCSM(float3 worldPos, float3 worldNorm, float2 screenXY, float 
         sh1 = acc * (1.0 / 8.0);
     }
 
-    return lerp(sh0, sh1, smoothstep(0.43, 0.495, edge0));
+    return nearValid ? lerp(sh0, sh1, smoothstep(0.43, 0.495, edge0)) : sh1;
 }
 
 float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
@@ -699,47 +706,39 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     return o;
 }
 
-// Dual-scale tri-planar granite: Macro 20m cliff strata + Micro crisp rock fractures -> ultra-detailed even at 160m!
+// Three independent world-space scales retain readable distant cliffs and fine nearby grit.
+void SampleRockLayer(float3 wp, float3 w, float scale, float2 offset, out float3 alb, out float3 grad)
+{
+    float2 ux = wp.zy * scale + offset;
+    float2 uy = wp.xz * scale + offset.yx;
+    float2 uz = wp.xy * scale - offset;
+    alb = g_TexRockAlbedo.Sample(g_AnisoWrap, ux).rgb * w.x
+        + g_TexRockAlbedo.Sample(g_AnisoWrap, uy).rgb * w.y
+        + g_TexRockAlbedo.Sample(g_AnisoWrap, uz).rgb * w.z;
+    float3 nx = g_TexRockNormal.Sample(g_AnisoWrap, ux).xyz * 2.0 - 1.0;
+    float3 ny = g_TexRockNormal.Sample(g_AnisoWrap, uy).xyz * 2.0 - 1.0;
+    float3 nz = g_TexRockNormal.Sample(g_AnisoWrap, uz).xyz * 2.0 - 1.0;
+    // Convert tangent-space slopes into the corresponding world-space UV axes.
+    grad = float3(0, nx.y, nx.x) * (w.x / max(nx.z, 0.30))
+         + float3(ny.x, 0, ny.y) * (w.y / max(ny.z, 0.30))
+         + float3(nz.x, nz.y, 0) * (w.z / max(nz.z, 0.30));
+}
+
 void SampleTriplanarRockDual(float3 wp, float3 N, out float3 outAlb, out float3 outNrm, out float outCrevice)
 {
     float3 w = pow(abs(N), 4.0);
     w /= max(w.x + w.y + w.z, 1e-4);
-
-    // Macro cliff bands & bold geological fault cracks (visible crystal-clear on distant peaks!)
-    float sm = 0.042;
-    float3 amX = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.zy * sm).rgb;
-    float3 amY = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.xz * sm).rgb;
-    float3 amZ = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.xy * sm).rgb;
-    float3 albMacro = amX * w.x + amY * w.y + amZ * w.z;
-
-    float3 nmX = g_TexRockNormal.Sample(g_AnisoWrap, wp.zy * sm).xyz * 2.0 - 1.0;
-    float3 nmY = g_TexRockNormal.Sample(g_AnisoWrap, wp.xz * sm).xyz * 2.0 - 1.0;
-    float3 nmZ = g_TexRockNormal.Sample(g_AnisoWrap, wp.xy * sm).xyz * 2.0 - 1.0;
-
-    // Micro fractured granite grain & scree rubble
-    float sf = 0.27;
-    float3 afX = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.zy * sf).rgb;
-    float3 afY = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.xz * sf).rgb;
-    float3 afZ = g_TexRockAlbedo.Sample(g_AnisoWrap, wp.xy * sf).rgb;
-    float3 albMicro = afX * w.x + afY * w.y + afZ * w.z;
-
-    float3 nfX = g_TexRockNormal.Sample(g_AnisoWrap, wp.zy * sf).xyz * 2.0 - 1.0;
-    float3 nfY = g_TexRockNormal.Sample(g_AnisoWrap, wp.xz * sf).xyz * 2.0 - 1.0;
-    float3 nfZ = g_TexRockNormal.Sample(g_AnisoWrap, wp.xy * sf).xyz * 2.0 - 1.0;
-
-    // Rich granite mineral color variation (cool slate + warm iron-ochre strata streaks!)
-    float strataBand = sin(wp.y * 0.55 + albMacro.r * 6.5) * 0.5 + 0.5;
-    float3 strataTint = lerp(float3(0.76, 0.78, 0.84), float3(1.12, 0.94, 0.78), strataBand);
-    outAlb = (albMicro * 0.58 + albMacro * 0.42) * lerp(0.55, 1.38, albMacro.r) * strataTint;
-    outCrevice = saturate(albMacro.r * 1.45 + albMicro.r * 0.65);
-
-    float3 dX = nmX * 0.68 + nfX * 0.55;
-    float3 dY = nmY * 0.68 + nfY * 0.55;
-    float3 dZ = nmZ * 0.68 + nfZ * 0.55;
-    float3 wnX = float3(N.x, dX.y, dX.x);
-    float3 wnY = float3(dY.x, N.y, dY.y);
-    float3 wnZ = float3(dZ.x, dZ.y, N.z);
-    outNrm = normalize(wnX * w.x + wnY * w.y + wnZ * w.z);
+    float3 a0, a1, a2, g0, g1, g2;
+    SampleRockLayer(wp, w, 0.045, float2(0.13, 0.31), a0, g0);
+    SampleRockLayer(wp, w, 0.145, float2(0.47, 0.19), a1, g1);
+    SampleRockLayer(wp, w, 0.48, float2(0.73, 0.57), a2, g2);
+    float strata = sin(wp.y * 0.72 + wp.x * 0.045 - wp.z * 0.026 + a0.r * 8.0) * 0.5 + 0.5;
+    float3 mineral = lerp(float3(0.84, 0.89, 1.03), float3(1.14, 0.97, 0.81), strata);
+    outAlb = (a0 * 0.40 + a1 * 0.38 + a2 * 0.22) * lerp(0.70, 1.30, saturate(a0.r * 2.8)) * mineral;
+    outCrevice = saturate(a0.r * 1.65 + a1.r * 1.05 + a2.r * 0.55);
+    float3 grad = g0 * 0.85 + g1 * 0.75 + g2 * 0.40;
+    grad -= N * dot(N, grad); // preserve geometric normal on steep/negative faces
+    outNrm = normalize(N + grad);
 }
 
 SceneMRT PSTerrainMain(TerrainPSIn i)
@@ -775,7 +774,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 
     float3 screeCol = lerp(rockAlb * 0.72, grassAlb * float3(0.35, 0.45, 0.22), 0.25);
     float3 shoreCol = rockAlb * float3(0.48, 0.42, 0.34);
-    float3 snowCol  = float3(0.84, 0.89, 0.96);
+    float3 snowCol  = float3(0.84, 0.89, 0.96) * lerp(0.74, 1.0, rockCrev);
 
     float3 albedo = lerp(meadowCol, screeCol, screeMask);
     albedo = lerp(albedo, rockAlb * 0.88, rockMask);
@@ -800,6 +799,9 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     return o;
 }
 
+)HLSL";
+
+static const char *g_SceneHLSL_Part2b = R"HLSL(
 // ============================================================================
 // PASS B: INSTANCED 3D GRANITE BOULDERS & MOUNTAIN CRAG OUTCROPS (2,200 rocks!)
 // ============================================================================
@@ -855,7 +857,7 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
 
     float3 direct  = albedo * g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * (specGGX * 0.72);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, saturate(rockN.y * 0.5 + 0.5));
-    float3 ambient = albedo * ambSky + EvalNightLights(wp, rockN, albedo);
+    float3 ambient = albedo * ambSky * lerp(0.55, 1.0, crev) + EvalNightLights(wp, rockN, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -886,6 +888,8 @@ float3 TransformTreePos(TreeVSIn v, out float3 outNorm)
     rp.y += flutter * 0.45;
     rp.z += sway * 0.40 - flutter * 0.55;
 
+    // Inverse-transpose correction for the per-instance vertical stretch.
+    rn.y /= max(v.rotTint.y, 0.001);
     outNorm = normalize(rn);
     return v.posScale.xyz + rp;
 }
@@ -908,7 +912,7 @@ void PSTreeShadow(TreeShadowPSIn i)
     float aLeaf  = g_TexSingleLeafAlb.Sample(g_AnisoWrap, i.uv).a;
     float aConif = g_TexConiferAlb.Sample(g_AnisoWrap, i.uv).a;
     float a = (i.kind > 1.5) ? aConif : ((i.kind > 0.5) ? aLeaf : 1.0);
-    clip(a - 0.42);
+    clip(a - 0.40);
 }
 
 TreePSIn VSTreeMain(TreeVSIn v)
@@ -978,17 +982,23 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
         specScale = 0.92;
     }
 
-    float sh  = SampleShadowCSM(wp, baseN, i.pos.xy, 1.35);
+    float sh  = SampleShadowCSM(wp, baseN, i.pos.xy, 0.75);
     float ndl = saturate(dot(N, g_SunDir.xyz) * 0.86 + 0.14);
     float ao  = saturate(i.meta.y);
+    float distant = smoothstep(25.0, 65.0, length(g_CamPos.xyz - wp));
+    // Tighten distant canopy lighting using the existing per-leaf cavity AO.
+    // This complements real shadow-map visibility rather than replacing it.
+    float cavity = lerp(1.0, lerp(0.58, 1.0, ao), distant);
+    float faceLight = kind > 0.5 ? abs(dot(leafGeoN, g_SunDir.xyz)) : saturate(dot(N, g_SunDir.xyz));
+    ndl = lerp(ndl, faceLight, distant * 0.70) * cavity;
 
     float specGGX = EvalGGXSpecular(specN, V, g_SunDir.xyz, roughness, 0.045) * sh * ao;
     // Strictly zero sun backlighting when in mountain/terrain shadow (prevents glowing leaves behind peaks!)
-    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.0) * sssWeight * sh * (0.35 + 0.65 * i.meta.w);
+    float backLit = pow(saturate(dot(-V, g_SunDir.xyz)), 3.0) * sssWeight * sh * (0.35 + 0.65 * i.meta.w) * lerp(1.0, 0.72 * cavity, distant);
 
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * float3(1.08, 1.24, 0.44) * (backLit * 1.00))
                    + g_SunColorNits.rgb * (specGGX * specScale);
-    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.036, g_ZenithNits.rgb * 0.135, saturate(N.y * 0.5 + 0.5)) * ao * lerp(0.56, 1.0, sh);
+    float3 ambSky  = lerp(g_HorizonNits.rgb * 0.036, g_ZenithNits.rgb * 0.135, saturate(N.y * 0.5 + 0.5)) * ao * lerp(lerp(0.56, 0.38, distant), 1.0, sh);
     float3 ambient = albedo * ambSky + EvalNightLights(wp, N, albedo);
 
     SceneMRT o;
@@ -1182,10 +1192,7 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
     float3 colNits = lerp(waterBody, reflSky, fresnel * (1.0 - foamMask * 0.7)) + glint;
     colNits = lerp(colNits, foamCol, foamMask * 0.65);
 
-    float dist = length(wp - g_CamPos.xyz);
-    float fogAmt = (1.0 - exp(-max(dist - 22.0, 0.0) * 0.0022));
-    float3 fogCol = g_FogNits.rgb * 0.55 + g_SunColorNits.rgb * (0.24 * pow(saturate(dot(-V, g_SunDir.xyz)), 7.0));
-    colNits = lerp(colNits, fogCol, saturate(fogAmt * 0.62));
+    // Clear air: keep water reflections and surface glints free of distance haze.
 
     float alpha = saturate(smoothstep(0.0, 0.25, waterThickness) * 0.94 + foamMask * 0.5 + fresnel * 0.5);
     return float4(max(colNits, 0.0.xxx), alpha);
@@ -1384,17 +1391,7 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     float contactSh = saturate(aoSh.y);
     float3 colNits  = direct * contactSh + ambient * gtao;
 
-    // Clean crisp aerial perspective (preserves sharp distant mountain rock detail!)
-    float3 wp = ReconstructWorldPos(i.uv, d0);
-    float3 toP = wp - g_CamPos.xyz;
-    float dist = length(toP);
-    float3 rd  = toP / max(dist, 1e-4);
-    float heightAtten = exp(-max(wp.y, 0.0) * 0.032);
-    float fogAmt = 1.0 - exp(-max(dist - 28.0, 0.0) * 0.0019 * (0.35 + 0.65 * heightAtten));
-    float sunScat = pow(saturate(dot(rd, g_SunDir.xyz)), 8.0);
-    float3 fogCol = g_FogNits.rgb * 0.52 + g_SunColorNits.rgb * (0.22 * sunScat);
-    colNits = lerp(colNits, fogCol, saturate(fogAmt * 0.60));
-
+    // Clear air: no distance-dependent color overlay on opaque geometry.
     return float4(max(colNits, 0.0.xxx), 1.0);
 }
 )HLSL";
@@ -1502,22 +1499,7 @@ float4 PSBloomExtract(FullscreenPSIn i) : SV_Target
     float lum = dot(c, float3(0.2627, 0.6780, 0.0593));
     float3 bloom = c * smoothstep(380.0, 1100.0, lum) * 0.30;
 
-    float sunVis = g_JitterParams.w;
-    if (sunVis > 0.01)
-    {
-        float2 toSun = g_SunScreen.xy - i.uv;
-        float radialMask = exp(-length(toSun) * 2.5) * sunVis;
-        float shaft = 0.0, weight = 1.0;
-        float2 stepUV = toSun * (0.72 / 12.0), suv = i.uv;
-        [unroll]
-        for (int s = 0; s < 12; ++s)
-        {
-            suv += stepUV;
-            shaft += step(0.9992, g_DepthTex.SampleLevel(g_LinearClamp, suv, 0).r) * weight;
-            weight *= 0.88;
-        }
-        bloom += g_SunColorNits.rgb * (shaft * radialMask * 0.024);
-    }
+    // Retain local HDR bloom only; no broad artificial sun-shaft/haze veil.
     return float4(bloom, 1.0);
 }
 
@@ -1866,12 +1848,18 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
                 float rRidge = 1.0f - std::fabs(n2 * 2.0f - 1.0f);
                 float crack1 = 1.0f - std::fabs(n3 * 2.0f - 1.0f);
                 float crack2 = 1.0f - std::fabs(n4 * 2.0f - 1.0f);
-                float rh = n1 * 0.22f + rRidge * rRidge * 0.32f + strata * 0.18f + crack1 * crack1 * 0.16f + crack2 * crack2 * 0.08f + n5 * 0.04f;
+                float fault = SmoothstepF(0.015f, 0.12f, std::fabs(n2 - 0.5f + (n1 - 0.5f) * 0.17f));
+                float fissure = SmoothstepF(0.018f, 0.095f, std::fabs(n3 - 0.5f + (n4 - 0.5f) * 0.12f));
+                float grit = TileNoiseCPU(u, v, 256.0f);
+                float rh = n1 * 0.20f + rRidge * rRidge * 0.22f + strata * 0.16f
+                         + crack1 * crack1 * 0.12f + crack2 * crack2 * 0.06f
+                         + fault * 0.13f + fissure * 0.07f + n5 * 0.025f + grit * 0.015f;
                 rockH[p] = rh;
-                float crev = SmoothstepF(0.14f, 0.78f, rh);
-                rock[idx + 0] = ToU8(LerpF(0.05f, 0.40f, crev));
-                rock[idx + 1] = ToU8(LerpF(0.048f, 0.37f, crev));
-                rock[idx + 2] = ToU8(LerpF(0.046f, 0.34f, crev));
+                float crev = SmoothstepF(0.12f, 0.75f, rh) * LerpF(0.58f, 1.0f, fault * fissure);
+                float mineral = SmoothstepF(0.30f, 0.72f, n4 * 0.55f + n5 * 0.30f + grit * 0.15f);
+                rock[idx + 0] = ToU8(LerpF(0.065f, 0.48f, crev) * LerpF(0.86f, 1.10f, mineral));
+                rock[idx + 1] = ToU8(LerpF(0.060f, 0.44f, crev) * LerpF(0.92f, 1.05f, mineral));
+                rock[idx + 2] = ToU8(LerpF(0.058f, 0.41f, crev) * LerpF(1.10f, 0.91f, mineral));
                 rock[idx + 3] = 255;
 
                 float furrow = 0.5f + 0.5f * std::sin((u * 18.0f + n1 * 1.6f + n2 * 0.5f) * 6.2831853f);
@@ -1888,7 +1876,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         mcGrassA = BuildMipChainCPU(S, S, std::move(grass));
         mcGrassN = BuildMipChainCPU(S, S, buildNormalFromH(grassH, 7.5f), 0.0f, true);
         mcRockA  = BuildMipChainCPU(S, S, std::move(rock));
-        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 12.5f), 0.0f, true);
+        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 17.0f), 0.0f, true);
         mcBarkA  = BuildMipChainCPU(S, S, std::move(bark));
         mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 11.0f), 0.0f, true);
     });
@@ -2878,7 +2866,7 @@ int main(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part3;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
 
     for (int i = 1; i < argc; ++i)
@@ -3135,7 +3123,8 @@ int main(int argc, char **argv)
     auto ibWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  watI);
 
     // --- 2-Cascade Directional Shadow Maps ---
-    const UINT kShadowNear = 4096, kShadowFar = 4096;
+    const UINT kShadowNear = 4096;
+    UINT kShadowFar = 8192;
     ComPtr<ID3D11Texture2D> shTexNear, shTexFar;
     ComPtr<ID3D11DepthStencilView> shDsvNear, shDsvFar;
     ComPtr<ID3D11ShaderResourceView> shSrvNear, shSrvFar;
@@ -3144,14 +3133,20 @@ int main(int argc, char **argv)
         sd.Width = sz; sd.Height = sz; sd.MipLevels = 1; sd.ArraySize = 1;
         sd.Format = DXGI_FORMAT_R32_TYPELESS; sd.SampleDesc.Count = 1;
         sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-        device->CreateTexture2D(&sd, nullptr, &t);
+        if (FAILED(device->CreateTexture2D(&sd, nullptr, t.ReleaseAndGetAddressOf()))) return false;
         D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = {}; dsvd.Format = DXGI_FORMAT_D32_FLOAT; dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        device->CreateDepthStencilView(t.Get(), &dsvd, &d);
+        if (FAILED(device->CreateDepthStencilView(t.Get(), &dsvd, d.ReleaseAndGetAddressOf()))) return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {}; srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(t.Get(), &srvd, &s);
+        return SUCCEEDED(device->CreateShaderResourceView(t.Get(), &srvd, s.ReleaseAndGetAddressOf()));
     };
-    createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear);
-    createShadowMap(kShadowFar,  shTexFar,  shDsvFar,  shSrvFar);
+    if (!createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear)) return 46;
+    if (!createShadowMap(kShadowFar, shTexFar, shDsvFar, shSrvFar))
+    {
+        shTexFar.Reset(); shDsvFar.Reset(); shSrvFar.Reset();
+        kShadowFar = 4096;
+        if (!createShadowMap(kShadowFar, shTexFar, shDsvFar, shSrvFar)) return 46;
+    }
+    std::printf("[BenchmarkHost] Far shadow map: %u x %u\n", kShadowFar, kShadowFar);
 
     // --- Optional 64 MB L2 Cache Flush Compute Pass ---
     ComPtr<ID3D11ComputeShader> csFlushL2;
@@ -3267,7 +3262,7 @@ int main(int argc, char **argv)
         device->CreateSamplerState(&sd, &sampShadow);
     }
 
-    ComPtr<ID3D11RasterizerState> rsSolidBack, rsSolidNone, rsShadowNear, rsShadowFar;
+    ComPtr<ID3D11RasterizerState> rsSolidBack, rsSolidNone, rsShadowNear, rsShadowFar, rsShadowFoliage;
     {
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_BACK; rd.DepthClipEnable = TRUE;
@@ -3276,8 +3271,13 @@ int main(int argc, char **argv)
         device->CreateRasterizerState(&rd, &rsSolidNone);
         rd.DepthBias = 22; rd.SlopeScaledDepthBias = 1.25f;
         device->CreateRasterizerState(&rd, &rsShadowNear);
-        rd.DepthBias = 50; rd.SlopeScaledDepthBias = 1.65f;
+        rd.DepthBias = 24; rd.SlopeScaledDepthBias = 0.85f;
+        rd.DepthBiasClamp = 0.00025f;
         device->CreateRasterizerState(&rd, &rsShadowFar);
+        // Thin double-sided leaf cards need much less caster bias than rock/terrain.
+        rd.DepthBias = 8; rd.SlopeScaledDepthBias = 0.30f;
+        rd.DepthBiasClamp = 0.000045f;
+        if (FAILED(device->CreateRasterizerState(&rd, &rsShadowFoliage))) return 47;
     }
 
     ComPtr<ID3D11DepthStencilState> dsDefault, dsReadOnly, dsDisabled;
@@ -3531,12 +3531,15 @@ int main(int argc, char **argv)
             ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
             ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
             context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
+            context->RSSetState(rsShadowFoliage.Get());
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);
+            // Far casters can project into the near cascade when the sun is low.
+            drawTreeBatch(vbBF.Get(), ibBF.Get(), static_cast<UINT>(bfI.size()), vbBFI.Get(), nBF);
         }
 
-        // --- PASS 1b: 4096x4096 CASCADE 1 SHADOW MAP (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
+        // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
         fcb.extraParams[2] = 1.0f;
         uploadCB(fcb);
         context->OMSetRenderTargets(0, nullptr, shDsvFar.Get());
@@ -3561,6 +3564,10 @@ int main(int argc, char **argv)
             context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
         }
         {
+            ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
+            ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
+            context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
+            context->RSSetState(rsShadowFoliage.Get());
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
             drawTreeBatch(vbBH.Get(), ibBH.Get(), static_cast<UINT>(bhI.size()), vbBHI.Get(), nBH);

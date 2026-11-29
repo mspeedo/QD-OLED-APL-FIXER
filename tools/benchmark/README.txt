@@ -3,16 +3,16 @@ QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 
 Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
-  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, dual-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
+  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and 2,200 instanced 3D boulders & mountain crag rocks
   - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
       * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
       * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
   - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
   - 2-Cascade Directional Shadow Maps:
       * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
-      * Cascade 1 (4096x4096): full 290m mountain amphitheater, valley outcrops & all trees
+      * Cascade 1 (8192x8192, 4096 fallback): full 290m mountain amphitheater, valley outcrops & all trees; tighter foliage bias and sharper filtering
   - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
-  - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
+  - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
   - Mountain rise reduced by 20% to reveal more sky while retaining valley terrain and crag detail.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples by quality: Low 16/3, Medium 32/5, High 48/8. Water uses reduced sample counts.
@@ -80,7 +80,7 @@ HDR Peak Mapping
 The default HDR output peak is 1300 nits, for both interactive and automated runs.
 For example: BenchmarkHost.exe --mode pq --peak-nits 1600
 The peak is a ceiling on the brightest linear RGB channel, not a forced exposure.
-The original scene lighting, materials, TAA and bloom are unchanged. The final
+Peak mapping is applied after scene lighting, materials, TAA and bloom. The final
 HDR pass leaves pixels at or below 80% of the requested peak unchanged and maps
 higher values through a smooth hue-preserving shoulder to the target peak at
 10000 source nits. RGB ratios remain unchanged; absolute highlight brightness
