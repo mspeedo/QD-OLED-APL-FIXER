@@ -3128,7 +3128,7 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | F:Freeze %s | Space:Anim %s | Home:ReShade | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | J:Jitter %s | P:Patterns %s | H:Stats %s | F:Freeze %s | Space:Anim %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
         st.freezeJitter ? L"Fixed" : L"ON", st.patterns ? L"ON" : L"OFF",
