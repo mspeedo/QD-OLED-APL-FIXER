@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "BenchSceneSync.h"
 #include <d3d11.h>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -97,6 +98,11 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
     uint32_t warmupLeft = 0;
     uint32_t measureFrames = 0;
     bool csvHeaderWritten = false;
+    BenchSceneSync sceneSync;
+    LONG sceneEpoch=0;
+    uint32_t syncWarmupSeen=0;
+    bool syncInvalid=false;
+    ULONGLONG drainStartTick=0;
 
     std::vector<double> samplesMs;
 
@@ -105,7 +111,7 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
     bool gpuTimerReady = false;
 
     // D3D11 queries
-    D3D11QuerySlot d11Slots[kQueryRingSize];
+    std::vector<D3D11QuerySlot> d11Slots;
     uint64_t writeIdx = 0;
     uint64_t readIdx = 0;
     int activeSlot = -1;
@@ -222,7 +228,11 @@ static void InitGpuTimers(reshade::api::effect_runtime *runtime, BenchRuntimeDat
         D3D11_QUERY_DESC dq = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
         D3D11_QUERY_DESC tq = { D3D11_QUERY_TIMESTAMP, 0 };
         bool ok = true;
-        for (uint32_t i = 0; i < kQueryRingSize; ++i)
+        // Deterministic host: reserve one query set for every exact sample
+        // frame. Never drop a measurement due to a full asynchronous ring.
+        const size_t count=data.sceneSync.Valid()?static_cast<size_t>(data.cfg.sampleFrames):kQueryRingSize;
+        data.d11Slots.resize(count);
+        for (size_t i = 0; i < count; ++i)
         {
             if (FAILED(dev->CreateQuery(&dq, &data.d11Slots[i].disjoint)) ||
                 FAILED(dev->CreateQuery(&tq, &data.d11Slots[i].tsStart)) ||
@@ -279,10 +289,10 @@ static void ResetTimerRing(BenchRuntimeData &data)
     data.readIdx = 0;
     data.activeSlot = -1;
     data.qpcActive = false;
-    for (uint32_t i = 0; i < kQueryRingSize; ++i)
+    for(auto& slot:data.d11Slots)
     {
-        data.d11Slots[i].open = false;
-        data.d11Slots[i].submitted = false;
+        slot.open=false;
+        slot.submitted=false;
     }
 }
 
@@ -450,9 +460,9 @@ static void HarvestTimers(reshade::api::effect_runtime *runtime, BenchRuntimeDat
         dev->GetImmediateContext(&ctx);
         if (!ctx) return;
 
-        while (data.writeIdx - data.readIdx >= 3)
+        while (data.writeIdx-data.readIdx >= (data.sceneSync.Valid()?1u:3u))
         {
-            uint32_t slotIdx = static_cast<uint32_t>(data.readIdx % kQueryRingSize);
+            uint32_t slotIdx = static_cast<uint32_t>(data.readIdx % data.d11Slots.size());
             D3D11QuerySlot &slot = data.d11Slots[slotIdx];
             if (!slot.submitted)
             {
@@ -466,7 +476,11 @@ static void HarvestTimers(reshade::api::effect_runtime *runtime, BenchRuntimeDat
             HRESULT hr1 = ctx->GetData(slot.tsStart.Get(), &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH);
             HRESULT hr2 = ctx->GetData(slot.tsEnd.Get(), &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if (hr0 != S_OK || hr1 != S_OK || hr2 != S_OK)
+            {
+                if(data.sceneSync.Valid() && (FAILED(hr0)||FAILED(hr1)||FAILED(hr2)))
+                    data.syncInvalid=true;
                 break;
+            }
 
             slot.submitted = false;
             ++data.readIdx;
@@ -476,6 +490,7 @@ static void HarvestTimers(reshade::api::effect_runtime *runtime, BenchRuntimeDat
                 double ms = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(dj.Frequency);
                 data.samplesMs.push_back(ms);
             }
+            else if(data.sceneSync.Valid())data.syncInvalid=true;
         }
     }
     else if (data.api == reshade::api::device_api::d3d12 && data.d12Mapped && data.d12Freq > 0)
@@ -498,7 +513,14 @@ static void HarvestTimers(reshade::api::effect_runtime *runtime, BenchRuntimeDat
 static void FinishCurrentCase(reshade::api::effect_runtime *runtime, BenchRuntimeData &data)
 {
     const BenchCase &bc = data.cfg.cases[data.caseIdx];
-    if (data.samplesMs.empty())
+    if(data.sceneSync.Valid() && (data.syncInvalid || data.syncWarmupSeen!=static_cast<uint32_t>(data.cfg.warmupFrames) ||
+        data.samplesMs.size()!=static_cast<size_t>(data.cfg.sampleFrames)))
+    {
+        std::printf("[ShaderBench] [%zu/%zu] %s -> INCOMPLETE_SYNC (%zu/%d samples, %u/%d warmup)\n",
+                    data.caseIdx+1,data.cfg.cases.size(),bc.name.c_str(),data.samplesMs.size(),data.cfg.sampleFrames,data.syncWarmupSeen,data.cfg.warmupFrames);
+        WriteCsvRow(runtime,data,bc.name,"INCOMPLETE_SYNC",0,0,0,0,0,data.samplesMs.size());
+    }
+    else if (data.samplesMs.empty())
     {
         std::printf("[ShaderBench] [%zu/%zu] %-30s -> NO_SAMPLES\n",
                     data.caseIdx + 1, data.cfg.cases.size(), bc.name.c_str());
@@ -558,7 +580,25 @@ static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
     }
 
     data.enabled = true;
+    char syncEnv[8]={};
+    const bool syncRequired=GetEnvironmentVariableA("SHADER_BENCH_SCENE_SYNC",syncEnv,sizeof(syncEnv))>0 && std::strcmp(syncEnv,"1")==0;
+    if(syncRequired && !data.sceneSync.Open(false))
+    {
+        WriteCsvRow(runtime,data,"INITIAL_SYNC","SYNC_FAIL",0,0,0,0,0,0);
+        data.state=BenchState::Done;WriteDoneFlag(data.cfg.doneFile);return;
+    }
+    // Limit allocations and ensure the signed shared frame index cannot overflow.
+    if(data.sceneSync.Valid() && (data.cfg.sampleFrames>10000 || data.cfg.warmupFrames>1000000))
+    {
+        WriteCsvRow(runtime,data,"INITIAL_SYNC","INVALID_CONFIG",0,0,0,0,0,0);
+        data.state=BenchState::Done;WriteDoneFlag(data.cfg.doneFile);return;
+    }
     InitGpuTimers(runtime, data);
+    if(data.sceneSync.Valid() && (!data.gpuTimerReady || data.api!=reshade::api::device_api::d3d11))
+    {
+        WriteCsvRow(runtime,data,"INITIAL_SYNC","GPU_TIMER_FAIL",0,0,0,0,0,0);
+        data.state=BenchState::Done;WriteDoneFlag(data.cfg.doneFile);return;
+    }
     data.initStartTick = GetTickCount64();
     data.initialReloadDone = false;
     data.settleFrames = 0;
@@ -598,12 +638,27 @@ static void OnBeginEffects(
     reshade::api::resource_view)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
-    if (!data || !data->enabled || data->state != BenchState::Measure)
-        return;
-
-    if (data->gpuTimerReady && (data->writeIdx - data->readIdx) < (kQueryRingSize - 1))
+    if(!data || !data->enabled)return;
+    if(data->sceneSync.Valid())
     {
-        int slotIdx = static_cast<int>(data->writeIdx % kQueryRingSize);
+        if((data->state!=BenchState::Warmup && data->state!=BenchState::Measure) ||
+           data->sceneSync.Active()!=data->sceneEpoch)return;
+        LONG frame=data->sceneSync.Frame();
+        if(frame<data->cfg.warmupFrames || frame>=data->cfg.warmupFrames+data->cfg.sampleFrames)return;
+        data->state=BenchState::Measure;
+        // Each expected frame is submitted exactly once. Missing/duplicate
+        // callbacks invalidate this case rather than substituting other frames.
+        if(static_cast<uint64_t>(frame-data->cfg.warmupFrames)!=data->writeIdx || data->activeSlot>=0)
+        {
+            data->syncInvalid=true;return;
+        }
+    }
+    else if(data->state!=BenchState::Measure)return;
+
+    const size_t capacity=data->sceneSync.Valid()?data->d11Slots.size():kQueryRingSize;
+    if (data->gpuTimerReady && (data->sceneSync.Valid()?data->writeIdx<capacity:(data->writeIdx-data->readIdx)<(capacity-1)))
+    {
+        int slotIdx = static_cast<int>(data->writeIdx % capacity);
         if (data->api == reshade::api::device_api::d3d11)
         {
             ID3D11DeviceContext *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd_list->get_native());
@@ -640,8 +695,25 @@ static void OnFinishEffects(
     reshade::api::resource_view)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
-    if (!data || !data->enabled || data->state != BenchState::Measure)
-        return;
+    if(!data || !data->enabled)return;
+    if(data->sceneSync.Valid())
+    {
+        if((data->state!=BenchState::Warmup && data->state!=BenchState::Measure) ||
+           data->sceneSync.Active()!=data->sceneEpoch)return;
+        LONG frame=data->sceneSync.Frame();
+        if(frame<data->cfg.warmupFrames)
+        {
+            if(frame>=0 && static_cast<uint32_t>(frame)==data->syncWarmupSeen)++data->syncWarmupSeen;
+            else data->syncInvalid=true;
+            return;
+        }
+        if(frame>=data->cfg.warmupFrames+data->cfg.sampleFrames)return;
+        if(data->activeSlot<0 || static_cast<uint64_t>(frame-data->cfg.warmupFrames)!=data->writeIdx)
+        {
+            data->syncInvalid=true;return;
+        }
+    }
+    else if(data->state!=BenchState::Measure)return;
 
     if (data->gpuTimerReady && data->activeSlot >= 0)
     {
@@ -812,9 +884,43 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
         data->warmupLeft = static_cast<uint32_t>(data->cfg.warmupFrames);
         data->measureFrames = 0;
         data->state = BenchState::Warmup;
+        if(data->sceneSync.Valid())
+        {
+            data->syncWarmupSeen=0;data->syncInvalid=false;data->drainStartTick=0;
+            // Request the next host frame after applying this case's uniforms.
+            // Any callbacks on the current pre-reset frame are ignored.
+            data->sceneEpoch=data->sceneSync.RequestReset();
+        }
         return;
     }
 
+    if(data->sceneSync.Valid() && (data->state==BenchState::Warmup || data->state==BenchState::Measure))
+    {
+        if(data->sceneSync.Active()!=data->sceneEpoch)return;
+        LONG frame=data->sceneSync.Frame();
+        HarvestTimers(runtime,*data);
+        // Wait until the host has rendered the entire fixed input interval.
+        // This is independent of whether OnPresent runs before or after the
+        // effect callbacks for the current frame.
+        if(frame>=data->cfg.warmupFrames+data->cfg.sampleFrames)
+        {
+            if(!data->drainStartTick)data->drainStartTick=GetTickCount64();
+            if(data->readIdx==data->writeIdx)
+            {
+                if(data->writeIdx!=static_cast<uint64_t>(data->cfg.sampleFrames))data->syncInvalid=true;
+                FinishCurrentCase(runtime,*data);
+            }
+            else if(GetTickCount64()-data->drainStartTick>10000ULL)
+            {
+                // Do not reuse still-pending D3D11 queries in a subsequent case.
+                data->syncInvalid=true;
+                const auto& bc=data->cfg.cases[data->caseIdx];
+                WriteCsvRow(runtime,*data,bc.name,"GPU_QUERY_TIMEOUT",0,0,0,0,0,data->samplesMs.size());
+                data->state=BenchState::Done;WriteDoneFlag(data->cfg.doneFile);
+            }
+        }
+        return;
+    }
     if (data->state == BenchState::Warmup)
     {
         if (data->warmupLeft > 0)

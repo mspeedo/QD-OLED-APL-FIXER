@@ -26,6 +26,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "BenchSceneSync.h"
 #include <timeapi.h>
 #include <d3d11.h>
 #include <dxgi1_5.h>
@@ -3583,7 +3584,19 @@ int main(int argc, char **argv)
 
     HostConfig cfg = ParseArgs(argc, argv);
     if (cfg.mode != "sdr") std::printf("[BenchmarkHost] HDR peak: %.1f nits\n", cfg.peakNits);
-    if (cfg.benchMode) { SetEnvironmentVariableA("SHADER_BENCH_AUTO", "1"); DeleteFileA(cfg.doneFile.c_str()); }
+    BenchSceneSync sceneSync;
+    LONG sceneEpoch=0;
+    if (cfg.benchMode)
+    {
+        SetEnvironmentVariableA("SHADER_BENCH_AUTO", "1");
+        DeleteFileA(cfg.doneFile.c_str());
+        if(!sceneSync.Open(true))
+        {
+            std::fprintf(stderr,"[BenchmarkHost] Failed to initialize deterministic scene synchronization.\n");
+            return 50;
+        }
+        SetEnvironmentVariableA("SHADER_BENCH_SCENE_SYNC","1");
+    }
     else               { SetEnvironmentVariableA("SHADER_BENCH_AUTO", nullptr); }
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
@@ -4100,6 +4113,24 @@ int main(int argc, char **argv)
 
         if (cfg.benchMode && FileExists(cfg.doneFile)) { exitCode = 0; break; }
         if (cfg.timeoutSec > 0 && (GetTickCount64() - startTick) > static_cast<ULONGLONG>(cfg.timeoutSec) * 1000ULL) { exitCode = 11; break; }
+
+        if(sceneSync.Valid())
+        {
+            LONG requested=sceneSync.Requested();
+            if(requested!=sceneEpoch)
+            {
+                sceneEpoch=requested;
+                frameCount=0;
+                animTimeSec=0.0;
+                taaWriteIdx=0;
+                resetTaaHistory=true;
+                shadowsValid=false;
+                std::printf("[BenchmarkHost] Scene reset for benchmark case %ld\n",sceneEpoch);
+            }
+            // Publish the index before rendering. The add-on reads it during
+            // effect callbacks inside Present, never from wall-clock timing.
+            sceneSync.Publish(sceneEpoch,static_cast<LONG>(frameCount));
+        }
 
         LARGE_INTEGER curQpc = {};
         QueryPerformanceCounter(&curQpc);

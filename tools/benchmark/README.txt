@@ -163,3 +163,19 @@ pixel center (the Catmull-Rom kernel reduces to that texel); moving TAA is
 unchanged. GTAO uses the equivalent squared-distance falloff and contact rays
 stop early only when their maximum possible remaining contribution cannot
 exceed the best hit. No AO, shadow or cloud sample counts are reduced.
+
+Deterministic per-case rendering (BenchmarkHost + ShaderBench add-on)
+-------------------------------------------------------------------
+After shader compilation and case uniforms are ready, the add-on requests a
+scene reset. The host starts the next frame at animation time zero, Halton
+phase zero, AO phase zero, and invalidates TAA history and shadow cache.
+Each case warms up on exactly frames 0..warmup-1 and measures the following
+samples frames, independent of shader compilation duration and GPU query lag.
+At default settings these are warmup frames 0..59 and measured frames 60..259.
+D3D11 allocates one timestamp query set per measured frame and drains pending
+queries after the fixed interval; invalid/missing measurements report
+INCOMPLETE_SYNC instead of replacing them with later frames. Query timeout
+aborts the run. Use matching host/add-on builds. This controls scene inputs,
+not arbitrary ReShade shader-side persistent state, global frame count,
+wall-clock uniforms, GPU clocks, or driver scheduling. Standalone add-on
+use without the host synchronization flag retains the legacy timer path.
