@@ -1406,7 +1406,7 @@ float3 BalloonSilverPrint(float3 p,float pixelLocal,float az)
 bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
 {
     result=0.0.xxx;
-    const float3 centers[3]={float3(-63,48,118),float3(-25,56,190),
+    const float3 centers[3]={float3(-63,48,118),float3(-25,58,118),
                              float3(38,51,115)};
     const float sizes[3]={4.2,2.8,3.8};
     float tScene=g_CamPos.w;
