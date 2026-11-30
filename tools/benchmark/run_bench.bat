@@ -71,7 +71,12 @@ if exist "results.txt" (
     echo ====================== RESULTS ^(results.txt^) ======================
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Import-Csv -Delimiter ([char]9) .\results.txt | Format-Table case,status,color_space,timer,samples,median_ms,mean_ms,p95_ms -AutoSize"
     echo ===================================================================
-    echo Tip: Open results.txt, Ctrl+A, Ctrl+C, and paste directly into Excel.
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Set-Clipboard -Value ([System.IO.File]::ReadAllText((Join-Path (Get-Location).Path 'results.txt'))) -ErrorAction Stop; exit 0 } catch { Write-Warning $_.Exception.Message; exit 1 }"
+    if errorlevel 1 (
+        echo [WARNING] Clipboard copy failed. Results are still saved in results.txt.
+    ) else (
+        echo Results copied to clipboard in original tab-delimited format. Paste directly into Excel.
+    )
 )
 pause
 exit /b 0

@@ -35,7 +35,7 @@ across the 8 combinations of:
 Waits automatically for ReShade to finish compiling the shader before starting
 measurement, then records exact D3D11 hardware GPU timestamps (median, mean,
 p95, min, max in ms) to tab-delimited `results.txt` (using your Windows locale
-decimal separator) so you can `Ctrl+A`, `Ctrl+C`, and paste directly into Excel.
+decimal separator). After a completed run, `run_bench.bat` automatically copies the entire unmodified contents of `results.txt` to the Windows clipboard, including the header and tabs, ready to paste directly into Excel. If copying fails, the file is retained.
 
 Quick Start
 -----------
