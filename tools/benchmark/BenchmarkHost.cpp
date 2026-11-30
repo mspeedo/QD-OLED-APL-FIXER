@@ -1374,11 +1374,18 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
     // indefinitely and preserve repeatable per-case animation.
     [loop] for(int j=0;j<4;++j)
     {
+        // Conservative bound for the full animation, before evaluating any
+        // trigonometry or detailed intersections on unrelated sky pixels.
+        float r=sizes[j];
+        float3 baseOffset=origin-centers[j];
+        float baseAlong=-dot(baseOffset,rd);
+        float3 baseClosest=baseOffset+rd*baseAlong;
+        float bound=2.10*r+6.0;
+        if(baseAlong<=0.0 || dot(baseClosest,baseClosest)>bound*bound) continue;
         float phase=float(j)*1.71;
         float3 c=centers[j]+float3(-5.0*sin(tScene*0.045+phase),
                                      0.75*sin(tScene*0.34+phase),
                                     -2.8*sin(tScene*0.045+phase+0.3));
-        float r=sizes[j];
         float3 offset=origin-c;
         float along=-dot(offset,rd);
         float3 closest=offset+rd*along;
@@ -1432,7 +1439,13 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
         int row=(int)floor(rows);
         // Colored long gores with a few checkered decorative bands.
         int colorRow=(row==3 || row==5)?row:0;
-        albedo=BalloonPalette(id,panel,colorRow);
+        // Blend adjacent colored gores only across the projected pixel
+        // footprint; retain sharp readable seams without pole aliasing.
+        float edge=min(frac(around),1.0-frac(around));
+        int adjacent=(panel+(frac(around)<0.5?15:1))%16;
+        float edgeBlend=0.5*(1.0-smoothstep(0.0,max(0.001,aaU*0.5),edge));
+        albedo=lerp(BalloonPalette(id,panel,colorRow),
+                    BalloonPalette(id,adjacent,colorRow),edgeBlend);
         float band=1.0-smoothstep(0.055,0.10,abs(p.y-0.60));
         albedo=lerp(albedo,float3(0.86,0.86,0.73),band*0.72);
         float cap=smoothstep(0.86,1.04,p.y);
