@@ -19,7 +19,7 @@
 // Interactive hotkeys (double-click without --bench):
 //   Home = ReShade overlay | F11 = Fullscreen | Space = Pause/Resume pan
 //   C = Camera (Figure-eight / Static)     | 1/2/3 = Sunset / Daylight / Night
-//   T = Toggle real TAA | A = Toggle GTAO + Contact Shadows | B = Toggle Bloom
+//   T = Toggle real TAA | A = Toggle GTAO + Contact Shadows | B = Toggle Bloom | I = Toggle balloons
 //
 // Builds with: cl /nologo /O2 /EHsc /W3 /std:c++17 BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
 
@@ -349,6 +349,7 @@ struct HostConfig
     bool enableBloom = true;
     bool enableAo = true;
     bool flushL2 = false;
+    bool enableBalloons = true;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
@@ -361,6 +362,7 @@ struct WindowState
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
+    bool enableBalloons = true;
     int cameraMode = 1;
     int lightingMode = 1;
     bool titleDirty = false;
@@ -388,7 +390,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
-    float testParams[4]; // x=reference patterns, y=identical unjittered view
+    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -1264,11 +1266,235 @@ FullscreenPSIn VSSky(uint id : SV_VertexID)
     return o;
 }
 
+// Distant hot-air balloons. Analytic world-space geometry keeps them inside
+// the existing HDR sky pass, in front of the clouds and behind opaque terrain.
+// All animation uses the host's deterministic (and pausable) scene time.
+void BalloonEllipsoid(float3 ro,float3 rd,float3 center,float3 radii,
+                      int hemisphere,int material,inout float nearest,
+                      inout float3 normal,inout int part)
+{
+    float3 q=(ro-center)/radii, d=rd/radii;
+    float a=dot(d,d), b=dot(q,d), c=dot(q,q)-1.0;
+    float disc=b*b-a*c;
+    if(disc<0.0) return;
+    float root=sqrt(disc);
+    float2 ts=float2(-b-root,-b+root)/a;
+    [unroll] for(int k=0;k<2;++k)
+    {
+        float t=ts[k];
+        float3 p=ro+rd*t-center;
+        if(t>0.0 && t<nearest && (hemisphere==0 ||
+           (hemisphere>0 && p.y>=0.0) || (hemisphere<0 && p.y<=0.0)))
+        {
+            nearest=t; normal=normalize(p/(radii*radii)); part=material;
+        }
+    }
+}
+
+void BalloonBasket(float3 ro,float3 rd,inout float nearest,inout float3 normal,inout int part)
+{
+    const float3 center=float3(0,-1.80,0), halfSize=float3(0.19,0.155,0.16);
+    float3 q=ro-center;
+    float3 invD=1.0/float3(abs(rd.x)<1e-6?(rd.x<0?-1e-6:1e-6):rd.x,
+                         abs(rd.y)<1e-6?(rd.y<0?-1e-6:1e-6):rd.y,
+                         abs(rd.z)<1e-6?(rd.z<0?-1e-6:1e-6):rd.z);
+    float3 lo=(-halfSize-q)*invD, hi=(halfSize-q)*invD;
+    float3 near3=min(lo,hi), far3=max(lo,hi);
+    float t=max(near3.x,max(near3.y,near3.z));
+    float exitT=min(far3.x,min(far3.y,far3.z));
+    if(t>0.0 && t<nearest && t<=exitT)
+    {
+        nearest=t;
+        normal=near3.x>=near3.y && near3.x>=near3.z?float3(-sign(rd.x),0,0):
+               (near3.y>=near3.z?float3(0,-sign(rd.y),0):float3(0,0,-sign(rd.z)));
+        part=2;
+    }
+}
+
+// Slender suspension cables between throat and basket corners. Intersect
+// the finite cylinder surface; cable thickness is slightly exaggerated for
+// readability at the authored distance, not a screen-space outline.
+void BalloonCable(float3 ro,float3 rd,float3 a,float3 b,
+                  inout float nearest,inout float3 normal,inout int part)
+{
+    float3 axis=b-a, q=ro-a;
+    float len2=dot(axis,axis);
+    float3 dPerp=rd-axis*(dot(rd,axis)/len2);
+    float3 qPerp=q-axis*(dot(q,axis)/len2);
+    float aa=dot(dPerp,dPerp), bb=dot(dPerp,qPerp);
+    float cc=dot(qPerp,qPerp)-0.011*0.011;
+    float disc=bb*bb-aa*cc;
+    if(aa<1e-8 || disc<0.0) return;
+    float t=(-bb-sqrt(disc))/aa;
+    float3 p=q+rd*t;
+    float u=dot(p,axis)/len2;
+    if(t>0.0 && t<nearest && u>=0.0 && u<=1.0)
+    {
+        nearest=t; normal=normalize(p-axis*u); part=3;
+    }
+}
+
+float BalloonStripe(float x,float width,float footprint)
+{
+    float d=abs(frac(x+0.5)-0.5);
+    float coverage=1.0-smoothstep(max(0.0,width-footprint*0.5),width+footprint*0.5,d);
+    return lerp(coverage,saturate(2.0*width),smoothstep(0.22,0.70,footprint));
+}
+
+float3 BalloonPalette(int id,int panel,int row)
+{
+    // Linear BT.2020 fabric reflectances, deliberately not pure primaries.
+    // Warm rainbow, blue/cream, red/gold and turquoise/white.
+    if(id==0)
+    {
+        int c=panel%4;
+        return c==0?float3(0.78,0.065,0.045):c==1?float3(0.90,0.54,0.045):
+               c==2?float3(0.86,0.83,0.57):float3(0.14,0.39,0.72);
+    }
+    if(id==1)
+        return (panel+row)%3==0?float3(0.84,0.86,0.79):float3(0.045,0.24,0.68);
+    if(id==2)
+        return (panel+row*2)%4<2?float3(0.80,0.095,0.055):float3(0.86,0.66,0.095);
+    return (panel+row)%3==0?float3(0.85,0.88,0.83):float3(0.035,0.52,0.42);
+}
+
+bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
+{
+    result=0.0.xxx;
+    const float3 centers[4]={float3(-63,48,118),float3(-25,56,190),
+                             float3(38,51,115),float3(86,54,176)};
+    const float sizes[4]={4.2,2.8,3.8,3.1};
+    float tScene=g_CamPos.w;
+    float nearestWorld=1e5;
+    float3 N=0.0.xxx, p=0.0.xxx, center=0.0.xxx;
+    float size=1.0;
+    int part=-1, id=-1;
+    // Common slow wind drift with independent phases, gentle ascent/descent
+    // and a slight sway. Bounded trajectories keep every balloon in the scene
+    // indefinitely and preserve repeatable per-case animation.
+    [loop] for(int j=0;j<4;++j)
+    {
+        float phase=float(j)*1.71;
+        float3 c=centers[j]+float3(-5.0*sin(tScene*0.045+phase),
+                                     0.75*sin(tScene*0.34+phase),
+                                    -2.8*sin(tScene*0.045+phase+0.3));
+        float r=sizes[j];
+        float3 offset=origin-c;
+        float along=-dot(offset,rd);
+        float3 closest=offset+rd*along;
+        if(along<=0.0 || dot(closest,closest)>4.4*r*r) continue;
+
+        // A small angular sway of the whole envelope and basket.
+        float tilt=0.025*sin(tScene*0.65+phase), ct=cos(tilt), st=sin(tilt);
+        float3 ro=float3(ct*offset.x+st*offset.y,-st*offset.x+ct*offset.y,offset.z)/r;
+        float3 ray=float3(ct*rd.x+st*rd.y,-st*rd.x+ct*rd.y,rd.z);
+        float nearest=nearestWorld/r;
+        float3 localN=0.0.xxx;
+        int localPart=-1;
+        BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.04,1),1,0,nearest,localN,localPart);
+        BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.28,1),-1,0,nearest,localN,localPart);
+        BalloonEllipsoid(ro,ray,float3(0,-1.23,0),float3(0.24,0.24,0.24),0,1,nearest,localN,localPart);
+        BalloonBasket(ro,ray,nearest,localN,localPart);
+        [unroll] for(int k=0;k<4;++k)
+        {
+            float2 side=float2(k%2==0?-1.0:1.0,k<2?-1.0:1.0);
+            BalloonCable(ro,ray,float3(side.x*0.11,-1.41,side.y*0.11),
+                         float3(side.x*0.17,-1.65,side.y*0.14),nearest,localN,localPart);
+        }
+        if(localPart<0) continue;
+        nearestWorld=nearest*r;
+        N=float3(ct*localN.x-st*localN.y,st*localN.x+ct*localN.y,localN.z);
+        p=ro+ray*nearest;
+        center=c; size=r; part=localPart; id=j;
+    }
+    if(part<0) return false;
+
+    float3 V=-rd, L=g_SunDir.xyz;
+    float3 hit=origin+rd*nearestWorld;
+    float pixelLocal=max(nearestWorld*1.10*g_ScreenParams.w/size,0.001);
+    float3 albedo=float3(0.22,0.10,0.035);
+    float rough=0.68;
+    float fabric=0.0;
+    float seamShade=1.0;
+    if(part==0 || part==1)
+    {
+        // Sixteen sewn gores and horizontal panel rows. Circumferential
+        // filtering fades seams at poles and wherever the fabric is unresolved.
+        float az=atan2(p.z,p.x)/6.2831853+0.5+float(id)*0.073+
+                 0.018*sin(tScene*0.11+float(id));
+        float around=frac(az)*16.0;
+        float rows=(p.y+1.50)*3.2;
+        float radius=max(length(p.xz),0.055);
+        float aaU=pixelLocal*16.0/(6.2831853*radius);
+        float aaV=pixelLocal*3.2;
+        float seam=max(BalloonStripe(around,0.024,aaU),BalloonStripe(rows,0.018,aaV));
+        int panel=(int)floor(around);
+        int row=(int)floor(rows);
+        // Colored long gores with a few checkered decorative bands.
+        int colorRow=(row==3 || row==5)?row:0;
+        albedo=BalloonPalette(id,panel,colorRow);
+        float band=1.0-smoothstep(0.055,0.10,abs(p.y-0.60));
+        albedo=lerp(albedo,float3(0.86,0.86,0.73),band*0.72);
+        float cap=smoothstep(0.86,1.04,p.y);
+        albedo=lerp(albedo,float3(0.72,0.72,0.63),cap);
+        float variation=Hash21(float2(panel,row)+float(id)*17.0);
+        // Subtle ripstop weave and sewn ridges, only where resolved.
+        float weaveFade=1.0-smoothstep(0.018,0.060,pixelLocal);
+        float weave=sin(around*18.849556)*sin(rows*25.13274);
+        float panelFade=1.0-smoothstep(0.30,0.85,max(aaU,aaV));
+        albedo*=1.0+(variation-0.5)*0.055*panelFade+weave*0.022*weaveFade;
+        seamShade=1.0-0.15*seam;
+        if(part==1) albedo=float3(0.17,0.095,0.045);
+        fabric=part==0?1.0:0.35;
+        rough=0.72;
+    }
+    else if(part==2)
+    {
+        float weave=BalloonStripe(p.y*40.0,0.10,pixelLocal*40.0)*
+                    BalloonStripe((p.x+p.z)*37.0,0.12,pixelLocal*37.0);
+        albedo*=1.0+0.22*weave;
+        if(p.y>-1.68) albedo*=0.58;
+    }
+    else albedo=float3(0.055,0.045,0.035);
+
+    // Cloth, not polished metal: broad diffuse light, mild dielectric
+    // specular and restrained backlit transmission through the thin envelope.
+    // Evaluate the same cloud field as the landscape for indirect radiance and
+    // sunlight extinction. No arbitrary white rim or global bloom modification.
+    float3 skyDir=normalize(float3(0.30*N.x,0.88,0.30*N.z));
+    float3 cloudSky=EvalSkyNits(hit,skyDir,10,3);
+    float up=saturate(N.y*0.5+0.5);
+    float3 ground=g_HorizonNits.rgb*float3(0.15,0.19,0.12)+
+                  g_SunColorNits.rgb*float3(0.025,0.040,0.018);
+    float3 ambient=lerp(ground,cloudSky,0.28+0.62*up);
+    float3 cloudEntry=center+L*max(0.0,(CLOUD_BASE-center.y)/max(L.y,0.05));
+    float sunT=CloudSunTransmittance(cloudEntry,8);
+    float ndl=saturate(dot(N,L)), ndv=saturate(dot(N,V));
+    float3 direct=g_SunColorNits.rgb*(ndl*sunT*1.45);
+    float spec=EvalGGXSpecular(N,V,L,rough,0.04);
+    float grazing=pow(1.0-ndv,2.0);
+    float back=saturate(-dot(N,L));
+    float forward=saturate(dot(rd,L));
+    float transmission=fabric*back*(0.075+0.26*grazing)*(0.55+0.45*forward)*sunT;
+    float3 surface=albedo*seamShade*(ambient+direct+g_SunColorNits.rgb*transmission)
+                   +g_SunColorNits.rgb*(spec*sunT*0.38);
+    // A very small finite-distance clear-air contribution helps tie the
+    // distant colors to the sky; the landscape remains entirely unchanged.
+    float trans=exp(-nearestWorld*0.00032);
+    result=max(lerp(EvalSkyNits(origin,rd,0,0),surface,trans),0.0.xxx);
+    return true;
+}
+
 float4 PSSky(FullscreenPSIn i) : SV_Target
 {
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
     float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
+    [branch] if (g_TestParams.z > 0.5)
+    {
+        float3 balloons;
+        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return float4(balloons,1.0);
+    }
     const int cloudSteps = 48;
     const int lightSteps = 8;
     return float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0);
@@ -3163,10 +3389,10 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Anim %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Anim %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
-        st.patterns ? L"ON" : L"OFF",
+        st.enableBalloons ? L"ON" : L"OFF", st.patterns ? L"ON" : L"OFF",
         st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
     SetWindowTextW(hwnd, buf);
 }
@@ -3215,6 +3441,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
             if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
+            if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
@@ -3247,6 +3474,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--lighting") == 0 && i + 1 < argc) cfg.lighting = argv[++i];
         // Consume old quality arguments for script compatibility; always render high.
         else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc) ++i;
+        else if (std::strcmp(argv[i], "--no-balloons") == 0) cfg.enableBalloons = false;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -3629,6 +3857,7 @@ int main(int argc, char **argv)
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
+    winState.enableBalloons = cfg.enableBalloons;
     winState.paused = cfg.freezeAnimation;
     winState.patterns = cfg.patterns;
     winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
@@ -4058,6 +4287,7 @@ int main(int argc, char **argv)
     double animTimeSec = 0.0;
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
+    bool lastBalloons = winState.enableBalloons;
     int taaWriteIdx = 0;
     bool lastTaaEnabled = winState.enableTaa;
     bool shadowsValid=false;
@@ -4099,6 +4329,7 @@ int main(int argc, char **argv)
         if (!cfg.benchMode && winState.titleDirty)
         {
             winState.titleDirty = false;
+            if (winState.enableBalloons != lastBalloons) { lastBalloons = winState.enableBalloons; resetTaaHistory = true; }
             UpdateInteractiveTitle(hwnd, winState);
             if (winState.lightingMode != lastLightingMode) { lastLightingMode = winState.lightingMode; resetTaaHistory = true; }
             if (winState.cameraMode   != lastCameraMode)   { lastCameraMode   = winState.cameraMode;   resetTaaHistory = true; }
@@ -4241,6 +4472,7 @@ int main(int argc, char **argv)
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
+        fcb.testParams[2] = winState.enableBalloons ? 1.0f : 0.0f;
         uploadCB(fcb);
 
         // Always draw the complete high-quality instance populations.
