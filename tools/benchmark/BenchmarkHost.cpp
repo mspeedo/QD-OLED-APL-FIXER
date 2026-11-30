@@ -1344,7 +1344,7 @@ float BalloonStripe(float x,float width,float footprint)
 float3 BalloonPalette(int id,int panel,int row)
 {
     // Linear BT.2020 fabric reflectances, deliberately not pure primaries.
-    // Warm rainbow, blue/cream, red/gold and turquoise/white.
+    // Warm rainbow, blue/cream and silver satin.
     if(id==0)
     {
         int c=panel%4;
@@ -1353,17 +1353,62 @@ float3 BalloonPalette(int id,int panel,int row)
     }
     if(id==1)
         return (panel+row)%3==0?float3(0.84,0.86,0.79):float3(0.045,0.24,0.68);
-    if(id==2)
-        return (panel+row*2)%4<2?float3(0.80,0.095,0.055):float3(0.86,0.66,0.095);
-    return (panel+row)%3==0?float3(0.85,0.88,0.83):float3(0.035,0.52,0.42);
+    return float3(0.85,0.86,0.88);
+}
+
+// Antialiased ink strokes on the silver envelope, with a range of spatial
+// frequencies and contrast levels for highlight recovery/sharpening tests.
+float BalloonInkLine(float2 p,float2 a,float2 b,float width,float aa)
+{
+    float2 ab=b-a;
+    float t=saturate(dot(p-a,ab)/max(dot(ab,ab),1e-6));
+    float d=length(p-a-ab*t);
+    return 1.0-smoothstep(max(0.0,width-aa*0.5),width+aa*0.5,d);
+}
+
+float3 BalloonSilverPrint(float3 p,float pixelLocal,float az)
+{
+    // Fixed artwork in envelope space. The emblem faces the valley camera
+    // and wraps around the circumference instead of facing the screen.
+    float turn=frac(az-0.35+0.5)-0.5;
+    float2 q=float2(turn*6.2831853,p.y+0.23);
+    float aa=max(0.006,pixelLocal/max(0.40,length(p.xz)));
+    float rad=length(q);
+    float fineRing=1.0-smoothstep(max(0.0,0.012-aa*0.5),0.012+aa*0.5,abs(rad-0.46));
+    float outer=1.0-smoothstep(max(0.0,0.025-aa*0.5),0.025+aa*0.5,abs(rad-0.64));
+    float inner=1.0-smoothstep(max(0.0,0.009-aa*0.5),0.009+aa*0.5,abs(rad-0.56));
+    // Printed alpine panorama with distinct long edges, diagonal peaks and
+    // finer secondary ridgelines. Keep the line art broad enough to resolve.
+    float mountain=max(BalloonInkLine(q,float2(-0.49,-0.17),float2(-0.22,0.22),0.021,aa),
+                       BalloonInkLine(q,float2(-0.22,0.22),float2(-0.02,-0.08),0.021,aa));
+    mountain=max(mountain,BalloonInkLine(q,float2(-0.13,-0.01),float2(0.12,0.34),0.020,aa));
+    mountain=max(mountain,BalloonInkLine(q,float2(0.12,0.34),float2(0.49,-0.17),0.020,aa));
+    float ridge=max(BalloonInkLine(q,float2(0.12,0.34),float2(0.17,0.04),0.009,aa),
+                    BalloonInkLine(q,float2(-0.22,0.22),float2(-0.27,-0.04),0.009,aa));
+    float base=BalloonInkLine(q,float2(-0.42,-0.26),float2(0.42,-0.26),0.014,aa);
+    float2 sunP=q-float2(-0.36,0.28);
+    float sun=1.0-smoothstep(max(0.0,0.075-aa*0.5),0.075+aa*0.5,length(sunP));
+    // Subtle guilloche and engraved diagonal lines on otherwise bright fabric.
+    float hatchArea=(1.0-smoothstep(0.36,0.43,abs(q.x)))*
+                    (1.0-smoothstep(0.075,0.13,abs(q.y+0.36)));
+    float hatch=BalloonStripe(q.x*13.0+q.y*8.0,0.12,aa*15.3)*hatchArea;
+    float scrollArea=(1.0-smoothstep(0.59,0.68,abs(q.x)))*
+                     (1.0-smoothstep(0.09,0.13,abs(q.y-0.78)));
+    float scroll=BalloonStripe(q.y*13.0+0.32*sin(q.x*20.0),0.10,aa*14.0)*scrollArea;
+    float strong=saturate(max(max(outer*0.68,mountain),base*0.7)+sun*0.75);
+    float subtle=saturate(max(max(fineRing*0.25,inner*0.30),ridge*0.58)+hatch*0.27+scroll*0.22);
+    float3 silver=float3(0.85,0.86,0.88);
+    // Gray-blue ink rather than emissive or clipped black/white graphics.
+    return lerp(lerp(silver,float3(0.34,0.37,0.41),subtle),
+                float3(0.12,0.15,0.19),strong*0.82);
 }
 
 bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
 {
     result=0.0.xxx;
-    const float3 centers[4]={float3(-63,48,118),float3(-25,56,190),
-                             float3(38,51,115),float3(86,54,176)};
-    const float sizes[4]={4.2,2.8,3.8,3.1};
+    const float3 centers[3]={float3(-63,48,118),float3(-25,56,190),
+                             float3(38,51,115)};
+    const float sizes[3]={4.2,2.8,3.8};
     float tScene=g_CamPos.w;
     float nearestWorld=1e5;
     float3 N=0.0.xxx, p=0.0.xxx, center=0.0.xxx;
@@ -1372,7 +1417,7 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
     // Common slow wind drift with independent phases, gentle ascent/descent
     // and a slight sway. Bounded trajectories keep every balloon in the scene
     // indefinitely and preserve repeatable per-case animation.
-    [loop] for(int j=0;j<4;++j)
+    [loop] for(int j=0;j<3;++j)
     {
         // Conservative bound for the full animation, before evaluating any
         // trigonometry or detailed intersections on unrelated sky pixels.
@@ -1450,6 +1495,12 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
         albedo=lerp(albedo,float3(0.86,0.86,0.73),band*0.72);
         float cap=smoothstep(0.86,1.04,p.y);
         albedo=lerp(albedo,float3(0.72,0.72,0.63),cap);
+        if(id==2 && part==0)
+        {
+            // Fixed print azimuth (no independent texture drift).
+            float printAz=atan2(p.z,p.x)/6.2831853+0.5+float(id)*0.073;
+            albedo=BalloonSilverPrint(p,pixelLocal,printAz);
+        }
         float variation=Hash21(float2(panel,row)+float(id)*17.0);
         // Subtle ripstop weave and sewn ridges, only where resolved.
         float weaveFade=1.0-smoothstep(0.018,0.060,pixelLocal);
@@ -1459,7 +1510,8 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
         seamShade=1.0-0.15*seam;
         if(part==1) albedo=float3(0.17,0.095,0.045);
         fabric=part==0?1.0:0.35;
-        rough=0.72;
+        // Silver-coated satin cloth remains a fabric, not a chrome sphere.
+        rough=(id==2 && part==0)?0.43:0.72;
     }
     else if(part==2)
     {
@@ -1484,12 +1536,16 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
     float sunT=CloudSunTransmittance(cloudEntry,8);
     float ndl=saturate(dot(N,L)), ndv=saturate(dot(N,V));
     float3 direct=g_SunColorNits.rgb*(ndl*sunT*1.45);
-    float spec=EvalGGXSpecular(N,V,L,rough,0.04);
+    float satin=(id==2 && part==0)?1.0:0.0;
+    float spec=EvalGGXSpecular(N,V,L,rough,lerp(0.04,0.12,satin));
     float grazing=pow(1.0-ndv,2.0);
     float back=saturate(-dot(N,L));
     float forward=saturate(dot(rd,L));
     float transmission=fabric*back*(0.075+0.26*grazing)*(0.55+0.45*forward)*sunT;
-    float3 surface=albedo*seamShade*(ambient+direct+g_SunColorNits.rgb*transmission)
+    // Broad sky sheen, strongest at grazing angles, using existing cloud
+    // radiance. Keep the printed artwork and seam contrast visible.
+    float3 sheen=cloudSky*(satin*(0.055+0.22*grazing));
+    float3 surface=albedo*seamShade*(ambient+direct+g_SunColorNits.rgb*transmission+sheen)
                    +g_SunColorNits.rgb*(spec*sunT*0.38);
     // A very small finite-distance clear-air contribution helps tie the
     // distant colors to the sky; the landscape remains entirely unchanged.
