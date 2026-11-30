@@ -171,7 +171,8 @@ scene reset. The host starts the next frame at animation time zero, Halton
 phase zero, AO phase zero, and invalidates TAA history and shadow cache.
 Each case warms up on exactly frames 0..warmup-1 and measures the following
 samples frames, independent of shader compilation duration and GPU query lag.
-At default settings these are warmup frames 0..59 and measured frames 60..259.
+At default settings these are warmup frames 0..191 and measured frames 192..575.
+One run per case; 384 measured frames cover complete 6-, 8- and 64-frame cycles.
 D3D11 allocates one timestamp query set per measured frame and drains pending
 queries after the fixed interval; invalid/missing measurements report
 INCOMPLETE_SYNC instead of replacing them with later frames. Query timeout
@@ -179,3 +180,19 @@ aborts the run. Use matching host/add-on builds. This controls scene inputs,
 not arbitrary ReShade shader-side persistent state, global frame count,
 wall-clock uniforms, GPU clocks, or driver scheduling. Standalone add-on
 use without the host synchronization flag retains the legacy timer path.
+
+Interactive GPU pass profiler
+-----------------------------
+G toggles the profiler; --gpu-profile enables it at startup. It is ignored
+in --bench mode so shader benchmark timings are not instrumented. The separate
+non-activating window averages D3D11 hardware timestamp intervals over roughly
+0.5 seconds. Near/far shadow maps, terrain/rock, trees, grass, flowers, GTAO
+and blur, composite, sky/clouds, water, TAA/copy, bloom, HDR output and optional
+L2 flush are measured separately. Intervals include associated GPU setup and
+possible pipeline stalls; cached/disabled passes show near-zero rather than
+necessarily exactly zero time. Total is the scene interval BEFORE ReShade,
+statistics readback, Present and frame pacing. GPU-equivalent FPS is not
+actual displayed FPS; the host frame rate is separately estimated from CPU
+frame throughput. The query ring is nonblocking: invalid/disjoint timestamps
+or busy slots are skipped and counted. No GPU queries are allocated until
+profiling is enabled. Works with HDR and SDR.

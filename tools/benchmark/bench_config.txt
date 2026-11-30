@@ -2,8 +2,8 @@
 # Tests: EnableEOTFBoost (On/Off) x HDRSaturationPercent (Off=100 / On=115) x EnableHighlightDetailRecovery (On/Off)
 effect=EOTF_Boost_X36.fx
 technique=EOTF_Boost_1D_APL_LUT
-warmup=60
-samples=200
+warmup=192
+samples=384
 output=results.txt
 done_file=bench_done.flag
 

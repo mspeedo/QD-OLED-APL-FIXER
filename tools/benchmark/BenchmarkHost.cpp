@@ -27,6 +27,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "BenchSceneSync.h"
+#include "SceneGpuProfiler.h"
 #include <timeapi.h>
 #include <d3d11.h>
 #include <dxgi1_5.h>
@@ -348,7 +349,7 @@ struct HostConfig
     bool enableBloom = true;
     bool enableAo = true;
     bool flushL2 = false;
-    bool freezeAnimation = false, patterns = false, hdrStats = false;
+    bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
 struct WindowState
@@ -356,7 +357,7 @@ struct WindowState
     bool benchMode = false;
     bool isFullscreen = false;
     bool paused = false;
-    bool patterns = false, hdrStats = false;
+    bool patterns = false, hdrStats = false, gpuProfile = false;
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
@@ -3162,11 +3163,11 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | P:Patterns %s | H:Stats %s | Space:Anim %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Anim %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
         st.patterns ? L"ON" : L"OFF",
-        st.hdrStats ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
+        st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -3216,6 +3217,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
+            if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
             if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->titleDirty = true; return 0; }
             if (wParam == '1')      { st->lightingMode = 0; st->titleDirty = true; return 0; }
             if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
@@ -3253,6 +3255,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
         else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
         else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
+        else if (std::strcmp(argv[i], "--gpu-profile") == 0) cfg.gpuProfile = true;
         else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--height") == 0 && i + 1 < argc)   cfg.height = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--done-file") == 0 && i + 1 < argc) cfg.doneFile = argv[++i];
@@ -3629,6 +3632,7 @@ int main(int argc, char **argv)
     winState.paused = cfg.freezeAnimation;
     winState.patterns = cfg.patterns;
     winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
+    winState.gpuProfile = cfg.gpuProfile && !cfg.benchMode;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
     UpdateInteractiveTitle(hwnd, winState);
     ShowWindow(hwnd, SW_SHOW);
@@ -4079,6 +4083,9 @@ int main(int argc, char **argv)
     // rendered HDR frame or affects the shader's own APL measurement.
     HWND statsWindow=nullptr;
     wchar_t statsText[512]=L"Waiting for HDR frame...";
+    SceneGpuProfiler gpuProfiler;
+    HWND gpuWindow=nullptr;
+    wchar_t gpuText[2048]=L"Waiting for GPU timestamps...";
     while (running)
     {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
@@ -4314,6 +4321,8 @@ int main(int argc, char **argv)
             }
         };
 
+        gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
+        gpuProfiler.Begin(context.Get());
         if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode)
         {
             // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + 1.2M Swaying Grass Blades + Real 3D Leaf Trees!) ---
@@ -4361,6 +4370,7 @@ int main(int argc, char **argv)
             }
     
             drawFlowers(true,nearPlanes);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
     
             // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
             fcb.extraParams[2] = 1.0f;
@@ -4401,6 +4411,8 @@ int main(int argc, char **argv)
             fcb.extraParams[2]=0.0f;
             uploadCB(fcb);
         }
+        else gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::FarShadow);
         // Restore main-pass state even when the cached shadow maps were reused.
         context->PSSetShaderResources(0,15,nullSrvs);
         context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFF);
@@ -4442,12 +4454,14 @@ int main(int argc, char **argv)
             context->VSSetShader(vsBld.Get(), nullptr, 0); context->PSSetShader(psBld.Get(), nullptr, 0);
             context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
         }
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
         context->RSSetState(rsSolidNone.Get());
         {
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTree.Get(), nullptr, 0); context->PSSetShader(psTree.Get(), nullptr, 0);
             drawCulledTrees(MakeCullPlanes(vpJit));
         }
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Trees);
         {
             UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
             context->IASetInputLayout(ilGrass.Get()); context->VSSetShader(vsGrass.Get(), nullptr, 0);
@@ -4469,7 +4483,9 @@ int main(int argc, char **argv)
             drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,cameraPlanes);
         }
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
         drawFlowers(false,cameraPlanes);
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
 
         // --- PASS 2.5a-c: Screen-Space Ray-Traced GTAO + Contact Shadows -> Bilateral Blur -> Composite ---
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
@@ -4496,6 +4512,7 @@ int main(int argc, char **argv)
             context->PSSetShaderResources(0, 3, nullSrvs);
         }
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
         ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
         context->OMSetRenderTargets(1, scOut, nullptr);
         ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), winState.enableAo ? aoSrv[1].Get() : nullptr };
@@ -4504,6 +4521,7 @@ int main(int argc, char **argv)
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 4, nullSrvs);
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
         // --- PASS 2e: Sky Dome + Volumetric Clouds ---
         context->OMSetRenderTargets(1, scOut, depthDsvRO.Get());
         context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
@@ -4511,6 +4529,7 @@ int main(int argc, char **argv)
         context->PSSetShader(psSky.Get(), nullptr, 0);
         context->Draw(3, 0);
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
         // --- PASS 2f: Depth-Aware Alpine Lake Water ---
         context->OMSetBlendState(bsAlpha.Get(), nullptr, 0xFFFFFFFF);
         {
@@ -4524,6 +4543,7 @@ int main(int argc, char **argv)
             context->DrawIndexed(static_cast<UINT>(watI.size()), 0, 0);
         }
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Water);
         // --- PASS 3: Catmull-Rom Depth-Reprojected YCoCg TAA ---
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
@@ -4540,6 +4560,7 @@ int main(int argc, char **argv)
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TAA);
         // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Sun Shafts ---
         if (winState.enableBloom)
         {
@@ -4573,6 +4594,7 @@ int main(int argc, char **argv)
             context->PSSetShaderResources(0, 1, nullSrvs);
         }
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Bloom);
         // --- PASS 5: Final PQ / scRGB / ACES SDR Present ---
         context->RSSetViewports(1, &vpMain);
         ID3D11RenderTargetView *bbOut[1] = { bbRtv.Get() };
@@ -4583,6 +4605,7 @@ int main(int argc, char **argv)
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
 
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::HDR);
         // --- Optional PASS 6: 64 MB L2 Flush (--flush-l2) ---
         if (csFlushL2 && flushUav)
         {
@@ -4594,6 +4617,9 @@ int main(int argc, char **argv)
             context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
             context->CSSetShader(nullptr, nullptr, 0);
         }
+
+        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::L2Flush);
+        gpuProfiler.End(context.Get());
 
         // Optional signal statistics: copy before Present (ReShade runs on
         // Present), then try a nonblocking map on subsequent frames.
@@ -4657,6 +4683,27 @@ int main(int argc, char **argv)
             statsPending=false;statsStaging.Reset();
         }
 
+        if(winState.gpuProfile)
+        {
+            if(!gpuWindow)
+            {
+                gpuWindow=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,
+                    L"STATIC",gpuText,WS_POPUP|WS_BORDER|SS_LEFT,0,0,480,365,hwnd,nullptr,hInst,nullptr);
+            }
+            if(gpuProfiler.Format(gpuText,2048)&&gpuWindow)SetWindowTextW(gpuWindow,gpuText);
+            if(gpuWindow)
+            {
+                if(GetForegroundWindow()==hwnd&&!IsIconic(hwnd))
+                {
+                    // Place below the HDR statistics when both are enabled.
+                    POINT p={12,(winState.hdrStats&&modeId!=0)?132:12};ClientToScreen(hwnd,&p);
+                    SetWindowPos(gpuWindow,HWND_TOPMOST,p.x,p.y,480,365,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+                }
+                else ShowWindow(gpuWindow,SW_HIDE);
+            }
+        }
+        else if(gpuWindow)ShowWindow(gpuWindow,SW_HIDE);
+
         UINT presentFlags = (cfg.benchMode && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
         swapChain1->Present(0, presentFlags);
 
@@ -4683,6 +4730,7 @@ int main(int argc, char **argv)
 
     if (cfg.fpsLimit > 0) timeEndPeriod(1);
     if(statsWindow)DestroyWindow(statsWindow);
+    if(gpuWindow)DestroyWindow(gpuWindow);
     DestroyWindow(hwnd);
     return exitCode;
 }

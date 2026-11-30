@@ -56,8 +56,8 @@ struct BenchConfig
     std::string technique = "EOTF_Boost_1D_APL_LUT";
     std::string outputCsv = "results.txt";
     std::string doneFile = "bench_done.flag";
-    int warmupFrames = 60;
-    int sampleFrames = 200;
+    int warmupFrames = 192;
+    int sampleFrames = 384;
     std::vector<BenchCase> cases;
 };
 
