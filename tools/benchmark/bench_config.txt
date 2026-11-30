@@ -11,54 +11,38 @@ done_file=bench_done.flag
 bool:EnableEOTFBoost=1
 int:HDRSaturationPercent=100
 bool:EnableHighlightDetailRecovery=1
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOn_SatOff_DetailOff]
 bool:EnableEOTFBoost=1
 int:HDRSaturationPercent=100
 bool:EnableHighlightDetailRecovery=0
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOn_SatOn_DetailOn]
 bool:EnableEOTFBoost=1
 int:HDRSaturationPercent=115
 bool:EnableHighlightDetailRecovery=1
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOn_SatOn_DetailOff]
 bool:EnableEOTFBoost=1
 int:HDRSaturationPercent=115
 bool:EnableHighlightDetailRecovery=0
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOff_SatOff_DetailOn]
 bool:EnableEOTFBoost=0
 int:HDRSaturationPercent=100
 bool:EnableHighlightDetailRecovery=1
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOff_SatOff_DetailOff]
 bool:EnableEOTFBoost=0
 int:HDRSaturationPercent=100
 bool:EnableHighlightDetailRecovery=0
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOff_SatOn_DetailOn]
 bool:EnableEOTFBoost=0
 int:HDRSaturationPercent=115
 bool:EnableHighlightDetailRecovery=1
-bool:ShowOSD=0
-int:APLMeasurementRate=0
 
 [case:BoostOff_SatOn_DetailOff]
 bool:EnableEOTFBoost=0
 int:HDRSaturationPercent=115
 bool:EnableHighlightDetailRecovery=0
-bool:ShowOSD=0
-int:APLMeasurementRate=0
