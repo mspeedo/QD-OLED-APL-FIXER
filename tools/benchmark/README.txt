@@ -196,3 +196,18 @@ actual displayed FPS; the host frame rate is separately estimated from CPU
 frame throughput. The query ring is nonblocking: invalid/disjoint timestamps
 or busy slots are skipped and counted. No GPU queries are allocated until
 profiling is enabled. Works with HDR and SDR.
+
+Preset preservation
+-------------------
+After ReShade loads the initial preset, the add-on snapshots ordinary user
+uniforms of the target effect (including bool/int/uint/float vectors and
+arrays) and the enabled technique states. It restores the original uniform
+values before each case, then applies only the overrides in bench_config.txt.
+ReShade-managed source uniforms (timer, framecount, input, etc.) are excluded.
+Only the target technique is enabled during measurements, as before. At normal
+completion the original uniform values, technique states and effects-enabled
+state are restored. Define overrides are scoped to the target effect; original
+effect-local definitions are restored and reloaded before completion. Forced
+process termination cannot guarantee runtime restoration. No benchmark preset
+is explicitly saved to disk by the add-on. Configure and save your normal
+preset in interactive ReShade before launching the benchmark.

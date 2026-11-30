@@ -20,6 +20,8 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <optional>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -77,9 +79,24 @@ enum class BenchState
     SetupCase,
     WaitReload,
     ApplyUniforms,
+    RestoreBaseline,
     Warmup,
     Measure,
     Done
+};
+
+// Store names and types rather than handles, which become invalid on reload.
+struct SavedUniform
+{
+    std::string name;
+    reshade::api::format type=reshade::api::format::unknown;
+    uint32_t rows=0,columns=0,arrayLength=0;
+    std::vector<uint32_t> values;
+};
+struct SavedTechnique
+{
+    std::string effect,name;
+    bool enabled=false;
 };
 
 struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
@@ -90,6 +107,11 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
 
     size_t caseIdx = 0;
     std::map<std::string, std::string> appliedDefines;
+    std::map<std::string,std::optional<std::string>> originalDefines;
+    std::vector<SavedUniform> baselineUniforms;
+    std::vector<SavedTechnique> baselineTechniques;
+    bool baselineCaptured=false;
+    bool originalEffectsEnabled=true;
     bool reloadedSinceRequest = false;
     bool initialReloadDone = false;
     uint32_t settleFrames = 0;
@@ -447,6 +469,168 @@ static void ApplyUniformSetting(
     }
 }
 
+static bool IsUserUniform(reshade::api::effect_runtime* rt,reshade::api::effect_uniform_variable v)
+{
+    // ReShade owns source-annotated values (timer, framecount, input etc.).
+    size_t len=0;
+    return !rt->get_annotation_string_from_uniform_variable(v,"source",nullptr,&len);
+}
+static void CaptureBaseline(reshade::api::effect_runtime* rt,BenchRuntimeData& data)
+{
+    using reshade::api::format;
+    data.originalEffectsEnabled=rt->get_effects_state();
+    rt->enumerate_uniform_variables(data.cfg.effect.c_str(),[&](reshade::api::effect_runtime* runtime,reshade::api::effect_uniform_variable v){
+        if(!IsUserUniform(runtime,v))return;
+        SavedUniform u;
+        size_t len=0;
+        runtime->get_uniform_variable_name(v,nullptr,&len);
+        if(!len)return;
+        std::vector<char> name(len);
+        runtime->get_uniform_variable_name(v,name.data(),&len);
+        u.name=name.data();
+        runtime->get_uniform_variable_type(v,&u.type,&u.rows,&u.columns,&u.arrayLength);
+        size_t components=static_cast<size_t>(u.rows)*u.columns;
+        size_t count=std::max(1u,u.arrayLength);
+        if(!components||components>16||count>65536)return;
+        u.values.resize(components*count);
+        for(size_t i=0;i<count;++i)
+        {
+            uint32_t* dest=u.values.data()+i*components;
+            switch(u.type)
+            {
+            case format::r32_typeless:
+            {
+                bool vbool[16]={};
+                runtime->get_uniform_value_bool(v,vbool,components,i);
+                for(size_t j=0;j<components;++j)dest[j]=vbool[j]?1u:0u;
+                break;
+            }
+            case format::r16_float: case format::r32_float:
+            {
+                float vals[16]={};
+                runtime->get_uniform_value_float(v,vals,components,i);
+                std::memcpy(dest,vals,components*sizeof(float));break;
+            }
+            case format::r16_sint: case format::r32_sint:
+            {
+                int32_t vals[16]={};
+                runtime->get_uniform_value_int(v,vals,components,i);
+                std::memcpy(dest,vals,components*sizeof(int32_t));break;
+            }
+            case format::r16_uint: case format::r32_uint:
+                runtime->get_uniform_value_uint(v,dest,components,i);break;
+            default:return;
+            }
+        }
+        data.baselineUniforms.push_back(std::move(u));
+    });
+    rt->enumerate_techniques(nullptr,[&](reshade::api::effect_runtime* runtime,reshade::api::effect_technique t){
+        size_t effectLen=0,nameLen=0;
+        runtime->get_technique_effect_name(t,nullptr,&effectLen);
+        runtime->get_technique_name(t,nullptr,&nameLen);
+        if(!effectLen||!nameLen)return;
+        std::vector<char> effect(effectLen),name(nameLen);
+        runtime->get_technique_effect_name(t,effect.data(),&effectLen);
+        runtime->get_technique_name(t,name.data(),&nameLen);
+        data.baselineTechniques.push_back({effect.data(),name.data(),runtime->get_technique_state(t)});
+    });
+    // Only touch effect-local definitions; preserve original scoped values.
+    for(const auto& bc:data.cfg.cases)for(const auto& kv:bc.defines)
+    {
+        if(data.originalDefines.count(kv.first))continue;
+        size_t len=0;
+        if(rt->get_preprocessor_definition_for_effect(data.cfg.effect.c_str(),kv.first.c_str(),nullptr,&len)&&len)
+        {
+            std::vector<char> value(len);
+            rt->get_preprocessor_definition_for_effect(data.cfg.effect.c_str(),kv.first.c_str(),value.data(),&len);
+            data.originalDefines.emplace(kv.first,std::string(value.data()));
+        }
+        else data.originalDefines.emplace(kv.first,std::nullopt);
+    }
+    data.baselineCaptured=true;
+    std::printf("[ShaderBench] Preserved %zu preset uniforms and %zu technique states.\\n",
+                data.baselineUniforms.size(),data.baselineTechniques.size());
+}
+static void RestoreUniforms(reshade::api::effect_runtime* rt,const BenchRuntimeData& data)
+{
+    using reshade::api::format;
+    for(const auto& u:data.baselineUniforms)
+    {
+        auto v=rt->find_uniform_variable(data.cfg.effect.c_str(),u.name.c_str());
+        if(!v.handle||!IsUserUniform(rt,v))continue;
+        format type=format::unknown;uint32_t rows=0,columns=0,arrayLength=0;
+        rt->get_uniform_variable_type(v,&type,&rows,&columns,&arrayLength);
+        if(type!=u.type||rows!=u.rows||columns!=u.columns||arrayLength!=u.arrayLength)continue;
+        size_t components=static_cast<size_t>(rows)*columns;
+        for(size_t i=0;i<std::max(1u,arrayLength);++i)
+        {
+            const uint32_t* src=u.values.data()+i*components;
+            switch(type)
+            {
+            case format::r32_typeless:
+            {
+                bool vals[16]={};
+                for(size_t j=0;j<components;++j)vals[j]=src[j]!=0;
+                rt->set_uniform_value_bool(v,vals,components,i);break;
+            }
+            case format::r16_float: case format::r32_float:
+            {
+                float vals[16]={};
+                std::memcpy(vals,src,components*sizeof(float));
+                rt->set_uniform_value_float(v,vals,components,i);break;
+            }
+            case format::r16_sint: case format::r32_sint:
+            {
+                int32_t vals[16]={};
+                std::memcpy(vals,src,components*sizeof(int32_t));
+                rt->set_uniform_value_int(v,vals,components,i);break;
+            }
+            case format::r16_uint: case format::r32_uint:
+                rt->set_uniform_value_uint(v,src,components,i);break;
+            default:break;
+            }
+        }
+    }
+}
+static void RestoreOriginalDefine(reshade::api::effect_runtime* rt,const BenchRuntimeData& data,const std::string& name)
+{
+    const auto it=data.originalDefines.find(name);
+    const char* value=it!=data.originalDefines.end()&&it->second?it->second->c_str():nullptr;
+    rt->set_preprocessor_definition_for_effect(data.cfg.effect.c_str(),name.c_str(),value);
+}
+static void CompleteBenchmark(reshade::api::effect_runtime* rt,BenchRuntimeData& data)
+{
+    if(data.baselineCaptured)
+    {
+        RestoreUniforms(rt,data);
+        for(const auto& t:data.baselineTechniques)
+        {
+            auto handle=rt->find_technique(t.effect.c_str(),t.name.c_str());
+            if(handle.handle)rt->set_technique_state(handle,t.enabled);
+        }
+        rt->set_effects_state(data.originalEffectsEnabled);
+        data.baselineCaptured=false;
+        std::printf("[ShaderBench] Original preset settings restored.\\n");
+    }
+    data.state=BenchState::Done;
+    WriteDoneFlag(data.cfg.doneFile);
+}
+static void FinishBenchmark(reshade::api::effect_runtime* rt,BenchRuntimeData& data)
+{
+    if(data.baselineCaptured&&!data.appliedDefines.empty())
+    {
+        for(const auto& kv:data.appliedDefines)RestoreOriginalDefine(rt,data,kv.first);
+        data.appliedDefines.clear();
+        data.reloadedSinceRequest=false;
+        data.settleFrames=0;
+        data.reloadStartTick=GetTickCount64();
+        rt->reload_effect_next_frame(data.cfg.effect.c_str());
+        data.state=BenchState::RestoreBaseline;
+        return;
+    }
+    CompleteBenchmark(rt,data);
+}
+
 static void HarvestTimers(reshade::api::effect_runtime *runtime, BenchRuntimeData &data)
 {
     if (!data.gpuTimerReady)
@@ -551,8 +735,7 @@ static void FinishCurrentCase(reshade::api::effect_runtime *runtime, BenchRuntim
         std::printf("[ShaderBench] All %zu cases complete! Saved %s\n",
                     data.cfg.cases.size(), data.cfg.outputCsv.c_str());
         std::fflush(stdout);
-        data.state = BenchState::Done;
-        WriteDoneFlag(data.cfg.doneFile);
+        FinishBenchmark(runtime,data);
     }
     else
     {
@@ -782,6 +965,7 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
                 std::printf("[ShaderBench] Shader compiled and ready! Starting benchmark (%zu cases)...\n",
                             data->cfg.cases.size());
                 std::fflush(stdout);
+                CaptureBaseline(runtime,*data);
                 data->state = BenchState::SetupCase;
             }
         }
@@ -797,12 +981,23 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
         return;
     }
 
+    if(data->state==BenchState::RestoreBaseline)
+    {
+        if(data->reloadedSinceRequest && ++data->settleFrames>=30)
+            CompleteBenchmark(runtime,*data);
+        else if(GetTickCount64()-data->reloadStartTick>60000ULL)
+        {
+            std::fprintf(stderr,"[ShaderBench] Warning: timed out restoring original effect definitions.\\n");
+            CompleteBenchmark(runtime,*data);
+        }
+        return;
+    }
+
     if (data->state == BenchState::SetupCase)
     {
         if (data->caseIdx >= data->cfg.cases.size())
         {
-            data->state = BenchState::Done;
-            WriteDoneFlag(data->cfg.doneFile);
+            FinishBenchmark(runtime,*data);
             return;
         }
 
@@ -813,11 +1008,11 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
             for (const auto &kv : data->appliedDefines)
             {
                 if (bc.defines.find(kv.first) == bc.defines.end())
-                    runtime->set_preprocessor_definition(kv.first.c_str(), nullptr);
+                    RestoreOriginalDefine(runtime,*data,kv.first);
             }
             for (const auto &kv : bc.defines)
             {
-                runtime->set_preprocessor_definition(kv.first.c_str(), kv.second.c_str());
+                runtime->set_preprocessor_definition_for_effect(data->cfg.effect.c_str(),kv.first.c_str(),kv.second.c_str());
             }
             data->appliedDefines = bc.defines;
             data->reloadedSinceRequest = false;
@@ -861,19 +1056,16 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
         {
             WriteCsvRow(runtime, *data, bc.name, "COMPILE_FAIL", 0, 0, 0, 0, 0, 0);
             ++data->caseIdx;
-            data->state = (data->caseIdx >= data->cfg.cases.size()) ? BenchState::Done : BenchState::SetupCase;
-            if (data->state == BenchState::Done)
-                WriteDoneFlag(data->cfg.doneFile);
+            if(data->caseIdx>=data->cfg.cases.size())FinishBenchmark(runtime,*data);
+            else data->state=BenchState::SetupCase;
             return;
         }
 
         runtime->set_technique_state(tech, true);
 
-        // Reset every uniform in this effect to its default before applying case overrides
-        runtime->enumerate_uniform_variables(data->cfg.effect.c_str(),
-            [](reshade::api::effect_runtime *rt, reshade::api::effect_uniform_variable v) {
-                rt->reset_uniform_value(v);
-            });
+        // Preserve the loaded preset, not the hardcoded shader defaults.
+        // Every case starts from the same original user configuration.
+        RestoreUniforms(runtime,*data);
 
         for (const auto &u : bc.uniforms)
             ApplyUniformSetting(runtime, data->cfg.effect, u);
@@ -911,7 +1103,7 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
                 // query. Do not recycle it or report a successful case.
                 const auto& bc=data->cfg.cases[data->caseIdx];
                 WriteCsvRow(runtime,*data,bc.name,"GPU_QUERY_UNCLOSED",0,0,0,0,0,data->samplesMs.size());
-                data->state=BenchState::Done;WriteDoneFlag(data->cfg.doneFile);
+                FinishBenchmark(runtime,*data);
             }
             else if(data->readIdx==data->writeIdx)
             {
@@ -924,7 +1116,7 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
                 data->syncInvalid=true;
                 const auto& bc=data->cfg.cases[data->caseIdx];
                 WriteCsvRow(runtime,*data,bc.name,"GPU_QUERY_TIMEOUT",0,0,0,0,0,data->samplesMs.size());
-                data->state=BenchState::Done;WriteDoneFlag(data->cfg.doneFile);
+                FinishBenchmark(runtime,*data);
             }
         }
         return;
