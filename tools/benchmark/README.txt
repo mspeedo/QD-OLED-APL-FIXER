@@ -22,6 +22,7 @@ Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
   - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.56-0.90 m near, 0.68-1.02 m mid, 0.78-1.16 m far), with smooth spatial transitions. Bloom diameter is unchanged. Flowers grow in irregular colonies of 1-3 stems with coherent species/color patches, varied heights and natural lean. All instances are rendered at the original high quality.
+  - Four distant animated hot-air balloons below the cloud layer, separated in altitude, depth and azimuth, with distinct colored fabric gores, horizontal sewn seams, subtle ripstop weave, patterned bands, baskets and suspension cables. Cloud-filtered direct light, sky/cloud ambient radiance, soft cloth specular and restrained backlighting; no change to global lighting, bloom or peak mapping. Deterministic gentle wind drift, bob and sway follow the scene clock. Toggle with I or --no-balloons. Analytic world-space geometry in the sky pass; no extra draw calls/textures, no balloon terrain shadows or water reflections. The existing camera-only TAA reprojection does not include individual balloon motion vectors.
   - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
@@ -59,6 +60,7 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
           OFF + Space (pause animation) provides a stationary input for shader comparisons.
   A       Toggle Screen-Space Ray-Traced GTAO + Sun Contact Shadows (ON/OFF)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
+  I       Toggle hot-air balloons (ON/OFF); clears TAA history
   All shortcuts and toggle states are shown in the interactive window title.
 
 CLI Arguments for run_bench.bat
@@ -82,6 +84,7 @@ Extra BenchmarkHost.exe Flags (for custom CLI runs)
   --camera pan|static             Camera motion mode (default: static)
   --lighting sunset|daylight|night Lighting preset (default: daylight)
   High quality is fixed. Legacy --quality arguments are accepted but ignored.
+  --no-balloons                   Omit balloons (original sky content)
   --no-taa                        Disable TAA and camera jitter; fix AO/contact-shadow sampling
   --no-ao                         Disable Screen-Space Ray-Traced GTAO + Contact Shadows
   --no-bloom                      Disable 1/4-res separable HDR bloom
@@ -110,6 +113,13 @@ reference); scRGB remains 80 nits per unit. SDR output is unchanged. HDR10
 
 HDR VISUAL VALIDATION (interactive mode)
 ----------------------------------------
+The balloons are enabled by default in interactive and automated modes. Use
+Space to pause their animation, and optionally T to remove TAA/jitter, for
+repeatable visual comparisons of Boost, Highlight Detail Recovery, Sharpening
+and Saturation. To compare GPU timings against the earlier scene, launch the
+host with --no-balloons and otherwise matching arguments. The new scene can
+change APL and GPU workload; the disabled path retains only a uniform check.
+
   Space   Pause/resume animation independently (camera motion, wind, water, clouds).
   P       Toggle full-screen HDR reference chart; normal scene is default.
   H       Toggle HDR statistics in a separate non-activating window (PQ/scRGB only).
