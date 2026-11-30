@@ -905,7 +905,15 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
         if(frame>=data->cfg.warmupFrames+data->cfg.sampleFrames)
         {
             if(!data->drainStartTick)data->drainStartTick=GetTickCount64();
-            if(data->readIdx==data->writeIdx)
+            if(data->activeSlot>=0)
+            {
+                // A begin callback without a matching finish leaves an open
+                // query. Do not recycle it or report a successful case.
+                const auto& bc=data->cfg.cases[data->caseIdx];
+                WriteCsvRow(runtime,*data,bc.name,"GPU_QUERY_UNCLOSED",0,0,0,0,0,data->samplesMs.size());
+                data->state=BenchState::Done;WriteDoneFlag(data->cfg.doneFile);
+            }
+            else if(data->readIdx==data->writeIdx)
             {
                 if(data->writeIdx!=static_cast<uint64_t>(data->cfg.sampleFrames))data->syncInvalid=true;
                 FinishCurrentCase(runtime,*data);

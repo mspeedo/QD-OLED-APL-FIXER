@@ -2,7 +2,7 @@
 // Same-process host/add-on protocol. A per-PID mapping avoids file polling,
 // works across DLL boundaries, and is released automatically at process exit.
 #include <windows.h>
-#include <cstdio>
+#include <cwchar>
 
 struct BenchSceneState
 {
