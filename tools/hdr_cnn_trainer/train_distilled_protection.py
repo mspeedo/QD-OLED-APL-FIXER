@@ -18,7 +18,7 @@ from train_adaptive_halo import batch, gt_bounds, excursion
 from prepare_hdr_dataset import cv2, linear_to_pq, pq_to_linear
 
 CODE=1/1023
-# [12 features, center, delta, reference, reference min/max, fixed output,
+# [14 features, center, delta, reference, reference min/max, fixed output,
 #  safe maximum retention, oracle, lower/upper acceptable, class]
 P,D,Y,L,H,FIX,SAFE,OPT,LOW,HIGH,CLASS=range(14,25)
 CLASSES=("recover_safe_detail","dangerous_excursion","harmful_correction",
@@ -29,8 +29,8 @@ WEIGHTS_CLASS=np.array([.24,.23,.12,.23,.13,.05])
 STRENGTHS=(.5,1.,1.5)
 
 def configure_features(f,p,hi,lo,d,q):
-    # All features come from the original nine taps. No structure tensor,
-    # overshoot classifier, per-artifact masks, or extra samples.
+    # All features come from the original nine taps. Directional coherence
+    # and agreement are inputs, not hardcoded protection masks.
     r=hi-lo
     pos=((p-lo)/r.clamp_min(1e-7)).clamp(0,1)
     outward=torch.where(d>=0,pos,1-pos)
@@ -549,7 +549,7 @@ def main():
     baseline=selection_report(groups,fixed=True)
     # Separate balanced checkpoint selection set from the natural-distribution
     # calibration metrics. Both are drawn only from the selection sources.
-    combined=torch.cat([a for a,_ in groups.values()])
+    combined=torch.cat([a for key,(a,_) in groups.items() if key[0]=="real"])
     vp=[]
     rng=np.random.default_rng(args.seed+32000)
     for c in range(len(CLASSES)):
@@ -640,8 +640,8 @@ def main():
                    "useful_improvement":(1-a["useful_mae"]/f["useful_mae"]) if f["useful_mae"] and a["useful_mae"] is not None else None,
                    "recovery_improvement":(1-a["recoverable_mae"]/f["recoverable_mae"]) if f["recoverable_mae"] and a["recoverable_mae"] is not None else None})
         real_checks=[x for x in checks if x["scenario"]=="real"]
-        # Explicit useful-sharpening goal: 5% at nominal strength; no
-        # regression at other strengths. Also evaluate all synthetic safety.
+        # Parity is the immediate goal; 5% nominal recoverable improvement
+        # is a stretch goal. Also evaluate all synthetic safety.
         nominal=next(x for x in real_checks if x["strength"]=="1.0")
         safety=all(x["safety"] for x in checks)
         reconstruction=all(x["reconstruction"] and x["gradient"] for x in real_checks)
