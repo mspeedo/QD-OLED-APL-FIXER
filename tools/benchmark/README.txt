@@ -40,7 +40,8 @@ decimal separator). After a completed run, `run_bench.bat` automatically copies 
 
 Quick Start
 -----------
-1. Copy 64-bit ReShade (FULL ADD-ON SUPPORT build from https://reshade.me/)
+1. Copy 64-bit ReShade 6.8.0 (FULL ADD-ON SUPPORT build from https://reshade.me/)
+   The add-on is compiled against SDK API 20; older API versions are unsupported.
    into this folder renamed as `dxgi.dll`.
 2. Copy the `EOTF_Boost_X36.fx` (or `Neural_Sharpen_HDR.fx`) shader you want to
    test into the `Shaders\` subfolder.

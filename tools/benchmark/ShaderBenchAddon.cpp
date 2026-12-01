@@ -12,6 +12,9 @@
 
 #include <reshade.hpp>
 
+// Keep benchmark artifacts compatible with the ReShade 6.8 runtime.
+static_assert(RESHADE_API_VERSION == 20, "Build ShaderBench against ReShade SDK v6.8.0 (API 20).");
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
