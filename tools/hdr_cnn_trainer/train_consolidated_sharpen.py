@@ -20,7 +20,7 @@ SCENARIOS=prev.SCENARIOS
 ARCHS={"12x4x4":(12,4,4,1),"12x6":(12,6,1),"12x6x4":(12,6,4,1)}
 CLASSES=("teacher_useful","teacher_suppressed","isolated_spike","ordinary_detail",
          "partial_retention","flat_or_small","strong_edge","directional_leakage")
-QUOTAS=np.array([.22,.13,.10,.19,.12,.08,.10,.06])
+QUOTAS=np.array([.20,.12,.12,.14,.08,.04,.22,.08])
 TEACHER=json.loads(Path(__file__).with_name("consolidation_teacher.json").read_text())
 
 class FrozenRetention(nn.Module):
@@ -73,7 +73,7 @@ def training_rows(frozen,retention,x,y):
     leak=excursion(output(p,raw,1.),a[:,L],a[:,H])-torch.maximum(
         excursion(z,a[:,L],a[:,H]),excursion(p,a[:,L],a[:,H]))
     label[broad&(leak>.25*CODE)]=7
-    label[strong&(g<.15)&(raw.abs()>.003)]=6
+    label[strong]=6  # Include even small/zero teacher corrections to learn the safety boundary.
     a[:,CLASS]=label.float()
     return a
 
@@ -144,6 +144,15 @@ def loss_rows(a,logits,improve):
         allowed=torch.maximum(excursion(p,lo,hi),excursion(teacher,lo,hi))
         extra=(excursion(z,lo,hi)-allowed).clamp_min(0)
         protect=protect+(extra/(.006*strength)).square()*(1+3*rare+2*spike)
+        # Strong-edge excursions were the dominant V1 failure. Match the teacher's
+        # added-excursion mean and penalize new >1-code tails at every intensity.
+        edge=(a[:,CLASS]==6)
+        base_exc=excursion(p,lo,hi)
+        added=(excursion(z,lo,hi)-base_exc).clamp_min(0)
+        teacher_added=(excursion(teacher,lo,hi)-base_exc).clamp_min(0)
+        edge_extra=(added-teacher_added).clamp_min(0)
+        tail_extra=(added-torch.maximum(teacher_added,torch.full_like(added,CODE*.5))).clamp_min(0)
+        protect=protect+edge*(4*(edge_extra/(.002*strength)).square()+2*(tail_extra/CODE).square())
         useful=(p-y).abs()>(teacher-y).abs()+.15*CODE
         regret=((z-y).abs()-(teacher-y).abs()).clamp_min(0)
         preserve=preserve+(regret/(.008*strength)).square()*useful
@@ -303,20 +312,20 @@ def self_test():
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--data",default="dataset/adaptive_halo"); p.add_argument("--out",default="dataset/consolidated_results")
-    p.add_argument("--epochs",type=int,default=80); p.add_argument("--seeds",type=int,default=2)
-    p.add_argument("--steps",type=int,default=64); p.add_argument("--batch",type=int,default=4096)
+    p.add_argument("--data",default="dataset/consolidated_120"); p.add_argument("--out",default="dataset/consolidated_results")
+    p.add_argument("--epochs",type=int,default=160); p.add_argument("--seeds",type=int,default=3)
+    p.add_argument("--steps",type=int,default=128); p.add_argument("--batch",type=int,default=4096)
     p.add_argument("--seed",type=int,default=42); p.add_argument("--self-test",action="store_true")
     args=p.parse_args()
     if args.self_test: self_test(); return
     if min(args.epochs,args.seeds,args.steps,args.batch)<=0: p.error("positive parameters required")
     torch.set_num_threads(min(4,torch.get_num_threads()))
     directory=Path(args.data); manifest=json.loads((directory/"manifest.json").read_text())
-    original=sorted([x for x in manifest["sources"] if x["split"]=="train"],key=lambda x:x["id"])
-    test=sorted([x for x in manifest["sources"] if x["split"]=="val"],key=lambda x:x["id"])
-    rng=np.random.default_rng(args.seed); ids=set(rng.choice([x["id"] for x in original],6,replace=False).tolist())
-    train=[x for x in original if x["id"] not in ids]; selection=[x for x in original if x["id"] in ids]
-    assert len({x["id"] for x in train+selection+test})==len(train+selection+test)
+    train,selection,test=([x for x in manifest["sources"] if x["role"]==role]
+                          for role in ("train","selection","test"))
+    if (len(train),len(selection),len(test))!=(78,18,24):
+        raise RuntimeError("Expanded experiment requires exact 78/18/24 source split")
+    assert len({x["id"] for x in train+selection+test})==120
     f=FrozenFast9().eval(); t=FrozenRetention().eval()
     pools,stats=build_pools(directory,train,f,t,args.seed,3200)
     valp,_=build_pools(directory,selection,f,t,args.seed+30000,800)
@@ -337,7 +346,7 @@ def main():
                 if ep>=10 and (ep-10)%10==0: hard=hard_pools(pools,m,improve)
                 total=0.; m.train()
                 for _ in range(args.steps):
-                    hn=args.batch//4 if hard is not None else 0
+                    hn=args.batch//2 if hard is not None else 0
                     a=sample(pools,rng,args.batch-hn)
                     if hn: a=torch.cat((a,sample(hard,rng,hn)))
                     loss=loss_rows(a,m.logits(a),improve).mean()
@@ -379,6 +388,8 @@ def main():
     # Pick based on selection only, not the reused final HDRI test set.
     selected=min(details,key=lambda n:(tuple(details[n]["selection_rank"]),details[n]["macs"]))
     report=evaluate(directory,test,f,t,models,args.seed+60000,48)
+    # Separate legacy test subset for apples-to-apples comparison to V1.
+    legacy_test=evaluate(directory,[e for e in test if e['corpus']=='legacy_protection'],f,t,models,args.seed+60000,48)
     acceptance={}
     for name in models:
         checks=checks_for(report,name); real=[c for c in checks if c["scenario"]=="real"]
@@ -395,7 +406,9 @@ def main():
         training_sources=[e["id"] for e in train],selection_sources=[e["id"] for e in selection],
         test_sources=[e["id"] for e in test],training_classes=CLASSES,mining_counts=stats,
         synthetic_training_fraction=0.,models=details,selected_on_selection_only=selected,
-        acceptance=acceptance,test=report,history=history)
+        acceptance=acceptance,test=report,legacy_test=legacy_test,
+        globally_teacher_unseen_verified=False,original_fast9_manifest_available=False,
+        config=dict(epochs=args.epochs,seeds=args.seeds,steps=args.steps,batch=args.batch,hard_fraction=.5,quotas=QUOTAS.tolist()),history=history)
     (out/"validation.json").write_text(json.dumps(result,indent=2,allow_nan=False))
     print(json.dumps({k:v for k,v in result.items() if k not in ("history","mining_counts")},indent=2),flush=True)
 

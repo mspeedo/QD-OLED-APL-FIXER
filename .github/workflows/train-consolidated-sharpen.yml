@@ -1,4 +1,4 @@
-name: Train consolidated neural HDR sharpening
+name: Train consolidated neural HDR sharpening (120 HDRIs)
 on:
   push:
     branches:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     env:
       OMP_NUM_THREADS: '4'
       MKL_NUM_THREADS: '4'
@@ -30,9 +30,9 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies and verify teacher and runtime
         run: |
-          python -m pip install numpy opencv-python-headless
+          python -m pip install numpy opencv-python-headless OpenEXR
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m py_compile train_consolidated_sharpen.py
+          python -m py_compile train_consolidated_sharpen.py prepare_consolidated_120.py
           python train_adaptive_halo.py --self-test
           python train_consolidated_sharpen.py --self-test
       - name: Restore exact V1 prepared HDRI dataset
@@ -49,8 +49,19 @@ jobs:
           p=Path('dataset/adaptive_halo/manifest.json')
           assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
           PY
+      - name: Restore or prepare 80 additional real HDRIs
+        id: extension
+        uses: actions/cache@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v1
+      - name: Download and prepare the distinct extension
+        if: steps.extension.outputs.cache-hit != 'true'
+        run: python prepare_consolidated_120.py prepare
+      - name: Verify and merge source-disjoint corpora
+        run: python prepare_consolidated_120.py merge
       - name: Distill three compact single-network architectures
-        run: python train_consolidated_sharpen.py --epochs 80 --seeds 2
+        run: python train_consolidated_sharpen.py --epochs 160 --seeds 3 --steps 128
       - name: Publish comparison
         run: |
           python - <<'PY'
@@ -59,7 +70,8 @@ jobs:
           p=Path('dataset/consolidated_results')
           d=json.loads((p/'validation.json').read_text())
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-              f.write('## Single-network HDR sharpening consolidation\n\n')
+              f.write('## Single-network HDR sharpening consolidation (120 sources)\n\n')
+              f.write(f"Training: {len(d['training_sources'])}; selection: {len(d['selection_sources'])}; test: {len(d['test_sources'])} HDRIs. Original Fast9 manifest unavailable.\n\n")
               f.write(f"Selection-only winner: {d['selected_on_selection_only']}\n\n")
               f.write('| Architecture | Parameters | MACs | Real halo parity | Real near-quality parity | Strict quality parity | All stress parity |\n|---|---:|---:|---|---|---|---|\n')
               for n,m in d['models'].items():
@@ -76,9 +88,12 @@ jobs:
       - name: Upload models and full test results
         uses: actions/upload-artifact@v4
         with:
-          name: consolidated-neural-sharpen-models
+          name: consolidated-neural-sharpen-models-120
           path: |
             tools/hdr_cnn_trainer/dataset/consolidated_results/
+            tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/download_sources.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/manifest.json
             tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
             tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
             tools/hdr_cnn_trainer/consolidation_teacher.json
