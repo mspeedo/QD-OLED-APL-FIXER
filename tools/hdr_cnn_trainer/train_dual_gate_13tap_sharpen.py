@@ -600,11 +600,11 @@ def self_test():
                     ex_out = base.excursion(z_zero_out, a[:, base.L], a[:, base.H])
                     assert float((ex_out - ex_in).clamp_min(0.0).max()) < 1e-6
                     # Verify exact D4 90-degree rotation + flip invariance!
-                    xr, yr = torch.rot90(x, 1, (1, 2)), torch.rot90(y, 1, (1, 2))
+                    xr, yr = torch.rot90(x, 1, (-2, -1)), torch.rot90(y, 1, (-2, -1))
                     ar = training_rows_13tap(f, t, xr, yr)
                     out0 = m.apply(a, 1.5).reshape(len(x), y.shape[-2] - 2, y.shape[-1] - 2)
                     outr = m.apply(ar, 1.5).reshape(len(x), y.shape[-2] - 2, y.shape[-1] - 2)
-                    assert float((torch.rot90(out0, 1, (1, 2)) - outr).abs().max()) < 1e-5
+                    assert float((torch.rot90(out0, 1, (-2, -1)) - outr).abs().max()) < 1e-5
                     pe = parity(m, a)
                     assert max(pe.values()) < 3e-6, f"export parity failed: {pe}"
                     assert "RunNeuralSharpen13TapDualGate" in export(m)
