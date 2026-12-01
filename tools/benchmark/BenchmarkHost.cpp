@@ -4219,6 +4219,10 @@ int main(int argc, char **argv)
     ComPtr<ID3D11Texture2D> frozenFrame;
     bool frozenFrameValid = false;
     bool freezeFailed = false;
+    // A genuinely new render target/history needs time to accumulate TAA.
+    // 40 frames span five full Halton cycles and leave <1% initial weight
+    // with the stationary 0.11 TAA blend (before history clipping).
+    unsigned freezeTaaWarmup = 0;
 
     auto createTarget = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s) -> bool {
         D3D11_TEXTURE2D_DESC td = {};
@@ -4412,20 +4416,45 @@ int main(int argc, char **argv)
             if (winState.cameraMode   != lastCameraMode)   { lastCameraMode   = winState.cameraMode;   resetTaaHistory = true; }
         }
 
-        if (!cfg.benchMode && winState.needsResize)
+        if (!cfg.benchMode && winState.needsResize && !IsIconic(hwnd))
         {
             winState.needsResize = false;
-            winState.freezeDirty = true;
-            frozenFrameValid = false;
-            frozenFrame.Reset();
-            context->OMSetRenderTargets(0, nullptr, nullptr);
-            ID3D11ShaderResourceView *nullSrvs[15] = {};
-            context->PSSetShaderResources(0, 15, nullSrvs);
-            bbRtv.Reset();
-            if (SUCCEEDED(swapChain1->ResizeBuffers(0, winState.pendingWidth, winState.pendingHeight, DXGI_FORMAT_UNKNOWN, scFlags)))
+            // WM_SIZE is also sent on restore, even for an unchanged client
+            // size. Do not recreate the swap chain, TAA history or frozen
+            // image unless the actual render dimensions have changed.
+            if (winState.pendingWidth != curW || winState.pendingHeight != curH)
             {
-                if (swapChain3) swapChain3->SetColorSpace1(colorSpace);
-                createTargets(winState.pendingWidth, winState.pendingHeight);
+                context->OMSetRenderTargets(0, nullptr, nullptr);
+                ID3D11ShaderResourceView *nullSrvs[15] = {};
+                context->PSSetShaderResources(0, 15, nullSrvs);
+                bbRtv.Reset();
+                HRESULT hr = swapChain1->ResizeBuffers(0, winState.pendingWidth, winState.pendingHeight, DXGI_FORMAT_UNKNOWN, scFlags);
+                if (SUCCEEDED(hr))
+                {
+                    winState.freezeDirty = true;
+                    frozenFrameValid = false;
+                    frozenFrame.Reset();
+                    if (swapChain3) swapChain3->SetColorSpace1(colorSpace);
+                    if (!createTargets(winState.pendingWidth, winState.pendingHeight))
+                    {
+                        std::fprintf(stderr, "[BenchmarkHost] Failed to recreate render targets after resize.\n");
+                        exitCode = 6;
+                        break;
+                    }
+                }
+                else
+                {
+                    // A failed resize must not discard the old snapshot or
+                    // leave the renderer without a back-buffer RTV.
+                    std::fprintf(stderr, "[BenchmarkHost] ResizeBuffers failed (0x%08lX).\n", static_cast<unsigned long>(hr));
+                    ComPtr<ID3D11Texture2D> bb;
+                    if (FAILED(swapChain1->GetBuffer(0, IID_PPV_ARGS(&bb))) ||
+                        FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv)))
+                    {
+                        exitCode = 6;
+                        break;
+                    }
+                }
             }
         }
 
@@ -4473,6 +4502,17 @@ int main(int argc, char **argv)
         {
             resetTaaHistory = true;
             lastTaaEnabled = winState.enableTaa;
+        }
+
+        // A normal pause of an already-rendered scene captures immediately.
+        // When a real resize, startup or scene change has reset TAA, wait
+        // for history to accumulate before locking the new image.
+        if (!cfg.benchMode)
+        {
+            if (!winState.paused || !winState.enableTaa)
+                freezeTaaWarmup = 0;
+            else if (resetTaaHistory)
+                freezeTaaWarmup = 40;
         }
 
         Vec3 sunDir, sunCol, zenith, horizon, fogCol;
@@ -4949,7 +4989,10 @@ int main(int argc, char **argv)
         // preserves the native PQ/scRGB/SDR encoding and precision; never copy
         // from the swap chain after Present, where ReShade has modified it.
         // This is outside the scene GPU profiler and automated benchmarks.
-        if (!cfg.benchMode && winState.paused && !freezeFailed)
+        if (!cfg.benchMode && winState.paused && !freezeFailed && freezeTaaWarmup > 0)
+            --freezeTaaWarmup;
+
+        if (!cfg.benchMode && winState.paused && !freezeFailed && freezeTaaWarmup == 0)
         {
             ComPtr<ID3D11Texture2D> back;
             HRESULT hr = swapChain1->GetBuffer(0, IID_PPV_ARGS(&back));
