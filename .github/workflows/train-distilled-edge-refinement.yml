@@ -1,0 +1,85 @@
+name: Train compact neural protection edge refinement
+on:
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-distilled-edge-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: distilled-edge-refinement-branch
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify teacher and runtime
+        run: |
+          python -m pip install numpy opencv-python-headless
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_distilled_edge_refinement.py
+          python train_adaptive_halo.py --self-test
+          python train_distilled_edge_refinement.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Refine real-only controller with dedicated directional-edge mining
+        run: python train_distilled_edge_refinement.py --epochs 80 --seeds 3
+      - name: Publish comparison
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path('dataset/distilled_edge_refinement_results')
+          d=json.loads((p/'validation.json').read_text())
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Compact protection edge-refinement results\n\n')
+              f.write(f"Selection-only winner: {d['selected_on_selection_only']}\n\n")
+              f.write('| Architecture | Parameters | MACs | Bounded safety | Strict safety | Reconstruction | Detail | Recommended |\n|---|---:|---:|---|---|---|---|---|\n')
+              for n,m in d['models'].items():
+                  a=d['acceptance'][n]
+                  f.write(f"| {n} | {m['parameters']} | {m['macs']} | {a['passes_safety']} | {a['passes_strict_safety']} | {a['passes_real_reconstruction']} | {a['passes_detail']} | {a['recommended_for_visual_testing']} |\n")
+              f.write('\n### Real HDRI test, intensity 1.0\n\n| Model | PQ RMSE | Gradient RMSE | Useful MAE | Recoverable MAE | Strong added | Broad added |\n|---|---:|---:|---:|---:|---:|---:|\n')
+              for n,m in d['test']['real']['1.0'].items():
+                  fmt=lambda v: 'n/a' if v is None else f'{v:.8f}'
+                  f.write('| '+' | '.join([n]+[fmt(m[k]) for k in ('pq_rmse','gradient_rmse','useful_mae','recoverable_mae','strong_added','broad_added')])+' |\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print(path.name)
+              print(path.read_text())
+          PY
+      - name: Upload models and full test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: distilled-edge-refinement-models
+          path: |
+            tools/hdr_cnn_trainer/dataset/distilled_edge_refinement_results/
+            tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
+            tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
+          if-no-files-found: error
+          retention-days: 30
