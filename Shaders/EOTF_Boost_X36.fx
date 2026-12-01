@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.8
+    EOTF Boost v9.9
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -13,7 +13,8 @@
     bilateral highlight detail recovery restores local highlight contrast inside
     the compressed roll-off shoulder, and optional fused HDR Fast neural
     sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
-    enhances fine detail before boost with zero overhead when disabled.
+    enhances fine detail before boost with fixed, brightness-aware directional
+    anti-halo protection and zero sharpening work when disabled.
 
     File layout:
       1. Compile-Time Feature Switches
@@ -482,7 +483,7 @@ uniform float TransitionFallScale <
 
 uniform bool EnableNeuralSharpen <
     ui_label = "Enable HDR Neural Sharpening";
-    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening (HDR Fast, 9->4->4->1, 56 FMAs) with FrameGen-safe camera-pan motion boost, OLED black-level and artifact protection.")
+    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening")
 > = false;
 
 uniform float NeuralSharpenIntensity <
@@ -499,7 +500,7 @@ uniform float NeuralSharpenMotionBoost <
     UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.50;
 
-// HDR Neural Sharpening motion-adaptation constants (matches standalone Neural_Sharpen_HDR defaults).
+// HDR neural sharpening motion-adaptation constants.
 static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
 static const float NEURAL_SHARPEN_MOTION_DECAY_MS    = 140.0;
 
@@ -4068,6 +4069,31 @@ float RunNeuralSharpenHDRFast(
     return -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
 }
 
+// Four-cell directional edge classifier in a diagonal basis.
+// Coherence and gradient agreement identify monotonic edges; denominator
+// floors stabilize near-flat neighborhoods.
+float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
+                       float p5, float p6, float p7, float p8, float localRange)
+{
+    float4 a = float4(p4-p0, p5-p1, p7-p3, p8-p4);
+    float4 b = float4(p1-p3, p2-p4, p4-p6, p5-p7);
+
+    float aa = dot(a, a);
+    float bb = dot(b, b);
+    float ab2 = 2.0 * dot(a, b);
+    float trace = aa + bb;
+    float diff = aa - bb;
+    float coherence2 = saturate((diff * diff + ab2 * ab2) / max(trace * trace, 2.5e-13));
+
+    const float4 ones = float4(1.0, 1.0, 1.0, 1.0);
+    float agreement = saturate(max(abs(dot(a, ones)), abs(dot(b, ones))) /
+                               max(dot(max(abs(a), abs(b)), ones), 5e-7));
+
+    return smoothstep(0.45, 0.85, coherence2) *
+           smoothstep(0.65, 0.90, agreement) *
+           smoothstep(0.008, 0.016, localRange);
+}
+
 float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity)
 {
     const float px = BUFFER_RCP_WIDTH;
@@ -4111,7 +4137,9 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float minDiag  = min(min(p0, p2), min(p6, p8));
 
     // Flat-patch OLED black/sky fade + HDR high-contrast aliasing & 1-px firefly protection.
-    float range3x3 = max(max(maxCross, maxDiag), p4) - min(min(minCross, minDiag), p4);
+    float hi = max(max(maxCross, maxDiag), p4);
+    float lo = min(min(minCross, minDiag), p4);
+    float range3x3 = hi - lo;
     float flatMask = saturate((range3x3 - 0.00050) * (1.0 / (0.00250 - 0.00050)));
 
     float aliasingSignal  = saturate(((maxCross - minCross) - 0.18) * 5.0);
@@ -4133,6 +4161,19 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         anisoHV,         anisoDiag);
 
     float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
+
+    // Directional anti-halo protection uses the nine luminance samples and extrema.
+    // Skip classification wherever the mask or residual is zero.
+    // Local maximum (not center) protects both sides of bright silhouettes.
+    // Brightness gate in PQ: zero at 0.45, full weight from 0.65.
+    [branch]
+    if (range3x3 > 0.008 && hi > 0.45 && delta != 0.0)
+    {
+        float haloAmount = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
+        haloAmount *= smoothstep(0.45, 0.65, hi);
+        float bounded = clamp(delta, lo - p4, hi - p4);
+        delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
+    }
 
     [branch]
     if (inputMode == APL_MODE_PQ)

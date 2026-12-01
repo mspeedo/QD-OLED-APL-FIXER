@@ -1,6 +1,6 @@
-# EOTF Boost v9.8 for the MSI MPG 341CQR QD-OLED X36
+# EOTF Boost v9.9 for the MSI MPG 341CQR QD-OLED X36
 
-This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder, and optional fused HDR Fast neural sharpening enhances fine detail with FrameGen-safe camera-pan motion boost.
+This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder, and optional fused HDR Fast neural sharpening enhances fine detail with FrameGen-safe camera-pan motion boost and brightness-aware directional anti-halo protection.
 
 By default the shader measures one histogram phase every effect frame. At a capped measurement rate, it continues smoothing the boost in log-gain (stops) space toward the latest solved APL on every effect frame.
 
@@ -21,7 +21,7 @@ Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto
 | APL Measurement Rate (Hz) | 0 | Targets 1–240 histogram phase updates per second, up to one per effect execution. Set to 0 to update one histogram phase on every effect execution. At 60 Hz the default six phases cover the screen in about 100 ms. At 120 Hz they take about 50 ms if the effect runs that often. |
 | Boost Smoothing Time (s) | 0.15 | Exponential smoothing time constant in log-gain (stops) space, updated every effect frame from the wall-clock timer (63% of the stop gap in one time constant). The first measurement initializes it directly. Set to 0 to apply each measured target immediately. |
 | Drop Smoothing Scale | 0.65 | Scales **Boost Smoothing Time (s)** when boost is decreasing (bright-to-dark transitions). `1.0` gives symmetric rise and fall; lower values release boost faster to prevent dark-scene flash when OLED ABL releases. |
-| Enable HDR Neural Sharpening | Off | Applies lightweight 2D HDR-trained neural sharpening (**HDR Fast**, `9->4->4->1`, 56 FMAs) fused directly into the main pass before EOTF boost, with OLED pure-black and artifact protection (~0.033 ms when boost is active, bypassed when off). |
+| Enable HDR Neural Sharpening | Off | Applies lightweight 2D HDR-trained neural sharpening (**HDR Fast**, `9->4->4->1`, 56 FMAs) fused directly into the main pass before EOTF boost, with OLED pure-black, aliasing, firefly and directional anti-halo protection. Sharpening is bypassed when off. |
 | Sharpening Intensity | 1.0 | Base stationary HDR neural sharpening strength (`0.0–2.0`). Set to `0.0` with **Sharpening Motion Boost** > 0 for pan-only sharpening. |
 | Sharpening Motion Boost | 0.50 | Extra HDR neural sharpening added during camera pans using a FrameGen-safe wall-clock motion pass (`0.0–2.0`). Set to `0.0` to disable motion tracking completely. |
 | Preserve Color by Reducing Boost | Off | Reduces brightness gain near a channel limit so saturated highlights can retain their RGB ratios. |
@@ -29,6 +29,8 @@ Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto
 | scRGB Signal Reference (nits) | 80 | Sets the luminance represented by a linear scRGB value of 1.0 for APL, boost and saturation. The optional calibration LUT uses the standard 80-nit scRGB conversion. |
 | Show APL Stats | Off | Displays raw input APL, estimated output APL, Max Raw Nits, and the active APL mode (`PQ`, `SCRGB`, `SDR`, or `UNK`). Works independently of **Enable EOTF Boost**. Max Raw Nits is the highest input pixel luminance before boost across the rows in the rolling histogram. |
 | OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
+
+The neural sharpener uses a 3×3 luminance neighborhood to identify coherent, monotonic edges. Brightness-aware anti-halo protection bounds and attenuates the sharpening residual along bright edges while reducing suppression in darker regions to preserve texture. The classifier reuses the nine sharpening samples and skips pixels with insufficient contrast, low local peak brightness or zero sharpening residual. Protection is built in and requires no separate controls, texture samples or passes. The brightness gate uses the local maximum in the input PQ-domain luminance representation, with a smooth transition from 0.45 to 0.65. All sharpening and its protection operate before boost and highlight detail recovery.
 
 ## Optional calibration LUT
 
