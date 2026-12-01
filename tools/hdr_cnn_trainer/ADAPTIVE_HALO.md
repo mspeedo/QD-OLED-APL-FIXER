@@ -32,3 +32,7 @@ Export contains the neural mask function; integration must use the exact feature
 Optional training arguments: --epochs 30 --seeds 3 --tiles-per-epoch 1024 --batch-size 32 --device auto. Training uses CUDA when available. Run with the existing requirements.txt; CUDA-enabled PyTorch recommended.
 
 After training, provide validation.json and exported_adaptive_mask_hlsl.txt for review before changing any shader.
+
+## Hosted training
+
+The **Train adaptive HDR anti-halo mask** workflow prepares a reproducible 40-image 4K Poly Haven dataset using the existing downloader (seed 42), or reuses its prepared-data cache. It trains the three-seed controller on a CPU runner and publishes weights, HLSL, validation and the source manifest as an artifact. This is a reproduced public collection, not necessarily the exact HDRIs stored on your PC. No benchmark scene data is used.
