@@ -1,0 +1,87 @@
+name: Train artifact-aware adaptive HDR mask V2
+on:
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-adaptive-halo-v2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: adaptive-halo-v2-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  train-v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify V1/V2
+        run: |
+          python -m pip install numpy opencv-python-headless
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_adaptive_halo_v2.py
+          python train_adaptive_halo.py --self-test
+          python train_adaptive_halo_v2.py --self-test
+      - name: Restore exact V1 prepared dataset
+        id: dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify identical source manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          expected='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          actual=hashlib.sha256(p.read_bytes()).hexdigest()
+          print('Manifest SHA256:',actual)
+          assert actual==expected,'Dataset differs from V1'
+          PY
+      - name: Mine balanced actionable pixels, train and validate
+        run: |
+          python train_adaptive_halo_v2.py --device cpu --epochs 30 --seeds 3
+      - name: Report learned masks and comparison
+        run: |
+          cat dataset/adaptive_halo_v2_results/exported_adaptive_mask_hlsl.txt
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          out=Path('dataset/adaptive_halo_v2_results')
+          d=json.loads((out/'validation.json').read_text())
+          print(json.dumps({k:v for k,v in d.items() if k!='history'},indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## V2 artifact-aware oracle-supervised controller\n\n')
+              f.write(f"Constant mask: {d['constant_mask']:.3f}; balanced objective: {d['constant_objective']:.6f} constant vs {d['adaptive_objective']:.6f} adaptive.\n\n")
+              f.write(f"Learned raw mask standard deviation: {d['balanced_raw_mask_std']:.6f}\n\n")
+              f.write('| Intensity | Model | PQ RMSE | Gradient RMSE | Bright edge excursion | Added excursion | Useful correction MAE |\n|---|---|---:|---:|---:|---:|---:|\n')
+              for strength,r in d['validation'].items():
+                  for model,m in r['models'].items():
+                      fmt=lambda v: 'n/a' if v is None else f'{v:.7f}'
+                      f.write('| '+' | '.join([strength,model]+[fmt(m[k]) for k in ('pq_rmse','gradient_rmse','bright_edge_excursion_mean','added_bright_edge_excursion_mean','useful_correction_mae')])+' |\n')
+          PY
+      - name: Upload V2 model and validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: adaptive-halo-v2-trained-model
+          path: |
+            tools/hdr_cnn_trainer/dataset/adaptive_halo_v2_results/
+            tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
+            tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
+          if-no-files-found: error
+          retention-days: 30

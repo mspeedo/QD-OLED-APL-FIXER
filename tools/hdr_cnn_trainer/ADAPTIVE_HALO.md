@@ -36,3 +36,13 @@ After training, provide validation.json and exported_adaptive_mask_hlsl.txt for 
 ## Hosted training
 
 The **Train adaptive HDR anti-halo mask** workflow prepares a reproducible 40-image 4K Poly Haven dataset using the existing downloader (seed 42), or reuses its prepared-data cache. It trains the three-seed controller on a CPU runner and publishes weights, HLSL, validation and the source manifest as an artifact. This is a reproduced public collection, not necessarily the exact HDRIs stored on your PC. No benchmark scene data is used.
+
+## V2: artifact-aware pixel mining and oracle supervision
+
+Run `python train_adaptive_halo_v2.py` on the existing prepared dataset. The hosted V2 workflow restores the exact V1 cache and verifies its manifest SHA256. It aborts rather than silently switching datasets. No additional HDRIs or benchmark scenes are used.
+
+For strengths 0.5, 1.0 and 1.5, V2 scans each tile, retains actionable interior pixels only (nontrivial protection gate, nonzero available correction, safety floor below full protection), and computes an oracle mask on a 33-point grid including the constrained endpoints. The oracle minimizes normalized reconstruction error plus added excursion and directional excursion regression penalties relative to input/fixed protection. Masks are constrained by the existing brightness/contrast gate and safety floor.
+
+Pixels are grouped by measured halo proxies, beneficial texture correction, beneficial directional correction, excessive correction, fine bright structures and ambiguous cases. These are measurable proxies rather than annotated artifact labels. Uniform random reservoirs per class and oracle-target bin limit memory; training balances category weights (25/25/20/15/10/5 percent) and low/mid/high optimal mask bins, reallocating when a class/bin is unavailable. The loss combines 80% effective-mask supervision and 20% normalized output cost. The five features, 15 parameters and frozen Fast9 are unchanged.
+
+Outputs in dataset/adaptive_halo_v2_results include class/bin counts, raw mask distribution, category diagnostics and full held-out comparison against input, unprotected, fixed, V1 and a constant mask tuned on the same balanced validation objective. Added excursion metrics separate sharpening-induced excess from errors already present in the input. The original held-out HDRIs also select the checkpoint; the benchmark scene remains the independent final test. Mining is restricted to the V1 tile collection for an apples-to-apples experiment, so it cannot recover silhouettes absent from those tiles.
