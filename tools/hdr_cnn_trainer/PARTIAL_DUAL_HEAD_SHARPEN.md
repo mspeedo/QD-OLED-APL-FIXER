@@ -1,0 +1,6 @@
+# Partially shared dual-head feasibility
+
+One seed (42), 80 epochs, 64 batches of 4096; same cached 120-HDRI dataset, 78/18/24 split, balanced class sampling, V2 output-space loss, dual-head auxiliary losses, hard mining, checkpoint selection and evaluation as the 72-MAC pilot. No synthetic training, no shader integration.
+
+Keep the exact original Fast9 warm-start raw pathway: 12→4 shared PReLU trunk and 4→4 PReLU→1 sharpening head. Two additional protection-only ReLU neurons receive the original 12 normalized features directly. Concatenate their outputs with the four shared neurons; a 6→1 retention projection predicts a bounded gain. Multiply clamped raw correction and gain. 98 dense MACs (48+16+4+24+6), 118 trainable parameters including eight PReLU slopes. This is 10 MACs below the two-network teacher's 108, before activation and product overhead. No new texture taps or analytical masks. Seed dedicated units from the strongest positive and negative frozen teacher output connections, initially at 25% contribution; initialize original pathway identically to prior pilot. All weights trainable. Dedicated and retention layers use .003 LR, shared/raw .001 LR, same cosine schedule. Export float4/float2 separate dots, verify numerical parity and dedicated-path independence. Compare to dual-head and teacher; actual GPU time must be measured.
+
