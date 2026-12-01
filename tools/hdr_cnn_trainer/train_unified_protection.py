@@ -305,7 +305,10 @@ def metric_values(a,flags,z):
     base=(a[:,P]-a[:,Y]).abs()
     added=(excursion(z,a[:,L],a[:,H])-excursion(a[:,P],a[:,L],a[:,H])).clamp_min(0)
     amp=(err-base).clamp_min(0)
+    full=retained(a,torch.ones_like(a[:,P]))
+    useful=((full-a[:,Y]).abs()<(a[:,P]-a[:,Y]).abs()-.15*CODE)&(excursion(full,a[:,L],a[:,H])<=excursion(a[:,P],a[:,L],a[:,H])+.05*CODE)
     result={"n":len(a),"mae":float(err.double().sum()),"sse":float(err.double().square().sum()),
+            "useful_n":int(useful.sum()),"useful_error":float(err[useful].double().sum()),
             "amp":float(amp.double().sum()),"amp_tail":int((amp>CODE).sum())}
     for i,name in enumerate(("strong","broad","recovery")):
         m=flags[:,i]; result[name+"_n"]=int(m.sum())
@@ -324,13 +327,15 @@ def summarize(acc):
             "strong_tail":mean("strong_tail","strong_n"),
             "broad_pixels":acc["broad_n"],"broad_added":mean("broad_added","broad_n"),
             "broad_tail":mean("broad_tail","broad_n"),
-            "recoverable_pixels":acc["recovery_n"],"recoverable_mae":mean("recovery_error","recovery_n")}
+            "recoverable_pixels":acc["recovery_n"],"recoverable_mae":mean("recovery_error","recovery_n"),
+            "useful_pixels":acc["useful_n"],"useful_mae":mean("useful_error","useful_n")}
 
 def safety_ok(candidate,fixed,scenario):
     # A mean numerical tolerance, no tail-count increase.
     # Use broad + strong halo statistics on real scenes; scenario-specific
     # error amplification on controlled alias/firefly/gradient/silhouette.
     metrics=("strong_added","strong_tail","broad_added","broad_tail") if scenario in ("real","silhouette") else ("amplification_mean","amplification_tail")
+    if scenario=="silhouette": metrics+=("amplification_mean","amplification_tail")
     return all(fixed[k] is None or (candidate[k] is not None and candidate[k]<=fixed[k]+(1e-8 if k.endswith("added") or k.endswith("mean") else 1e-12)) for k in metrics)
 
 @torch.no_grad()
@@ -355,7 +360,8 @@ def score(report,baseline):
     rec=[report[k]["recoverable_mae"]/max(baseline[k]["recoverable_mae"],1e-8) for k in real if baseline[k]["recoverable_mae"] is not None]
     reconstruction=[report[k]["pq_rmse"]/max(baseline[k]["pq_rmse"],1e-8) for k in real]
     synthetic=[report[k]["pq_mae"]/max(baseline[k]["pq_mae"],1e-8) for k in report if k[0]!="real"]
-    return .65*float(np.mean(rec))+.25*float(np.mean(reconstruction))+.10*float(np.mean(synthetic))
+    useful=[report[k]["useful_mae"]/max(baseline[k]["useful_mae"],1e-8) for k in real if baseline[k]["useful_mae"] is not None]
+    return .45*float(np.mean(rec))+.25*float(np.mean(useful))+.20*float(np.mean(reconstruction))+.10*float(np.mean(synthetic))
 
 @torch.no_grad()
 def calibrate(groups,preds,baseline):
@@ -513,8 +519,8 @@ def main():
         mid=(lo+hi)/2
         if all_safe(selection_report(groups,constant=mid),baseline): lo=mid
         else: hi=mid
-    constant=max([(score(selection_report(groups,constant=float(g)),baseline),float(g))
-                  for g in np.linspace(0,lo,9)],key=lambda x:-x[0])[1]
+    constant=min([(score(selection_report(groups,constant=float(g)),baseline),float(g))
+                  for g in np.linspace(0,lo,9)])[1]
     print("Safe constant retention",constant,flush=True)
     out=Path(args.out); out.mkdir(parents=True,exist_ok=True)
     models={"safe_constant":(None,constant)}; details={}; history=[]
@@ -571,6 +577,7 @@ def main():
                 checks.append({"scenario":scenario,"strength":strength,"safety":safety_ok(a,f,scenario),
                    "reconstruction":a["pq_rmse"]<=f["pq_rmse"]+1e-8,
                    "gradient":a["gradient_rmse"]<=f["gradient_rmse"]+1e-8,
+                   "useful_improvement":(1-a["useful_mae"]/f["useful_mae"]) if f["useful_mae"] and a["useful_mae"] is not None else None,
                    "recovery_improvement":(1-a["recoverable_mae"]/f["recoverable_mae"]) if f["recoverable_mae"] and a["recoverable_mae"] is not None else None})
         real_checks=[x for x in checks if x["scenario"]=="real"]
         # Explicit useful-sharpening goal: 5% at nominal strength; no
@@ -578,7 +585,7 @@ def main():
         nominal=next(x for x in real_checks if x["strength"]=="1.0")
         safety=all(x["safety"] for x in checks)
         reconstruction=all(x["reconstruction"] and x["gradient"] for x in real_checks)
-        detail=all(x["recovery_improvement"] is not None and x["recovery_improvement"]>=0 for x in real_checks) and nominal["recovery_improvement"]>=.05
+        detail=all(x["recovery_improvement"] is not None and x["recovery_improvement"]>=0 and x["useful_improvement"] is not None and x["useful_improvement"]>=0 for x in real_checks) and nominal["recovery_improvement"]>=.05
         acceptance[arch]={"passes_safety":safety,"passes_real_reconstruction":reconstruction,"passes_detail":detail,
                           "recommended_for_visual_testing":safety and reconstruction and detail,"checks":checks}
     result={"frozen_shader_commit":WEIGHTS["shader_commit"],"data_manifest_sha256":hashlib.sha256((directory/"manifest.json").read_bytes()).hexdigest(),
