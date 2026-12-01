@@ -63,8 +63,12 @@
     #define NEURAL_SHARPEN_MODEL 1
 #endif
 
+#if (NEURAL_SHARPEN_MODEL < 0) || (NEURAL_SHARPEN_MODEL > 4)
+    #error Unsupported NEURAL_SHARPEN_MODEL. Use 0, 1, 2, 3 or 4.
+#endif
+
 // 0 = Strip debug views at compile time (default)
-// 1 = Enable Sharpening Map and Residual Magnitude debug views in UI
+// 1 = Enable Sharpening Map, Residual Magnitude and Anti-Halo Mask debug views in UI
 #ifndef ENABLE_DEBUG_VIEWS
     #define ENABLE_DEBUG_VIEWS 0
 #endif
@@ -183,6 +187,11 @@ uniform float ArtifactProtection <
     NSHDR_TOOLTIP("Suppresses sharpening on high-contrast aliasing edges and isolated specular fireflies. 1.0 = full protection, 0.0 = off.")
 > = 1.0;
 
+uniform bool EnableAntiHalo <
+    ui_label = "Enable Anti-Halo";
+    NSHDR_TOOLTIP("Constrains sharpening on coherent edges to suppress halos. HDR protection fades in smoothly between local PQ 0.45 and 0.65 to preserve darker texture. Disable for original neural sharpening.")
+> = true;
+
 #if NSHDR_MOTION_COMPILED
 uniform float MotionBoost <
     ui_category = "Motion Adaptive";
@@ -229,9 +238,9 @@ uniform uint MotionClockMs < source = "timer"; >;
 #if ENABLE_DEBUG_VIEWS
 uniform int ViewMode <
     ui_type = "combo";
-    ui_items = "Normal\0Sharpening Map\0Residual Magnitude\0";
+    ui_items = "Normal\0Sharpening Map\0Residual Magnitude\0Anti-Halo Mask\0";
     ui_label = "Debug View";
-    NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response (tone-mapped to ~203 nits in HDR).")
+    NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response. Anti-Halo Mask: Final protection weight after HDR dark-detail recovery; black = none, white = full. Debug white is ~203 nits in HDR.")
 > = 0;
 #endif
 
@@ -259,7 +268,7 @@ uniform int _PreprocessorHelp <
         "\n"
         "ENABLE_DEBUG_VIEWS (default: 0)\n"
         "  0 = Stripped at compile time (fastest)\n"
-        "  1 = Enables Sharpening Map & Residual Magnitude debug views\n"
+        "  1 = Enables Sharpening Map, Residual Magnitude & Anti-Halo Mask debug views\n"
         "\n"
         "ALLOW_MANUAL_COLOR_SPACE (default: 0)\n"
         "  0 = Compile-time specialized to detected BUFFER_COLOR_SPACE\n"
@@ -953,6 +962,34 @@ void VS_Apply(
     position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
+// Algebraically equivalent to the original four-cell directional classifier.
+// For each 2x2 cell, gx = a+b, gy = a-b where a and b are the two
+// signed diagonal differences. Work directly in this rotated basis:
+// coherence^2 = ((aa-bb)^2 + (2*ab)^2)/(aa+bb)^2.
+// |a+b|+|a-b| = 2*max(|a|,|b|), including after summing the cells.
+// Denominator floors are rescaled to preserve the original behavior.
+float AntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
+                       float p5, float p6, float p7, float p8, float localRange)
+{
+    float4 a = float4(p4-p0, p5-p1, p7-p3, p8-p4);
+    float4 b = float4(p1-p3, p2-p4, p4-p6, p5-p7);
+
+    float aa = dot(a, a);
+    float bb = dot(b, b);
+    float ab2 = 2.0 * dot(a, b);
+    float trace = aa + bb;
+    float diff = aa - bb;
+    float coherence2 = saturate((diff * diff + ab2 * ab2) / max(trace * trace, 2.5e-13));
+
+    const float4 ones = float4(1.0, 1.0, 1.0, 1.0);
+    float agreement = saturate(max(abs(dot(a, ones)), abs(dot(b, ones))) /
+                               max(dot(max(abs(a), abs(b)), ones), 5e-7));
+
+    return smoothstep(0.45, 0.85, coherence2) *
+           smoothstep(0.65, 0.90, agreement) *
+           smoothstep(0.008, 0.016, localRange);
+}
+
 void PS_Apply(
     float4 vpos : SV_Position,
     float2 uv : TEXCOORD0
@@ -1007,7 +1044,9 @@ void PS_Apply(
     float maxDiag  = max(max(p0, p2), max(p6, p8));
     float minDiag  = min(min(p0, p2), min(p6, p8));
 
-    float range3x3 = max(max(maxCross, maxDiag), p4) - min(min(minCross, minDiag), p4);
+    float hi = max(max(maxCross, maxDiag), p4);
+    float lo = min(min(minCross, minDiag), p4);
+    float range3x3 = hi - lo;
     float flatMask = saturate((range3x3 - FLAT_SKIP_RANGE) * FLAT_INV_SPAN);
 
     float localContrast  = maxCross - minCross;
@@ -1042,7 +1081,7 @@ void PS_Apply(
             (NS_F1)(maxCross - p4), (NS_F1)(minCross - p4),
             (NS_F1)(maxDiag  - p4), (NS_F1)(minDiag  - p4),
             (NS_F1)anisoHV,         (NS_F1)anisoDiag);
-#else
+#elif NEURAL_SHARPEN_MODEL == 0
     float rawResidual = 0.0;
     [branch]
     if (ModelSelector == 3)
@@ -1107,6 +1146,45 @@ void PS_Apply(
     float delta = residual * flatMask * suppressionMask * effectiveIntensity;
 
 #if ENABLE_DEBUG_VIEWS
+    // Visualize the final spatial mask even when the CNN residual is zero.
+    float haloAmount = 0.0;
+#endif
+
+    // Uniform toggle keeps the original residual path when disabled.
+    [branch]
+    if (EnableAntiHalo)
+    {
+        // Skip the directional classifier wherever the final mask must be zero.
+        // HDR recovery uses the brightest sample, so both shoulders of a bright
+        // silhouette retain protection. SDR retains the original V1 classifier.
+        [branch]
+        if (range3x3 > 0.008 && (mode == MODE_SDR || hi > 0.45) &&
+#if ENABLE_DEBUG_VIEWS
+            (delta != 0.0 || ViewMode == 3))
+#else
+            delta != 0.0)
+#endif
+        {
+#if ENABLE_DEBUG_VIEWS
+            haloAmount = AntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
+#else
+            float haloAmount = AntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
+#endif
+            // Recovery strength 1: 1 - (1 - smoothstep) simplifies to smoothstep.
+            haloAmount *= (mode == MODE_SDR) ? 1.0 : smoothstep(0.45, 0.65, hi);
+            float bounded = clamp(delta, lo - p4, hi - p4);
+            delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
+        }
+    }
+
+#if ENABLE_DEBUG_VIEWS
+    [branch]
+    if (ViewMode == 3)
+    {
+        outColor = float4(EncodeDebugGray(haloAmount, mode), 1.0);
+        return;
+    }
+
     [branch]
     if (ViewMode == 1)
     {
