@@ -1,0 +1,86 @@
+name: Train consolidated neural HDR sharpening
+on:
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-consolidated-sharpen.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: consolidated-sharpen-branch
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify teacher and runtime
+        run: |
+          python -m pip install numpy opencv-python-headless
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_consolidated_sharpen.py
+          python train_adaptive_halo.py --self-test
+          python train_consolidated_sharpen.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Distill three compact single-network architectures
+        run: python train_consolidated_sharpen.py --epochs 80 --seeds 2
+      - name: Publish comparison
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path('dataset/consolidated_results')
+          d=json.loads((p/'validation.json').read_text())
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Single-network HDR sharpening consolidation\n\n')
+              f.write(f"Selection-only winner: {d['selected_on_selection_only']}\n\n")
+              f.write('| Architecture | Parameters | MACs | Real halo parity | Real near-quality parity | Strict quality parity | All stress parity |\n|---|---:|---:|---|---|---|---|\n')
+              for n,m in d['models'].items():
+                  a=d['acceptance'][n]
+                  f.write(f"| {n} | {m['parameters']} | {m['macs']} | {a['real_halo_parity']} | {a['near_real_quality_parity']} | {a['exact_real_quality_parity']} | {a['all_stress_parity']} |\n")
+              f.write('\n### Real HDRI test, intensity 1.0\n\n| Model | PQ RMSE | Gradient RMSE | Useful MAE | Recoverable MAE | Strong added | Broad added | Teacher RMSE |\n|---|---:|---:|---:|---:|---:|---:|---:|\n')
+              for n,m in d['test']['real']['1.0'].items():
+                  fmt=lambda v: 'n/a' if v is None else f'{v:.8f}'
+                  f.write('| '+' | '.join([n]+[fmt(m[k]) for k in ('pq_rmse','gradient_rmse','useful_mae','recoverable_mae','strong_added','broad_added','teacher_rmse')])+' |\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print(path.name)
+              print(path.read_text())
+          PY
+      - name: Upload models and full test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: consolidated-neural-sharpen-models
+          path: |
+            tools/hdr_cnn_trainer/dataset/consolidated_results/
+            tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
+            tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
+            tools/hdr_cnn_trainer/consolidation_teacher.json
+          if-no-files-found: error
+          retention-days: 30

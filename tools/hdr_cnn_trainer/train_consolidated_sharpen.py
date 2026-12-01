@@ -174,10 +174,7 @@ def evaluate(directory,entries,frozen,retention,models,seed,synthetic_count):
             rteacher=a0[:,D]/.22*retention(a0)
             rstudents={name:m(a0) for name,m in models.items()}
             for strength in STRENGTHS:
-                if strength==1.:
-                    a,strong,broad,recover=prev.rows_for(frozen,x,y,strength,scenario)
-                else:
-                    a,strong,broad,recover=prev.rows_for(frozen,x,y,strength,scenario)
+                a,strong,broad,recover=prev.rows_for(frozen,x,y,strength,scenario)
                 flags=torch.stack((strong,broad,recover),1)
                 p=a[:,P]; zt=output(p,rteacher,strength)
                 # Same original useful/recoverable subsets as prior experiments;
@@ -291,6 +288,9 @@ def self_test():
     assert (a[:,T].abs()<=.5).all()
     b,*_=prev.rows_for(f,x,y,1.)
     assert torch.allclose(output(a[:,P],a[:,T],1.),prev.retained(b,t(b)),atol=2e-7,rtol=0)
+    for strength in STRENGTHS:
+        bs,*_=prev.rows_for(f,x,y,strength)
+        assert torch.allclose(output(a[:,P],a[:,T],strength),prev.retained(bs,t(bs)),atol=2e-7,rtol=0)
     # Verify D4 symmetry and independent teacher output parity.
     r=training_rows(f,t,x.rot90(1,(-2,-1)),y.rot90(1,(-2,-1)))
     assert torch.allclose(a[:,T].reshape(3,14,14).rot90(1,(-2,-1)),r[:,T].reshape(3,14,14),atol=2e-5,rtol=1e-5)
