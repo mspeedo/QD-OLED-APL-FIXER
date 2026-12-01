@@ -51,15 +51,21 @@ jobs:
           PY
       - name: Restore or prepare 80 additional real HDRIs
         id: extension
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
-          key: consolidated-extension-80-4k-seed1042-v1
+          key: consolidated-extension-80-4k-seed1042-v2
       - name: Download and prepare the distinct extension
         if: steps.extension.outputs.cache-hit != 'true'
         run: python prepare_consolidated_120.py prepare
       - name: Verify and merge source-disjoint corpora
         run: python prepare_consolidated_120.py merge
+      - name: Cache verified extension before training
+        if: steps.extension.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v2
       - name: Distill three compact single-network architectures
         run: python train_consolidated_sharpen.py --epochs 160 --seeds 3 --steps 128
       - name: Publish comparison
@@ -93,6 +99,7 @@ jobs:
             tools/hdr_cnn_trainer/dataset/consolidated_results/
             tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
             tools/hdr_cnn_trainer/dataset/consolidated_extension_80/download_sources.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/rejected_sources.json
             tools/hdr_cnn_trainer/dataset/consolidated_extension_80/manifest.json
             tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
             tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
