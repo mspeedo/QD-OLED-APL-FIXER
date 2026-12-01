@@ -17,7 +17,7 @@
 //     5-tap Catmull-Rom TAA, 1/4-res HDR bloom, and PQ / scRGB / ACES SDR output
 //
 // Interactive hotkeys (double-click without --bench):
-//   Home = ReShade overlay | F11 = Fullscreen | Space = Pause/Resume pan
+//   Home = ReShade overlay | F11 = Fullscreen | Space = Freeze/Resume image
 //   C = Camera (Figure-eight / Static)     | 1/2/3 = Sunset / Daylight / Night
 //   T = Toggle real TAA | A = Toggle GTAO + Contact Shadows | B = Toggle Bloom | I = Toggle balloons
 //
@@ -358,6 +358,7 @@ struct WindowState
     bool benchMode = false;
     bool isFullscreen = false;
     bool paused = false;
+    bool freezeDirty = true; // scene settings changed: refresh paused snapshot
     bool patterns = false, hdrStats = false, gpuProfile = false;
     bool enableTaa = true;
     bool enableBloom = true;
@@ -3458,11 +3459,11 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Anim %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Image %s | F11:Fullscreen",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
         st.enableBalloons ? L"ON" : L"OFF", st.patterns ? L"ON" : L"OFF",
-        st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Paused" : L"Run");
+        st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Frozen" : L"Live");
     SetWindowTextW(hwnd, buf);
 }
 
@@ -3509,18 +3510,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (st && !st->benchMode)
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
-            if (wParam == VK_SPACE) { st->paused = !st->paused; st->titleDirty = true; return 0; }
-            if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->titleDirty = true; return 0; }
-            if (wParam == 'P') { st->patterns = !st->patterns; st->titleDirty = true; return 0; }
+            if (wParam == VK_SPACE && !(lParam & (1L << 30))) { st->paused = !st->paused; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'P') { st->patterns = !st->patterns; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
-            if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->titleDirty = true; return 0; }
-            if (wParam == '1')      { st->lightingMode = 0; st->titleDirty = true; return 0; }
-            if (wParam == '2')      { st->lightingMode = 1; st->titleDirty = true; return 0; }
-            if (wParam == '3')      { st->lightingMode = 2; st->titleDirty = true; return 0; }
-            if (wParam == 'T')      { st->enableTaa = !st->enableTaa; st->titleDirty = true; return 0; }
-            if (wParam == 'A')      { st->enableAo = !st->enableAo; st->titleDirty = true; return 0; }
-            if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->titleDirty = true; return 0; }
+            if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '1')      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '2')      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '3')      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'T')      { st->enableTaa = !st->enableTaa; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'A')      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->freezeDirty = true; st->titleDirty = true; return 0; }
         }
         break;
     default: break;
@@ -4212,6 +4213,13 @@ int main(int argc, char **argv)
     UINT curW = static_cast<UINT>(cfg.width), curH = static_cast<UINT>(cfg.height);
     bool resetTaaHistory = true;
 
+    // Exact interactive pause: store the native swap-chain pixels BEFORE
+    // ReShade's Present effects. The texture is independent of the swap chain
+    // and is allocated only while an interactive image is frozen.
+    ComPtr<ID3D11Texture2D> frozenFrame;
+    bool frozenFrameValid = false;
+    bool freezeFailed = false;
+
     auto createTarget = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s) -> bool {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = std::max(1u, w); td.Height = std::max(1u, h); td.MipLevels = 1; td.ArraySize = 1;
@@ -4407,6 +4415,9 @@ int main(int argc, char **argv)
         if (!cfg.benchMode && winState.needsResize)
         {
             winState.needsResize = false;
+            winState.freezeDirty = true;
+            frozenFrameValid = false;
+            frozenFrame.Reset();
             context->OMSetRenderTargets(0, nullptr, nullptr);
             ID3D11ShaderResourceView *nullSrvs[15] = {};
             context->PSSetShaderResources(0, 15, nullSrvs);
@@ -4416,6 +4427,16 @@ int main(int argc, char **argv)
                 if (swapChain3) swapChain3->SetColorSpace1(colorSpace);
                 createTargets(winState.pendingWidth, winState.pendingHeight);
             }
+        }
+
+        // Diagnostics and ReShade setting changes deliberately do not invalidate
+        // the cached image. Scene controls and resize create a new snapshot.
+        if (!cfg.benchMode && (winState.freezeDirty || !winState.paused))
+        {
+            frozenFrameValid = false;
+            freezeFailed = false;
+            winState.freezeDirty = false;
+            if (!winState.paused) frozenFrame.Reset();
         }
 
         if (cfg.benchMode && FileExists(cfg.doneFile)) { exitCode = 0; break; }
@@ -4921,6 +4942,47 @@ int main(int argc, char **argv)
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::L2Flush);
         gpuProfiler.End(context.Get());
+
+        // Exact frame freeze for interactive shader A/B comparisons. Keep the
+        // normal scene rendering workload (including TAA) running, but replace
+        // its final output with the immutable first paused frame. CopyResource
+        // preserves the native PQ/scRGB/SDR encoding and precision; never copy
+        // from the swap chain after Present, where ReShade has modified it.
+        // This is outside the scene GPU profiler and automated benchmarks.
+        if (!cfg.benchMode && winState.paused && !freezeFailed)
+        {
+            ComPtr<ID3D11Texture2D> back;
+            HRESULT hr = swapChain1->GetBuffer(0, IID_PPV_ARGS(&back));
+            if (SUCCEEDED(hr) && !frozenFrame)
+            {
+                D3D11_TEXTURE2D_DESC desc = {};
+                back->GetDesc(&desc);
+                desc.Usage = D3D11_USAGE_DEFAULT;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = 0;
+                desc.MiscFlags = 0;
+                hr = device->CreateTexture2D(&desc, nullptr, &frozenFrame);
+            }
+            if (SUCCEEDED(hr) && frozenFrame)
+            {
+                context->OMSetRenderTargets(0, nullptr, nullptr);
+                if (!frozenFrameValid)
+                {
+                    context->CopyResource(frozenFrame.Get(), back.Get());
+                    frozenFrameValid = true;
+                }
+                else
+                {
+                    context->CopyResource(back.Get(), frozenFrame.Get());
+                }
+            }
+            else
+            {
+                freezeFailed = true;
+                std::fprintf(stderr, "[BenchmarkHost] Exact frame freeze failed (0x%08lX); animation remains paused, image is not frozen. Resume/pause or resize to retry.\n",
+                             static_cast<unsigned long>(hr));
+            }
+        }
 
         // Optional signal statistics: copy before Present (ReShade runs on
         // Present), then try a nonblocking map on subsequent frames.
