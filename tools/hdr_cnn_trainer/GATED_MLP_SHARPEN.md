@@ -1,0 +1,5 @@
+# Three-channel gated MLP pilot
+
+One architecture, one seed 42, 80 epochs, 64 batches of 4096. Reuse the exact cached 120-source 78/18/24 split, V2 mining, output loss, reference-guided phase, selection ranking and test gates. No synthetic training.
+
+Three independent affine signal projections (12→3) with PReLU; three parallel learned affine gate projections (12→3) clamped to [0,1]. Multiply channelwise then project to signed residual with a bias-free 3→1 dot product and clamp to ±0.5. 75 dense MACs, 84 parameters including PReLU, three gate multiplies, activations and clamps. All gates closed yields exact zero correction. No extra texture samples or analytical protection masks. Random initialization (not compatible with exact Fast9 warm start); modest ungated Fast9 imitation auxiliary loss and gate saturation regularization. Gates are not forced to reproduce a common retention factor. Same training budget as dual-head pilot, not identical auxiliary objective. Report individual gate statistics, export parity, full test and legacy subset metrics. No automatic shader integration. GPU performance not implied by MAC count.
