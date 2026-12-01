@@ -1,0 +1,102 @@
+name: Train 13-tap diamond dual-gate HDR sharpening
+on:
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-dual-gate-13tap-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_dual_gate_13tap_sharpen.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dual-gate-13tap-sharpen-branch
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify 13-tap dual-gate self-test
+        run: |
+          python -m pip install numpy opencv-python-headless OpenEXR
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_dual_gate_13tap_sharpen.py train_consolidated_sharpen.py prepare_consolidated_120.py
+          python train_adaptive_halo.py --self-test
+          python train_dual_gate_13tap_sharpen.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Restore verified 80-HDRI extension
+        id: extension
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v2
+          fail-on-cache-miss: true
+      - name: Verify and merge source-disjoint corpora
+        run: python prepare_consolidated_120.py merge
+      - name: Train 13-tap dual-gate protection-only and joint arms
+        run: |
+          python train_dual_gate_13tap_sharpen.py --epochs 120 --steps 128 --batch 4096 --prot-lr 0.0005 --sharp-lr 0.00008 --min-lr 0.00002 --synth-fraction 0.20 --max-improve 0.05 --seed 42
+      - name: Publish comparison
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path('dataset/dual_gate_13tap_results')
+          d = json.loads((p / 'validation.json').read_text())
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('## 13-tap diamond + in-bounds/excursion dual-gate HDR sharpening (120 sources)\n\n')
+              f.write(f"Selection-only overall winner: `{d['selected_on_selection_only']}` (best `prot13`: `{d['best_prot13']}`, best `joint13`: `{d['best_joint13']}`)\n\n")
+              f.write('| Candidate | Arm | Checkpoint | MACs | Real halo | Real near-quality | All stress | Audit stress | 2.0x safety |\n|---|---|---|---:|---|---|---|---|---|\n')
+              for n, m in d['models'].items():
+                  a = d['acceptance'][n]
+                  f.write(f"| {n} | {m['arm']} | {m['selected_checkpoint']} | {m['macs']} | {a['real_halo_parity']} | {a['near_real_quality_parity']} | {a['all_stress_parity']} | {a['independent_stress_parity']} | {a['high_intensity_2x_safety']} |\n")
+              f.write('\n### Real HDRI test, intensity 1.0\n\n| Model | PQ RMSE | Gradient RMSE | Useful MAE | Recoverable MAE | Strong added | Broad added | Teacher RMSE |\n|---|---:|---:|---:|---:|---:|---:|---:|\n')
+              for n, m in d['test']['real']['1.0'].items():
+                  fmt = lambda v: 'n/a' if v is None else f'{v:.8f}'
+                  f.write('| ' + ' | '.join([n] + [fmt(m[k]) for k in ('pq_rmse', 'gradient_rmse', 'useful_mae', 'recoverable_mae', 'strong_added', 'broad_added', 'teacher_rmse')]) + ' |\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print('=== ' + path.name + ' ===')
+              print(path.read_text())
+          PY
+      - name: Upload models and full test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: dual-gate-13tap-neural-sharpen-models
+          path: |
+            tools/hdr_cnn_trainer/dataset/dual_gate_13tap_results/
+            tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/download_sources.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/rejected_sources.json
+            tools/hdr_cnn_trainer/dataset/consolidated_extension_80/manifest.json
+            tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
+            tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
+            tools/hdr_cnn_trainer/consolidation_teacher.json
+          if-no-files-found: error
+          retention-days: 30
