@@ -286,9 +286,10 @@ def collect_safety(dataset,frozen,device,tile_batch):
 
 def safety_stats(a,strong,z):
     added=(excursion(z,a[:,L],a[:,H])-excursion(a[:,P],a[:,L],a[:,H])).clamp_min(0)
-    return {"broad_mean":float(added.mean()),"broad_tail":float((added>CODE).float().mean()),
-            "strong_mean":float(added[strong].mean()),"strong_tail":float((added[strong]>CODE).float().mean()),
-            "broad_n":len(a),"strong_n":int(strong.sum())}
+    n=len(a); ns=int(strong.sum())
+    return {"broad_mean":float(added.double().sum())/n,"broad_tail":int((added>CODE).sum())/n,
+            "strong_mean":float(added[strong].double().sum())/ns,"strong_tail":int((added[strong]>CODE).sum())/ns,
+            "broad_n":n,"strong_n":ns}
 
 def passes(stats,baseline):
     return all(stats[k][m]<=baseline[k][m]+(TAIL_TOL if m.endswith("tail") else MEAN_TOL)
