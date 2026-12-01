@@ -69,18 +69,20 @@ def loss_fn(q,y,z):
     return (pixel+.35*grad+1.5*halo+.5*preserve)*2500
 
 @torch.no_grad()
-def evaluate(model,frozen,dataset,device,batch_size,intensities,extra_models=None):
-    n=len(dataset[0]); reports={}; extra_models=extra_models or {}
+def evaluate(model,frozen,dataset,device,batch_size,intensities,extra_models=None,mask_builders=None):
+    n=len(dataset[0]); reports={}; extra_models=extra_models or {}; mask_builders=mask_builders or {}
     for intensity in intensities:
         acc={k:dict(n=0,sse=0.,grad=0.,gradn=0,halo=0.,halon=0,benefit_error=0.,benefit_n=0,mask=0.,active_n=0,
-                    bright_sse=0.,bright_n=0,edge_sse=0.,edge_n=0,added_halo=0.,added_tail=0,halo_tail=0) for k in ("input","unprotected","fixed","adaptive",*extra_models)}
+                    bright_sse=0.,bright_n=0,edge_sse=0.,edge_n=0,added_halo=0.,added_tail=0,halo_tail=0,broad_added=0.,broad_tail=0,broad_n=0) for k in dict.fromkeys(("input","unprotected","fixed","adaptive",*extra_models,*mask_builders))}
         total_loss=0.
         for start in range(0,n,batch_size):
             x,y=batch(dataset,slice(start,min(n,start+batch_size)),device)
             q=prepare(frozen,x,intensity)
             zero=torch.zeros_like(q["gate"])
-            masks={"input":zero,"unprotected":zero,"fixed":q["baseline"],"adaptive":mask_for(model,q)}
+            masks={"input":zero,"unprotected":zero,"fixed":q["baseline"]}
+            if "adaptive" not in mask_builders: masks["adaptive"]=mask_for(model,q)
             masks.update({k:mask_for(m,q) for k,m in extra_models.items()})
+            masks.update({k:builder(q) for k,builder in mask_builders.items()})
             outputs={k:output(q,m) for k,m in masks.items()}
             outputs["input"]=q["p"]
             lo,hi=gt_bounds(y)
@@ -88,6 +90,7 @@ def evaluate(model,frozen,dataset,device,batch_size,intensities,extra_models=Non
             bright=(q["hi"]>.65)&(q["r"]>.008)
             edges=bright&(q["coh"]>.85)&(q["agr"]>.90)
             interior=(slice(None),slice(None),slice(1,-1),slice(1,-1))
+            broad=((q["hi"]>.45)&(q["r"]>.008)&(q["coh"]>.65)&(q["agr"]>.70))[interior]
             safe=(outputs["unprotected"]-y).abs()<(q["p"]-y).abs()
             useful=safe&(excursion(outputs["unprotected"],lo,hi)<.001)&active
             total_loss+=float(loss_fn(q,y,outputs["adaptive"]))*len(x)
@@ -99,6 +102,7 @@ def evaluate(model,frozen,dataset,device,batch_size,intensities,extra_models=Non
                 a["halo"]+=float((ex*ed).sum()); a["halon"]+=int(ed.sum())
                 added=(ex-excursion(q["p"],lo,hi)[interior]).clamp_min(0)
                 a["added_halo"]+=float((added*ed).sum()); a["added_tail"]+=int(((added>1/1023)&ed).sum()); a["halo_tail"]+=int(((ex>1/1023)&ed).sum())
+                a["broad_added"]+=float((added*broad).sum()); a["broad_tail"]+=int(((added>1/1023)&broad).sum()); a["broad_n"]+=int(broad.sum())
                 u=useful[interior]; a["benefit_error"]+=float((e[interior].abs()*u).sum()); a["benefit_n"]+=int(u.sum())
                 a["mask"]+=float(masks[k].sum()); a["active_n"]+=int(active.sum())
                 a["bright_sse"]+=float((e.square()*bright).sum()); a["bright_n"]+=int(bright.sum())
@@ -113,6 +117,8 @@ def evaluate(model,frozen,dataset,device,batch_size,intensities,extra_models=Non
                 "added_bright_edge_excursion_mean":mean(a["added_halo"],a["halon"]),
                 "added_bright_edge_excursion_fraction_gt_1code":mean(a["added_tail"],a["halon"]),
                 "bright_edge_excursion_fraction_gt_1code":mean(a["halo_tail"],a["halon"]),
+                "broad_edge_count":a["broad_n"],"added_broad_edge_excursion_mean":mean(a["broad_added"],a["broad_n"]),
+                "added_broad_edge_excursion_fraction_gt_1code":mean(a["broad_tail"],a["broad_n"]),
                 "useful_correction_mae":mean(a["benefit_error"],a["benefit_n"]),"useful_pixel_count":a["benefit_n"],
                 "mean_active_mask":mean(a["mask"],a["active_n"])}
         reports[str(intensity)]={"loss":total_loss/n,"pixels":acc["fixed"]["n"],"models":report}
