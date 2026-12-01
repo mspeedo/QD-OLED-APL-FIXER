@@ -1,0 +1,24 @@
+name: Adaptive HDR mask trainer smoke test
+on:
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install numpy opencv-python-headless
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Verify trainer and frozen runtime
+        working-directory: tools/hdr_cnn_trainer
+        run: |
+          python -m py_compile prepare_adaptive_halo_dataset.py adaptive_halo_runtime.py train_adaptive_halo.py
+          python train_adaptive_halo.py --self-test
+          python prepare_adaptive_halo_dataset.py --help

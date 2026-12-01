@@ -42,3 +42,7 @@ python train_hdr_cnn.py
 ```
 
 Outputs `exported_fast9_hlsl.txt` and `exported_hq9_hlsl.txt` with a side-by-side validation summary. Paste `RunModelB_Fast9()` from either file directly over `RunModelB_Fast9()` in `Shaders/Neural_Sharpen_HDR.fx` and set `NEURAL_SHARPEN_MODEL=0` in ReShade to toggle live between **Model A (Barbatos)** and **Model B (your HDR-native model)**!
+
+## Adaptive anti-halo mask experiment
+
+See [ADAPTIVE_HALO.md](ADAPTIVE_HALO.md) for the separate 15-parameter controller trainer using existing Poly Haven HDRIs.
