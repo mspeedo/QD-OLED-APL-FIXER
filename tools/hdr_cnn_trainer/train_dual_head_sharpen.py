@@ -25,11 +25,12 @@ class DualHead(nn.Module):
         self.raw = nn.Linear(4, 1)
         self.gain = nn.Linear(4, 1)
         # Exact raw Fast9 initialization; newly shared peak/coherence/agreement
-        # features begin at zero. First nine inputs are already normalized x8.
+        # features begin at zero. Inputs 1..8 are scaled x8 by the consolidation feature extractor.
         w = base.WEIGHTS
         with torch.no_grad():
             self.shared.weight.zero_()
             self.shared.weight[:, :9].copy_(torch.tensor(w["w1"]).T)
+            self.shared.weight[:, 1:9].div_(8.0)  # Undo consolidation feature normalization.
             self.shared.bias.copy_(torch.tensor(w["b1"]))
             self.shared_act.weight.copy_(torch.tensor(w["a1"]))
             self.sharp.weight.copy_(torch.tensor(w["w2"]).T)

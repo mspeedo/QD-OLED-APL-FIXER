@@ -5,6 +5,7 @@ on:
       - test/hdr-cnn-adaptive-anti-halo
     paths:
       - '.github/workflows/train-dual-head-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_dual_head_sharpen.py'
   workflow_dispatch:
 permissions:
   contents: read
