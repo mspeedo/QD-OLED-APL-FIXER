@@ -1,3 +1,4 @@
+# 9+4 bilinear color-ring soft-knee HDR sharpener workflow (retrigger)
 name: Train 9+4 bilinear color-ring soft-knee HDR sharpener (131/147 MACs)
 on:
   pull_request:
