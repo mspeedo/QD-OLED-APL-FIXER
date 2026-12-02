@@ -1,8 +1,14 @@
 name: Train sharpness-constrained intensity-aware 108-MAC HDR protection (ablation suite)
 on:
+  pull_request:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-intensity-aware-108-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_intensity_aware_108_sharpen.py'
   push:
     branches:
-      - test/hdr-cnn-intensity-aware-protection
+      - test/hdr-cnn-adaptive-anti-halo
     paths:
       - '.github/workflows/train-intensity-aware-108-sharpen.yml'
       - 'tools/hdr_cnn_trainer/train_intensity_aware_108_sharpen.py'
