@@ -1,0 +1,119 @@
+name: Train 9+4 bilinear color-ring soft-knee HDR sharpener (131/147 MACs)
+on:
+  pull_request:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-ring13-softknee-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_ring13_softknee_sharpen.py'
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/train-ring13-softknee-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_ring13_softknee_sharpen.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ring13-softknee-sharpen-branch
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify D4, bilinear, MonoV & HLSL parity self-test
+        run: |
+          python -m pip install numpy opencv-python-headless OpenEXR
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_ring13_softknee_sharpen.py train_intensity_aware_108_sharpen.py train_gaming_108_sharpen.py train_dual_branch_108_sharpen.py train_consolidated_sharpen.py prepare_consolidated_120.py
+          python train_ring13_softknee_sharpen.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Restore verified 80-HDRI extension
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v2
+          fail-on-cache-miss: true
+      - name: Verify and merge source-disjoint corpora
+        run: python prepare_consolidated_120.py merge
+      - name: Train 2-arm 9+4 color-ring soft-knee suite (Fast9 131-MAC & Fast13 147-MAC)
+        run: |
+          python train_ring13_softknee_sharpen.py --phase train --epochs 70 --steps 128 --batch 4096 --prot-lr 0.0008 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+      - name: Backup upload all trained checkpoints immediately before validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: ring13-softknee-trained-checkpoints-backup
+          path: |
+            tools/hdr_cnn_trainer/dataset/ring13_softknee_results/checkpoints/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Run selection, unseen 24-HDRI test, calibrated matched-sharpness, and audits
+        run: |
+          python train_ring13_softknee_sharpen.py --phase eval --epochs 70 --steps 128 --batch 4096 --prot-lr 0.0008 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+      - name: Publish 9+4 color-ring soft-knee summary
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path('dataset/ring13_softknee_results')
+          d = json.loads((p / 'validation.json').read_text())
+          mono = d['temporal_and_monotonicity']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('## 9+4 Bilinear Color-Ring Soft-Knee HDR Sharpener (131/147 MACs)\n\n')
+              f.write(f"Overall winner: `{d['overall_winner']}` | Arm winners: `{d['arm_winners']}`\n\n")
+              for title, key in [
+                  ('Matched Mid-Contrast Texture Sharpness (vs Main v9.9)', 'test_matched_sharpness'),
+                  ('Matched Global HF Contrast (vs Main v9.9)', 'test_matched_hf_contrast'),
+              ]:
+                  tm = d[key]
+                  for sk in ('1.0', '2.0'):
+                      f.write(f'### {title} @{sk}x (Unseen 24 Real HDRIs)\n\n')
+                      f.write('| Model | Calib `s` | Conv | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Grad RMSE | Flicker (1.5x) | Mono Viol % |\n|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
+                      for nm in ('main_v99_baseline', 'r3_loss_joint_baseline', 'analytical_softknee_baseline', 'best_ring13_sk_f9', 'best_ring13_sk_f13'):
+                          c = tm[sk][nm]
+                          mo = mono[nm]
+                          conv = 'yes' if c.get('calibration_converged', True) else 'NO'
+                          f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {conv} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {c['gradient_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
+                      f.write('\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print('=== ' + path.name + ' ===')
+              print(path.read_text())
+          PY
+      - name: Upload 9+4 color-ring models and full validation JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ring13-softknee-models
+          path: |
+            tools/hdr_cnn_trainer/dataset/ring13_softknee_results/
+            tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
+          if-no-files-found: warn
+          retention-days: 30
