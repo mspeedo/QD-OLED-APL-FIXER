@@ -67,7 +67,7 @@ jobs:
         run: python prepare_consolidated_120.py merge
       - name: Run 4-arm sharpness-constrained intensity-aware ablation suite
         run: |
-          python train_intensity_aware_108_sharpen.py --epochs 100 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+          python train_intensity_aware_108_sharpen.py --epochs 80 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
       - name: Publish ablation & matched-sharpness summary
         run: |
           python - <<'PY'

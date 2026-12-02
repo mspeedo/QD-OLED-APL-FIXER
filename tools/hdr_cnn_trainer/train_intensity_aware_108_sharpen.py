@@ -33,6 +33,7 @@ Key improvements over train_gaming_108_sharpen.py:
      (prot_only-s43-e16), and gaming_joint_baseline (joint_108-s44-e40).
 """
 import argparse
+import gc
 import hashlib
 import json
 import math
@@ -551,34 +552,65 @@ def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
 # Comprehensive Mandatory Validation Suite (Section 6)
 # ---------------------------------------------------------------------------
 
+class ExcursionTracker:
+    """Constant-memory (16 KB) streaming tracker for mean, p95, p99, >4 & >16 PQ-step tails."""
+    __slots__ = ("sum_v", "gt4", "gt16", "n", "hist")
+
+    def __init__(self):
+        self.sum_v = 0.0
+        self.gt4 = 0
+        self.gt16 = 0
+        self.n = 0
+        self.hist = np.zeros(2048, dtype=np.int64)
+
+    def update(self, ex_np):
+        steps = ex_np * 1023.0
+        self.sum_v += float(steps.sum(dtype=np.float64))
+        self.gt4 += int((steps > 4.0).sum())
+        self.gt16 += int((steps > 16.0).sum())
+        self.n += int(steps.size)
+        bins = np.clip(np.rint(steps * 2.0).astype(np.int32), 0, 2047)
+        self.hist += np.bincount(bins, minlength=2048)
+
+    def summarize(self):
+        if self.n == 0:
+            return dict(mean=0.0, p95=0.0, p99=0.0, gt4_pct=0.0, gt16_pct=0.0)
+        cdf = np.cumsum(self.hist)
+        p95 = float(np.searchsorted(cdf, int(math.ceil(0.95 * self.n))) * 0.5)
+        p99 = float(np.searchsorted(cdf, int(math.ceil(0.99 * self.n))) * 0.5)
+        return dict(
+            mean=self.sum_v / self.n,
+            p95=p95,
+            p99=p99,
+            gt4_pct=100.0 * self.gt4 / self.n,
+            gt16_pct=100.0 * self.gt16 / self.n,
+        )
+
+
 def _summarize_excursion(ex_arr):
-    if len(ex_arr) == 0:
-        return dict(mean=0.0, p95=0.0, p99=0.0, gt4_pct=0.0, gt16_pct=0.0)
-    steps = ex_arr * 1023.0
-    return dict(
-        mean=float(steps.mean()),
-        p95=float(np.percentile(steps, 95)),
-        p99=float(np.percentile(steps, 99)),
-        gt4_pct=float((steps > 4.0).mean() * 100.0),
-        gt16_pct=float((steps > 16.0).mean() * 100.0),
-    )
+    tr = ExcursionTracker()
+    if len(ex_arr) > 0:
+        tr.update(ex_arr)
+    return tr.summarize()
 
 
 @torch.no_grad()
-def evaluate_comprehensive(directory, entries, f, t, models, seed, synth_count, scenarios, strengths=EVAL_STRENGTHS):
-    """Evaluates models at fixed intensities with independent bright/dark excursion mean +
-    p95/p99 + >4/>16 step tails, useful texture sharpness, and GT reconstruction accuracy.
+def evaluate_comprehensive(directory, entries, f, t, models, seed, synth_count, scenarios, strengths=EVAL_STRENGTHS, include_fixed=True):
+    """Constant-memory streaming evaluation at fixed intensities with independent bright/dark
+    excursion mean + p95/p99 + >4/>16 step tails, useful texture sharpness, and GT accuracy.
     """
-    def eval_dataset_list(datasets):
-        # Collect per-model buffers (compact float32) for exact p95/p99 calculation!
+    extra_keys = (("fixed", "two_network") if include_fixed else ("two_network",))
+
+    def eval_dataset_iter(dataset_iter):
         per_s = {str(s): {nm: dict(
             pq_sse=0.0, grad_sse=0.0, grad_n=0, n=0,
             rec_sum=0.0, rec_n=0, tex_inb_sum=0.0, tex_n=0,
             hf_num=0.0, hf_den=0.0,
-            in_b=[], in_d=[], gt_b=[], gt_d=[],
-        ) for nm in ("fixed", "two_network") + tuple(models.keys())} for s in strengths}
+            in_t=ExcursionTracker(), in_b=ExcursionTracker(), in_d=ExcursionTracker(),
+            gt_t=ExcursionTracker(), gt_b=ExcursionTracker(), gt_d=ExcursionTracker(),
+        ) for nm in extra_keys + tuple(models.keys())} for s in strengths}
 
-        for data in datasets:
+        for data in dataset_iter:
             for start in range(0, len(data[0]), 16):
                 x, y_full = base.batch(data, slice(start, start + 16), torch.device("cpu"))
                 a_ref = base.training_rows(f, t, x, y_full)
@@ -600,17 +632,16 @@ def evaluate_comprehensive(directory, entries, f, t, models, seed, synth_count, 
 
                 for s in strengths:
                     sk = str(s)
-                    a_s, *_ = base.prev.rows_for(f, x, y_full, s)
                     _, _, is_rec = g108.oracle_safe_gain(p, y, lo_ref, hi_ref, raw_u, s)
                     tex_m = is_rec & (rng_x >= 0.015) & (rng_x <= 0.14) & (~edge)
                     n_all = int(len(p))
                     n_rec = int(is_rec.sum())
                     n_tex = int(tex_m.sum())
 
-                    outs = {
-                        "fixed": a_s[:, base.FIX],
-                        "two_network": base.output(p, raw_t, s),
-                    }
+                    outs = {"two_network": base.output(p, raw_t, s)}
+                    if include_fixed:
+                        a_s, *_ = base.prev.rows_for(f, x, y_full, s)
+                        outs["fixed"] = a_s[:, base.FIX]
                     for nm, mod in models.items():
                         outs[nm] = base.output(p, mod(a_ref, s), s)
 
@@ -640,43 +671,38 @@ def evaluate_comprehensive(directory, entries, f, t, models, seed, synth_count, 
                         in_d = (lo_x - z).clamp_min(0.0).numpy()
                         gt_b = ((z - hi_ref).clamp_min(0.0) - ex0_hi_gt).clamp_min(0.0).numpy()
                         gt_d = ((lo_ref - z).clamp_min(0.0) - ex0_lo_gt).clamp_min(0.0).numpy()
-                        st["in_b"].append(in_b)
-                        st["in_d"].append(in_d)
-                        st["gt_b"].append(gt_b)
-                        st["gt_d"].append(gt_d)
+                        st["in_b"].update(in_b)
+                        st["in_d"].update(in_d)
+                        st["in_t"].update(in_b + in_d)
+                        st["gt_b"].update(gt_b)
+                        st["gt_d"].update(gt_d)
+                        st["gt_t"].update(gt_b + gt_d)
 
         out = {}
         for sk, by_m in per_s.items():
             out[sk] = {}
             for nm, st in by_m.items():
                 n = max(st["n"], 1)
-                in_b = np.concatenate(st["in_b"]) if st["in_b"] else np.zeros(1, np.float32)
-                in_d = np.concatenate(st["in_d"]) if st["in_d"] else np.zeros(1, np.float32)
-                gt_b = np.concatenate(st["gt_b"]) if st["gt_b"] else np.zeros(1, np.float32)
-                gt_d = np.concatenate(st["gt_d"]) if st["gt_d"] else np.zeros(1, np.float32)
-                in_tot = in_b + in_d
-                gt_tot = gt_b + gt_d
                 out[sk][nm] = dict(
                     pq_rmse=math.sqrt(st["pq_sse"] / n),
                     gradient_rmse=math.sqrt(st["grad_sse"] / max(st["grad_n"], 1)),
                     recoverable_mae=(st["rec_sum"] / st["rec_n"]) if st["rec_n"] > 0 else None,
                     tex_inbounds_sharp=(st["tex_inb_sum"] / st["tex_n"]) if st["tex_n"] > 0 else 0.0,
                     hf_contrast_pct=100.0 * math.sqrt(st["hf_num"] / max(st["hf_den"], 1e-12)),
-                    in_excursion=_summarize_excursion(in_tot),
-                    in_bright=_summarize_excursion(in_b),
-                    in_dark=_summarize_excursion(in_d),
-                    gt_excursion=_summarize_excursion(gt_tot),
-                    gt_bright=_summarize_excursion(gt_b),
-                    gt_dark=_summarize_excursion(gt_d),
+                    in_excursion=st["in_t"].summarize(),
+                    in_bright=st["in_b"].summarize(),
+                    in_dark=st["in_d"].summarize(),
+                    gt_excursion=st["gt_t"].summarize(),
+                    gt_bright=st["gt_b"].summarize(),
+                    gt_dark=st["gt_d"].summarize(),
                 )
         return out
 
     report = {}
     if entries:
-        real_ds = [base.prev.source_data(directory, e) for e in entries]
-        report["real"] = eval_dataset_list(real_ds)
+        report["real"] = eval_dataset_iter(base.prev.source_data(directory, e) for e in entries)
     for i, sc in enumerate(scenarios):
-        report[sc] = eval_dataset_list([extended_gaming_tiles(sc, synth_count, seed + i * 97)])
+        report[sc] = eval_dataset_iter([extended_gaming_tiles(sc, synth_count, seed + i * 97)])
     return report
 
 
@@ -1018,7 +1044,7 @@ def run_arm(arm_name, seed_inits, freeze_sharp, intensity_aware, pools, synth, v
             rec = (vl, seed, ep + 1, arm_name, init_kind, intensity_aware, state)
             best.append(rec)
             best.sort(key=lambda q: q[0])
-            best = best[:2]
+            best = best[:1]
             if (ep + 1) in milestones:
                 shortlist[f"{arm_name}-s{seed}-e{ep + 1}"] = rec
         for rec in best:
@@ -1069,15 +1095,25 @@ def self_test():
         z_main = base.output(a[:, base.P], m_main(a, 1.5), 1.5)
         main_err = float((z_main - a15[:, base.FIX]).abs().max())
         assert main_err < 1e-5, f"FixedMainBaseline parity failed: {main_err}"
-    rep = evaluate_comprehensive(Path("."), [], f, t, {"main_v99_baseline": m_main, "prot_new_baseline": ref_pn, "gaming_joint_baseline": m_gj, "ic": m_ic.eval()}, TRAIN_SEED + 9500, 2, ("neon_dark_edges", "already_sharp"), (1.0, 2.0))
+    rep = evaluate_comprehensive(Path("."), [], f, t, {"main_v99_baseline": m_main, "prot_new_baseline": ref_pn, "gaming_joint_baseline": m_gj, "ic": m_ic.eval()}, TRAIN_SEED + 9500, 2, ("neon_dark_edges", "already_sharp"), (1.0, 2.0), include_fixed=False)
     assert "in_bright" in rep["neon_dark_edges"]["2.0"]["ic"] and "in_dark" in rep["neon_dark_edges"]["2.0"]["ic"]
+    # 5. Verify ExcursionTracker streaming histogram accuracy against exact np.percentile
+    tr = ExcursionTracker()
+    probe = np.random.default_rng(7).exponential(0.008, size=50000).astype(np.float32)
+    tr.update(probe[:20000])
+    tr.update(probe[20000:])
+    tr_s = tr.summarize()
+    probe_steps = probe * 1023.0
+    assert abs(tr_s["mean"] - float(probe_steps.mean())) < 1e-4
+    assert abs(tr_s["p95"] - float(np.percentile(probe_steps, 95))) <= 0.55
+    assert abs(tr_s["p99"] - float(np.percentile(probe_steps, 99))) <= 0.55
     tmp = evaluate_temporal_and_monotonicity(f, t, {"main_v99_baseline": m_main, "prot_new_baseline": ref_pn, "ic": m_ic.eval()}, seed=TEMPORAL_SEED + 1)
     assert tmp["ic"]["temporal_flicker_ratio_15x"] > 0.0
 
     print(
         f"IntensityAware108 self-test passed: all {len(GAMING_SCENARIOS)} gaming generators (incl. neon_dark_edges), "
         f"zero-GT-leakage, VS-folded export parity (err={err:.2e}), Main v9.9 parity (err={main_err:.2e}), "
-        f"independent bright/dark & sharpness-floor loss, and temporal/monotonicity checks verified.",
+        f"independent bright/dark & sharpness-floor loss, streaming ExcursionTracker, and temporal/monotonicity checks verified.",
         flush=True,
     )
 
@@ -1134,6 +1170,10 @@ def main():
         shortlist.update(sl)
         history.extend(hist)
 
+    # Free multi-GB training/validation pools immediately before selection & test evaluation
+    del pools, synth, valp
+    gc.collect()
+
     candidates = {
         "prot_new_baseline": prot_new_m,
         "gaming_joint_baseline": gaming_joint_m,
@@ -1144,8 +1184,11 @@ def main():
         candidates[cname] = cm.eval()
 
     # Selection evaluation (real HDRIs + 7 gaming scenarios + TRUE calibrated matched-sharpness!)
-    sel_report = evaluate_comprehensive(directory, selection, f, t, candidates, VAL_GAMING_SEED, 20, GAMING_SCENARIOS, (1.0, 2.0))
+    print(f"Running selection evaluation across {len(candidates)} candidates...", flush=True)
+    sel_report = evaluate_comprehensive(directory, selection, f, t, candidates, VAL_GAMING_SEED, 20, GAMING_SCENARIOS, (1.0, 2.0), include_fixed=False)
+    gc.collect()
     sel_matched = evaluate_calibrated_matched(directory, selection, f, t, candidates, "prot_new_baseline", (1.0, 2.0))
+    gc.collect()
 
     ranking = {n: rank_candidate(sel_report, sel_matched, n) for n in candidates}
     arm_winners = {}
@@ -1153,6 +1196,7 @@ def main():
         names = [n for n in shortlist if n.startswith(arm_name + "-")]
         arm_winners[arm_name] = min(names, key=lambda n: ranking[n])
     overall_winner = min(shortlist.keys(), key=lambda n: ranking[n])
+    print(f"Selection complete: overall_winner={overall_winner} | arm_winners={arm_winners}", flush=True)
 
     eval_models = {
         "main_v99_baseline": main_v99_m,
@@ -1187,17 +1231,23 @@ def main():
         torch.save(dict(arch=NAME, arm=arm_name, intensity_aware=icond, checkpoint=key_name, state_dict=cm.state_dict()), out / f"{label}.pt")
         (out / f"{label}.hlsl").write_text(export_hlsl(cm, f"{label}:{key_name}"))
 
+    # Free unselected candidate models before full unseen test & audits
+    del candidates, shortlist, sel_report, sel_matched, val
+    gc.collect()
+
     # Full unseen test & audits:
-    # 1. Real 24-HDRI + 7 Gaming Scenarios (48 tiles) at 0.5x, 1.0x, 1.5x, 2.0x, 2.5x
+    print("Running unseen 24-HDRI + 7-gaming-scenario test evaluation...", flush=True)
     test_gaming = evaluate_comprehensive(directory, test, f, t, eval_models, TEST_GAMING_SEED, 48, GAMING_SCENARIOS, EVAL_STRENGTHS)
-    # 2. Disjoint 192-tile Gaming Audit at 1.0x, 1.5x, 2.0x
+    gc.collect()
+    print("Running disjoint 192-tile gaming & legacy stress audits...", flush=True)
     audit_gaming = evaluate_comprehensive(directory, [], f, t, eval_models, AUDIT_GAMING_SEED, 192, GAMING_SCENARIOS, (1.0, 1.5, 2.0))
-    # 3. Disjoint 192-tile Legacy Stress Audit at 1.0x, 1.5x, 2.0x
+    gc.collect()
     audit_legacy = evaluate_comprehensive(directory, [], f, t, eval_models, AUDIT_LEGACY_SEED, 192, LEGACY_SCENARIOS, (1.0, 1.5, 2.0))
-    # 4. TRUE nonlinear calibrated matched-sharpness on unseen 24 real HDRIs at 1.0x & 2.0x!
+    gc.collect()
+    print("Running true calibrated matched-sharpness & temporal/monotonicity audits...", flush=True)
     test_matched = evaluate_calibrated_matched(directory, test, f, t, eval_models, "prot_new_baseline", (1.0, 2.0))
-    # 5. Temporal jitter stability & monotonicity check
     temporal_mono = evaluate_temporal_and_monotonicity(f, t, eval_models, seed=TEMPORAL_SEED)
+    gc.collect()
 
     result = dict(
         data_manifest_sha256=manifest_sha,
