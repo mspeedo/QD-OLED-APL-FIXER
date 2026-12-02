@@ -386,13 +386,18 @@ def sample_stratified_strengths(rng):
     )
 
 
-def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
-    """Run 2 balanced sharpness-constrained, intensity-aware loss:
-    - Bounded Huber tail penalties so excursions never overpower GT detail or sharpness lock.
-    - Explicit anti-shock-filter AA-slope distortion penalty against clean supersampled GT y.
-    - GT-signed useful detail progress + safe-texture gain floor preventing global dimming.
-    - Independent bright & dark excursion penalties (1.30x dark weight) + monotonic icond.
+def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False, main_model=None):
+    """Run 3 equal-slider perceptual-contrast & symmetric bright/dark loss:
+    - Locks ALL mid-contrast textures (0.015<=rng<=0.14) 1:1 to Main v9.9 at exact 0.22 scale
+      (no post-hoc multiplier needed, no over-sharpening on dark-luma grass).
+    - Symmetric bright & dark penalties (1.15x / 1.15x) measured against the stricter ceiling
+      min(prot_new, Main v9.9) with extra bright protection on HDR sky edges (PQ>0.60) and
+      shadowed grass peaks (PQ<0.35).
+    - Preserves anti-shock-filter AA-slope fidelity guard, low-contrast/flat cleanliness, and
+      strictly monotonic intensity conditioning.
     """
+    if main_model is None:
+        main_model = FixedMainBaseline()
     p, y, lo_ref, hi_ref = [a[:, i] for i in (base.P, base.Y, base.L, base.H)]
     lo_x, hi_x = input_bounds_from_a(a)
     rng_x = hi_x - lo_x
@@ -400,21 +405,21 @@ def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
     target_raw = a[:, base.D] / 0.22
     edge = (a[:, base.CLASS] == 6)
 
-    # Precompute reference (prot_new_baseline) outputs & bounds once
+    # Precompute prot_new reference once
     with torch.no_grad():
         ref_raw, ref_gain = ref_model.heads(a, 1.0)
         ref_g_clamped = ref_gain.clamp(0.0, 1.0)
         ref_unit = ref_raw.clamp(-0.5, 0.5) * ref_g_clamped
 
-    # Input-baseline excursions against GT neighborhood
     ex0_hi_gt = (p - hi_ref).clamp_min(0.0)
     ex0_lo_gt = (lo_ref - p).clamp_min(0.0)
 
-    # Mid-contrast texture mask (valid detail zone where sharpness must be preserved!)
     mid_tex = (rng_x >= 0.015) & (rng_x <= 0.14) & (~edge)
     already_sharp_px = (e0 < 0.35 * base.CODE) & (target_raw.abs() > 0.015)
-    # Interior anti-aliased slope pixels (lo_x < p < hi_x) vulnerable to shock-filter staircasing
     is_slope = (p > lo_x + 0.5 * base.CODE) & (p < hi_x - 0.5 * base.CODE) & (rng_x >= 0.012)
+    # Luminance-targeted bright overshoot weight: protects BOTH bright HDR sky edges (PQ>0.60)
+    # and shadowed dark-luma texture tips (PQ<0.35) where Run 2 leaked bright overshoots!
+    bright_luma_w = 1.0 + 0.55 * (p > 0.60).float() + 0.40 * (p < 0.35).float()
 
     total_loss = 0.0
     eff_list = []
@@ -426,36 +431,43 @@ def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
         g = log_gain.clamp(0.0, 1.0)
         unit = r * g
         z = base.output(p, unit, s)
-        z_ref = base.output(p, ref_unit, s)
+        with torch.no_grad():
+            z_ref = base.output(p, ref_unit, s)
+            z_main = base.output(p, main_model(a, s), s)
 
         eff_list.append(s * g)
         gain_list.append(g)
 
         err = (z - y).abs()
         err_ref = (z_ref - y).abs()
+        err_main = (z_main - y).abs()
         amp = (err - e0).clamp_min(0.0)
-        amp_ref = (err_ref - e0).clamp_min(0.0)
+        amp_ceil = torch.minimum((err_ref - e0).clamp_min(0.0), (err_main - e0).clamp_min(0.0))
 
         # Independent bright overshoot & dark undershoot relative to clean GT [lo_ref, hi_ref]
         gt_bright = ((z - hi_ref).clamp_min(0.0) - ex0_hi_gt).clamp_min(0.0)
         gt_dark = ((lo_ref - z).clamp_min(0.0) - ex0_lo_gt).clamp_min(0.0)
         ref_gt_bright = ((z_ref - hi_ref).clamp_min(0.0) - ex0_hi_gt).clamp_min(0.0)
         ref_gt_dark = ((lo_ref - z_ref).clamp_min(0.0) - ex0_lo_gt).clamp_min(0.0)
+        main_gt_bright = ((z_main - hi_ref).clamp_min(0.0) - ex0_hi_gt).clamp_min(0.0)
+        main_gt_dark = ((lo_ref - z_main).clamp_min(0.0) - ex0_lo_gt).clamp_min(0.0)
+        ceil_gt_bright = torch.minimum(ref_gt_bright, main_gt_bright)
+        ceil_gt_dark = torch.minimum(ref_gt_dark, main_gt_dark)
 
         # Independent input-relative bright & dark excursions, gated strictly on HARMFUL pixels
         harm_flag = (amp > 0.25 * base.CODE).float()
         in_bright_harm = (z - hi_x).clamp_min(0.0) * harm_flag
         in_dark_harm = (lo_x - z).clamp_min(0.0) * harm_flag
+        in_b_excess = ((z - hi_x).clamp_min(0.0) - torch.minimum((z_ref - hi_x).clamp_min(0.0), (z_main - hi_x).clamp_min(0.0))).clamp_min(0.0) * harm_flag
+        in_d_excess = ((lo_x - z).clamp_min(0.0) - torch.minimum((lo_x - z_ref).clamp_min(0.0), (lo_x - z_main).clamp_min(0.0))).clamp_min(0.0) * harm_flag
 
-        # Analytical oracle safe gain on clean GT (strictly training-time!)
         with torch.no_grad():
             g_star, z_star, is_rec = g108.oracle_safe_gain(p, y, lo_ref, hi_ref, target_raw, s)
         valid_rec = is_rec & (~already_sharp_px)
 
         # 1. Strong Ground-Truth Reconstruction & Recoverable-Detail Preservation
-        #    Rewards matching clean GT on genuinely blurred recoverable texture (both slopes AND peaks!).
         rec_regret = (err - (z_star - y).abs()).clamp_min(0.0)
-        ref_regret = (err - err_ref).clamp_min(0.0)
+        ref_regret = (err - torch.minimum(err_ref, err_main)).clamp_min(0.0)
         tex_w = 1.0 + 1.8 * mid_tex.float()
         rec_loss = (
             valid_rec.float() * tex_w * (
@@ -465,73 +477,80 @@ def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
             )
         ).mean()
 
-        # 2. GT-Aligned Sharpness Preservation Floor + Safe-Texture Gain Lock
-        #    - Uses GT-signed progress clamped at |y - p| so shock-filtering past clean GT gets ZERO credit!
-        #    - Also locks mean gain on safe mid-contrast recoverable texture to prevent global dimming.
+        # 2. Equal-Slider Perceptual Contrast Lock directly against Main v9.9 across ALL mid_tex!
+        #    - Locks ALL mid-contrast textures (not just valid_rec!) into [target_lo, 1.05] of Main v9.9
+        #      at exact 0.22 scale so slider 1.0x/2.0x matches Main v9.9 1:1 with zero post-hoc scaling!
+        #    - Also enforces GT-signed useful progress on valid_rec & mid_tex so shock-filtering gets 0 credit.
+        floor_pen = 0.0
+        if mid_tex.sum() >= 32:
+            z_bnd = z.clamp(lo_x - 2.0 * base.CODE, hi_x + 2.0 * base.CODE)
+            zm_bnd = z_main.clamp(lo_x - 2.0 * base.CODE, hi_x + 2.0 * base.CODE)
+            e_mod = (z_bnd[mid_tex] - p[mid_tex]).abs().mean()
+            e_main = (zm_bnd[mid_tex] - p[mid_tex]).abs().mean().clamp_min(1e-5)
+            ratio_m = e_mod / e_main
+            target_lo = 0.97 if s <= 1.25 else (0.95 if s <= 1.85 else 0.92)
+            floor_pen = (
+                35.0 * (target_lo - ratio_m).clamp_min(0.0).square()
+                + 15.0 * (ratio_m - 1.05).clamp_min(0.0).square()
+            )
         safe_tex = valid_rec & mid_tex
         if safe_tex.sum() >= 16:
             gt_dir = torch.sign(y[safe_tex] - p[safe_tex])
             gt_dist = (y[safe_tex] - p[safe_tex]).abs()
             prog_mod = ((z[safe_tex] - p[safe_tex]) * gt_dir).clamp(0.0, 1.0).minimum(gt_dist).mean()
-            prog_ref = ((z_ref[safe_tex] - p[safe_tex]) * gt_dir).clamp(0.0, 1.0).minimum(gt_dist).mean().clamp_min(1e-5)
-            target_ratio = 0.96 if s <= 1.25 else (0.93 if s <= 1.85 else 0.89)
-            g_ratio = g[safe_tex].mean() / ref_g_clamped[safe_tex].mean().clamp_min(0.10)
-            target_g = 0.94 if s <= 1.25 else (0.90 if s <= 1.85 else 0.85)
-            floor_pen = (
-                25.0 * (target_ratio - prog_mod / prog_ref).clamp_min(0.0).square()
-                + 20.0 * (target_g - g_ratio).clamp_min(0.0).square()
-            )
-        else:
-            floor_pen = 0.0
+            prog_main = ((z_main[safe_tex] - p[safe_tex]) * gt_dir).clamp(0.0, 1.0).minimum(gt_dist).mean().clamp_min(1e-5)
+            target_prog = 0.97 if s <= 1.25 else (0.94 if s <= 1.85 else 0.90)
+            floor_pen = floor_pen + 25.0 * (target_prog - prog_mod / prog_main).clamp_min(0.0).square()
 
-        # 3. Balanced Independent Bright Overshoot & Dark Undershoot Penalties
-        #    Explicit 1.30x weight on dark undershoot prevents trading bright halos for dark halos,
-        #    while bounded Huber tails stay in O(0.5-1.5) balance with rec_loss & floor_pen!
-        tau_b = 0.0035 * max(s, 0.5)
-        tau_d = 0.0032 * max(s, 0.5)
+        # 3. SYMMETRIC Independent Bright Overshoot & Dark Undershoot Penalties (1.15x / 1.15x)
+        #    Measured against strict ceiling min(prot_new, Main v9.9) so NEITHER bright NOR dark
+        #    can regress on bright HDR sky edges (PQ>0.60) or dark-luma grass (PQ<0.35)!
+        tau = 0.0033 * max(s, 0.5)
         non_rec = (~valid_rec).float()
         edge_w = 1.0 + 2.2 * edge.float() + 1.2 * already_sharp_px.float()
 
-        bright_excess = (gt_bright - ref_gt_bright).clamp_min(0.0)
-        dark_excess = (gt_dark - ref_gt_dark).clamp_min(0.0)
-        amp_excess = (amp - amp_ref).clamp_min(0.0)
+        bright_excess = (gt_bright - ceil_gt_bright).clamp_min(0.0)
+        dark_excess = (gt_dark - ceil_gt_dark).clamp_min(0.0)
+        amp_excess = (amp - amp_ceil).clamp_min(0.0)
 
         bright_loss = (
-            edge_w * (
-                0.85 * huber(bright_excess / tau_b)
-                + (0.18 + 0.35 * non_rec) * huber(gt_bright / tau_b)
-                + 0.25 * huber(in_bright_harm / (0.006 * max(s, 0.5)))
+            edge_w * bright_luma_w * (
+                1.15 * huber(bright_excess / tau)
+                + (0.25 + 0.45 * non_rec) * huber(gt_bright / tau)
+                + 0.35 * huber(in_bright_harm / (0.0055 * max(s, 0.5)))
+                + 0.70 * huber(in_b_excess / (0.0050 * max(s, 0.5)))
             )
-        ).mean() + 0.35 * tail_severity_loss(gt_bright, tau_b) + 0.25 * tail_severity_loss(in_bright_harm, 0.006 * max(s, 0.5))
+        ).mean() + 0.45 * tail_severity_loss(gt_bright, tau) + 0.35 * tail_severity_loss(in_bright_harm, 0.0055 * max(s, 0.5))
 
         dark_loss = (
             edge_w * (
-                1.10 * huber(dark_excess / tau_d)
-                + (0.24 + 0.45 * non_rec) * huber(gt_dark / tau_d)
-                + 0.35 * huber(in_dark_harm / (0.006 * max(s, 0.5)))
+                1.15 * huber(dark_excess / tau)
+                + (0.25 + 0.45 * non_rec) * huber(gt_dark / tau)
+                + 0.35 * huber(in_dark_harm / (0.0055 * max(s, 0.5)))
+                + 0.70 * huber(in_d_excess / (0.0050 * max(s, 0.5)))
             )
-        ).mean() + 0.45 * tail_severity_loss(gt_dark, tau_d) + 0.35 * tail_severity_loss(in_dark_harm, 0.006 * max(s, 0.5))
+        ).mean() + 0.45 * tail_severity_loss(gt_dark, tau) + 0.35 * tail_severity_loss(in_dark_harm, 0.0055 * max(s, 0.5))
 
-        # 4. Anti-Shock-Filter AA-Slope Fidelity + Harmful Amplification + Flat Cleanliness
-        #    Directly penalizes snapping anti-aliased interior slope pixels away from clean GT y
-        #    even when z stays inside [lo_x, hi_x] (prevents diagonal staircasing!).
+        # 4. Anti-Shock-Filter AA-Slope Fidelity + Low-Contrast & Flat Cleanliness
         flat_m = (rng_x < 0.004).float()
+        low_c = ((rng_x >= 0.004) & (rng_x < 0.02) & (~valid_rec)).float()
+        low_c_excess = ((z - p).abs() - (z_main - p).abs()).clamp_min(0.0)
         slope_harm = is_slope.float() * (non_rec + 0.7 * already_sharp_px.float())
         amp_loss = (
             1.60 * huber(amp_excess / (0.0040 * max(s, 0.5)))
             + (0.35 + 0.85 * non_rec) * huber(amp / (0.0040 * max(s, 0.5)))
             + 2.20 * slope_harm * huber(amp / (0.0035 * max(s, 0.5)))
-            + 2.50 * flat_m * ((z - p) / (0.5 * base.CODE)).square()
+            + 1.50 * low_c * huber(low_c_excess / (0.0035 * max(s, 0.5)))
+            + 3.50 * flat_m * ((z - p) / (0.5 * base.CODE)).square()
         ).mean()
 
         # 5. Anchor Fast9 residual & soft logit saturation guards
-        raw_anchor = 1.10 * ((r - target_raw) / 0.07).square().mean()
+        raw_anchor = 1.25 * ((r - target_raw) / 0.07).square().mean()
         raw_out = 0.12 * ((raw - r).square() * (target_raw.abs() < 0.499)).mean()
         gain_out = 0.15 * (log_gain - g).square().mean()
 
-        # Anchor to prot_new on safe non-harmful real pixels only (never blocking halo fixes!)
         if not synthetic:
-            safe_real = ((amp_ref < 0.30 * base.CODE) & (ref_gt_bright < 0.30 * base.CODE) & (ref_gt_dark < 0.30 * base.CODE)).float()
+            safe_real = ((amp_ceil < 0.30 * base.CODE) & (ceil_gt_bright < 0.30 * base.CODE) & (ceil_gt_dark < 0.30 * base.CODE)).float()
             anchor_g = 0.55 * (safe_real * (g - ref_g_clamped).square()).mean()
         else:
             anchor_g = 0.0
@@ -543,24 +562,20 @@ def sharpness_constrained_loss(m, a, ref_model, strengths, synthetic=False):
 
     loss_avg = total_loss / len(strengths)
 
-    # 6. Structurally Monotonic & Bounded Intensity Conditioning (for intensity-aware models):
-    #    - Strongly enforces non-decreasing effective sharpening `s * g(x, s)` on recoverable detail
-    #      across both sampled strengths AND an explicit (1.0 -> 2.5) span check!
-    #    - Keeps `prot_intensity` gently regularized so gain never collapses to 0 at high slider values.
+    # 6. Structurally Monotonic & Bounded Intensity Conditioning (for intensity-aware models)
     if m.intensity_aware and len(eff_list) >= 2:
         with torch.no_grad():
             _, _, is_rec_mid = g108.oracle_safe_gain(p, y, lo_ref, hi_ref, target_raw, 1.0)
         rec_f = (is_rec_mid & (~already_sharp_px)).float()
         mono_pen = 0.0
         for i in range(len(eff_list) - 1):
-            mono_pen = mono_pen + 12.0 * (rec_f * (eff_list[i] - eff_list[i + 1]).clamp_min(0.0).square()).mean()
+            mono_pen = mono_pen + 16.0 * (rec_f * (eff_list[i] - eff_list[i + 1]).clamp_min(0.0).square()).mean()
             mono_pen = mono_pen + 1.0 * (gain_list[i + 1] - gain_list[i]).clamp_min(0.0).square().mean()
-        # Explicit anchor monotonicity probe at (1.0 -> 2.5) so high intensities never invert!
         _, lg10 = m.heads(a, 1.0)
         _, lg25 = m.heads(a, 2.5)
         e10, e25 = 1.0 * lg10.clamp(0.0, 1.0), 2.5 * lg25.clamp(0.0, 1.0)
-        span_pen = 16.0 * (rec_f * (e10 - e25).clamp_min(0.0).square()).mean()
-        icond_reg = 0.30 * m.prot_intensity.square().sum()
+        span_pen = 20.0 * (rec_f * (e10 - e25).clamp_min(0.0).square()).mean()
+        icond_reg = 0.50 * m.prot_intensity.square().sum()
         loss_avg = loss_avg + mono_pen / (len(eff_list) - 1) + span_pen + icond_reg
 
     return loss_avg
@@ -725,13 +740,12 @@ def evaluate_comprehensive(directory, entries, f, t, models, seed, synth_count, 
 
 
 @torch.no_grad()
-def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, target_strengths=(1.0, 2.0)):
-    """TRUE nonlinear matched-sharpness validation (Section 6):
+def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, target_strengths=(1.0, 2.0), match_metric="tex_inbounds_sharp"):
+    """TRUE nonlinear matched-sharpness validation:
     Finds calibrated intensity `s_cal` for each model via bisection using ACTUAL model
-    execution `mod(a, s_cal)` to match `ref_name`'s useful texture sharpness on real HDRIs
-    and separately reports bright overshoot, dark undershoot, tails, and GT reconstruction!
+    execution `mod(a, s_cal)` to match `ref_name`'s mid-contrast texture sharpness OR
+    global HF contrast on real HDRIs, reporting bright/dark excursions, tails, and GT RMSE.
     """
-    # Collect a representative subset of real test rows (up to 64 tiles across entries)
     xs, ys = [], []
     per_e = max(1, 64 // max(len(entries), 1))
     for e in entries:
@@ -749,6 +763,7 @@ def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, targ
     ex0_hi_gt = (p - hi_ref).clamp_min(0.0)
     ex0_lo_gt = (lo_ref - p).clamp_min(0.0)
     edge = (a_ref[:, base.CLASS] == 6)
+    tex_all = (rng_x >= 0.015) & (rng_x <= 0.14) & (~edge)
     B, Hi, Wi = len(x), y_full.shape[-2] - 2, y_full.shape[-1] - 2
     p2d, y2d = p.reshape(B, Hi, Wi), y.reshape(B, Hi, Wi)
     hf_den = float(((p2d[:, :, 1:] - p2d[:, :, :-1]).double().square().sum() + (p2d[:, 1:, :] - p2d[:, :-1, :]).double().square().sum()))
@@ -757,12 +772,11 @@ def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, targ
     for s_ref in target_strengths:
         sk = str(s_ref)
         _, _, is_rec = g108.oracle_safe_gain(p, y, lo_ref, hi_ref, raw_u, s_ref)
-        tex_m = is_rec & (rng_x >= 0.015) & (rng_x <= 0.14) & (~edge)
 
         def run_metrics(mod, s_val):
             z = base.output(p, mod(a_ref, s_val), s_val)
             z_in = z.clamp(lo_x, hi_x)
-            tex_sharp = float((z_in[tex_m] - p[tex_m]).abs().mean()) if tex_m.any() else 0.0
+            tex_sharp = float((z_in[tex_all] - p[tex_all]).abs().mean()) if tex_all.any() else 0.0
             z2d = z.reshape(B, Hi, Wi)
             hf_num = float(((z2d[:, :, 1:] - z2d[:, :, :-1]).double().square().sum() + (z2d[:, 1:, :] - z2d[:, :-1, :]).double().square().sum()))
             hf_pct = 100.0 * math.sqrt(hf_num / max(hf_den, 1e-12))
@@ -792,7 +806,7 @@ def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, targ
 
         ref_m = run_metrics(models[ref_name], s_ref)
         ref_m["calibration_converged"] = True
-        target_tex = ref_m["tex_inbounds_sharp"]
+        target_val = ref_m[match_metric]
         results[sk] = {ref_name: ref_m}
 
         for nm, mod in models.items():
@@ -802,13 +816,19 @@ def evaluate_calibrated_matched(directory, entries, f, t, models, ref_name, targ
             for _ in range(11):
                 mid = 0.5 * (lo_s + hi_s)
                 z_mid = base.output(p, mod(a_ref, mid), mid)
-                v_mid = float((z_mid.clamp(lo_x, hi_x)[tex_m] - p[tex_m]).abs().mean()) if tex_m.any() else 0.0
-                if v_mid < target_tex:
+                if match_metric == "hf_contrast_pct":
+                    z2d = z_mid.reshape(B, Hi, Wi)
+                    hn = float(((z2d[:, :, 1:] - z2d[:, :, :-1]).double().square().sum() + (z2d[:, 1:, :] - z2d[:, :-1, :]).double().square().sum()))
+                    v_mid = 100.0 * math.sqrt(hn / max(hf_den, 1e-12))
+                else:
+                    v_mid = float((z_mid.clamp(lo_x, hi_x)[tex_all] - p[tex_all]).abs().mean()) if tex_all.any() else 0.0
+                if v_mid < target_val:
                     lo_s = mid
                 else:
                     hi_s = mid
             m_out = run_metrics(mod, 0.5 * (lo_s + hi_s))
-            m_out["calibration_converged"] = bool(abs(m_out["tex_inbounds_sharp"] / max(target_tex, 1e-6) - 1.0) <= 0.05)
+            tol = 0.02 if match_metric == "hf_contrast_pct" else 0.05
+            m_out["calibration_converged"] = bool(abs(m_out[match_metric] / max(target_val, 1e-6) - 1.0) <= tol)
             results[sk][nm] = m_out
     return results
 
@@ -975,56 +995,63 @@ def check_export_parity(model, a, strengths=(0.25, 0.5, 1.0, 1.5, 2.0, 2.5)):
 # Candidate Ranking (Matched-Sharpness + Independent Bright/Dark Safety)
 # ---------------------------------------------------------------------------
 
-def rank_candidate(sel_report, sel_matched, name):
-    """Selection ranking strictly enforcing nominal sharpness, calibration convergence,
-    independent bright/dark gains, and clean-GT gradient fidelity (anti-staircasing).
+def rank_candidate(sel_report, sel_matched_tex, sel_matched_hf, name):
+    """Run 3 selection ranking strictly enforcing:
+    1. Equal-slider 1:1 perceptual texture sharpness vs Main v9.9 (no 1.5x multiplier needed!).
+    2. Zero bright OR dark overshoot regression vs Main v9.9 at BOTH matched TexInB and matched Global HF%.
+    3. Zero clean-GT gradient RMSE regression (anti-staircasing).
     """
-    b_ratios, d_ratios, tot_ratios, gt16_ratios, pq_ratios, grad_ratios = [], [], [], [], [], []
+    b_tex, d_tex, tot_tex, gt16_tex, pq_tex, grad_tex = [], [], [], [], [], []
+    b_hf, d_hf, tot_hf = [], [], []
     cal_fail = False
     over_scale = 0.0
     for sk in ("1.0", "2.0"):
         s_ref = float(sk)
-        c = sel_matched[sk][name]
-        r = sel_matched[sk]["prot_new_baseline"]
-        if not c.get("calibration_converged", True):
+        ct = sel_matched_tex[sk][name]
+        rt = sel_matched_tex[sk]["main_v99_baseline"]
+        ch = sel_matched_hf[sk][name]
+        rh = sel_matched_hf[sk]["main_v99_baseline"]
+        if (not ct.get("calibration_converged", True)) or (not ch.get("calibration_converged", True)):
             cal_fail = True
-        over_scale += max(0.0, c["calibrated_intensity"] / s_ref - 1.35)
-        b_ratios.append(c["in_bright"]["mean"] / max(r["in_bright"]["mean"], 1e-6) - 1.0)
-        d_ratios.append(c["in_dark"]["mean"] / max(r["in_dark"]["mean"], 1e-6) - 1.0)
-        tot_ratios.append(c["in_excursion"]["mean"] / max(r["in_excursion"]["mean"], 1e-6) - 1.0)
-        gt16_ratios.append((c["in_excursion"]["gt16_pct"] - r["in_excursion"]["gt16_pct"]) / max(r["in_excursion"]["gt16_pct"], 0.1))
-        pq_ratios.append(c["pq_rmse"] / max(r["pq_rmse"], 1e-6) - 1.0)
-        grad_ratios.append(c["gradient_rmse"] / max(r["gradient_rmse"], 1e-6) - 1.0)
+        over_scale += max(0.0, ct["calibrated_intensity"] / s_ref - 1.15)
+        b_tex.append(ct["in_bright"]["mean"] / max(rt["in_bright"]["mean"], 1e-6) - 1.0)
+        d_tex.append(ct["in_dark"]["mean"] / max(rt["in_dark"]["mean"], 1e-6) - 1.0)
+        tot_tex.append(ct["in_excursion"]["mean"] / max(rt["in_excursion"]["mean"], 1e-6) - 1.0)
+        gt16_tex.append((ct["in_excursion"]["gt16_pct"] - rt["in_excursion"]["gt16_pct"]) / max(rt["in_excursion"]["gt16_pct"], 0.1))
+        pq_tex.append(ct["pq_rmse"] / max(rt["pq_rmse"], 1e-6) - 1.0)
+        grad_tex.append(ct["gradient_rmse"] / max(rt["gradient_rmse"], 1e-6) - 1.0)
+        b_hf.append(ch["in_bright"]["mean"] / max(rh["in_bright"]["mean"], 1e-6) - 1.0)
+        d_hf.append(ch["in_dark"]["mean"] / max(rh["in_dark"]["mean"], 1e-6) - 1.0)
+        tot_hf.append(ch["in_excursion"]["mean"] / max(rh["in_excursion"]["mean"], 1e-6) - 1.0)
 
-    # Hard gates: no bright/dark regression > 2%, no clean-GT gradient RMSE regression > 3% (anti-staircasing!)
-    sign_reg = max(0.0, max(b_ratios) - 0.02) + max(0.0, max(d_ratios) - 0.02)
-    grad_reg = max(0.0, max(grad_ratios) - 0.03)
+    sign_reg_tex = max(0.0, max(b_tex) - 0.02) + max(0.0, max(d_tex) - 0.02)
+    sign_reg_hf = max(0.0, max(b_hf) - 0.03) + max(0.0, max(d_hf) - 0.03)
+    grad_reg = max(0.0, max(grad_tex) - 0.02)
 
-    # Gaming scenarios at 1.0x and 2.0x (mean GT excursion)
     gam_exc = []
     for sc in GAMING_SCENARIOS:
         for sk in ("1.0", "2.0"):
             c = sel_report[sc][sk][name]
-            r = sel_report[sc][sk]["prot_new_baseline"]
+            r = sel_report[sc][sk]["main_v99_baseline"]
             gam_exc.append(c["gt_excursion"]["mean"] / max(r["gt_excursion"]["mean"], 1e-4) - 1.0)
 
-    # Guard against global attenuation at nominal 1.0x (must keep >= 88% of prot_new texture sharpness!)
-    tex_ratio_1 = sel_report["real"]["1.0"][name]["tex_inbounds_sharp"] / max(sel_report["real"]["1.0"]["prot_new_baseline"]["tex_inbounds_sharp"], 1e-6)
-    atten_bad = max(0.0, 0.88 - tex_ratio_1)
-    hard_fail = cal_fail or (atten_bad > 0.0) or (over_scale > 0.0) or (sign_reg > 0.0) or (grad_reg > 0.0)
+    tex_ratio_1 = sel_report["real"]["1.0"][name]["tex_inbounds_sharp"] / max(sel_report["real"]["1.0"]["main_v99_baseline"]["tex_inbounds_sharp"], 1e-6)
+    atten_bad = max(0.0, 0.93 - tex_ratio_1)
+    hard_fail = cal_fail or (atten_bad > 0.0) or (over_scale > 0.0) or (sign_reg_tex > 0.0) or (sign_reg_hf > 0.0) or (grad_reg > 0.0)
 
     return (
         hard_fail,
-        round(sign_reg + 2.0 * grad_reg + 3.0 * atten_bad + 2.0 * over_scale, 4),
-        float(np.mean(tot_ratios))
-        + 0.35 * float(np.mean(gt16_ratios))
-        + 0.35 * float(np.mean(gam_exc))
-        + 0.60 * float(np.mean(pq_ratios))
-        + 0.60 * float(np.mean(grad_ratios)),
+        round(sign_reg_tex + sign_reg_hf + 2.0 * grad_reg + 3.0 * atten_bad + 2.0 * over_scale, 4),
+        0.55 * float(np.mean(tot_tex))
+        + 0.45 * float(np.mean(tot_hf))
+        + 0.30 * float(np.mean(gt16_tex))
+        + 0.30 * float(np.mean(gam_exc))
+        + 0.55 * float(np.mean(pq_tex))
+        + 0.55 * float(np.mean(grad_tex)),
     )
 
 
-def run_arm(arm_name, seed_inits, freeze_sharp, intensity_aware, pools, synth, val, ref_model, args):
+def run_arm(arm_name, seed_inits, freeze_sharp, intensity_aware, pools, synth, val, ref_model, main_model, args):
     shortlist = {}
     history = []
     ns = round(args.batch * args.synth_fraction)
@@ -1058,8 +1085,8 @@ def run_arm(arm_name, seed_inits, freeze_sharp, intensity_aware, pools, synth, v
                 s_batch = sample_synthetic(synth, rng, ns)
                 s_grid = sample_stratified_strengths(rng)
                 loss = (
-                    nr * sharpness_constrained_loss(m, a, ref_model, s_grid, synthetic=False)
-                    + ns * sharpness_constrained_loss(m, s_batch, ref_model, s_grid, synthetic=True)
+                    nr * sharpness_constrained_loss(m, a, ref_model, s_grid, synthetic=False, main_model=main_model)
+                    + ns * sharpness_constrained_loss(m, s_batch, ref_model, s_grid, synthetic=True, main_model=main_model)
                 ) / args.batch
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -1069,7 +1096,7 @@ def run_arm(arm_name, seed_inits, freeze_sharp, intensity_aware, pools, synth, v
             scheduler.step()
             m.eval()
             with torch.no_grad():
-                vl = float(sharpness_constrained_loss(m, val, ref_model, (0.5, 1.0, 1.5, 2.0), synthetic=False))
+                vl = float(sharpness_constrained_loss(m, val, ref_model, (0.5, 1.0, 1.5, 2.0), synthetic=False, main_model=main_model))
             if not math.isfinite(vl):
                 raise RuntimeError(f"nonfinite loss in {arm_name} seed {seed} epoch {ep + 1}")
             history.append(dict(arm=arm_name, init=init_kind, seed=seed, epoch=ep + 1, train_loss=total / args.steps, val_loss=vl))
@@ -1207,7 +1234,7 @@ def main():
         shortlist = {}
         history = []
         for arm_name, seed_inits, freeze_s, icond in arms:
-            sl, hist = run_arm(arm_name, seed_inits, freeze_s, icond, pools, synth, val, prot_new_m, args)
+            sl, hist = run_arm(arm_name, seed_inits, freeze_s, icond, pools, synth, val, prot_new_m, main_v99_m, args)
             shortlist.update(sl)
             history.extend(hist)
 
@@ -1257,6 +1284,7 @@ def main():
         print(f"Loaded {len(shortlist)} trained checkpoints from {bundle_path}", flush=True)
 
     candidates = {
+        "main_v99_baseline": main_v99_m,
         "prot_new_baseline": prot_new_m,
         "gaming_joint_baseline": gaming_joint_m,
     }
@@ -1265,14 +1293,15 @@ def main():
         cm.load_state_dict(state)
         candidates[cname] = cm.eval()
 
-    # Selection evaluation (real HDRIs + 7 gaming scenarios + TRUE calibrated matched-sharpness!)
+    # Selection evaluation (real HDRIs + 7 gaming scenarios + DUAL calibrated matched-sharpness vs Main v9.9!)
     print(f"Running selection evaluation across {len(candidates)} candidates...", flush=True)
     sel_report = evaluate_comprehensive(directory, selection, f, t, candidates, VAL_GAMING_SEED, 20, GAMING_SCENARIOS, (1.0, 2.0), include_fixed=False)
     gc.collect()
-    sel_matched = evaluate_calibrated_matched(directory, selection, f, t, candidates, "prot_new_baseline", (1.0, 2.0))
+    sel_matched_tex = evaluate_calibrated_matched(directory, selection, f, t, candidates, "main_v99_baseline", (1.0, 2.0), match_metric="tex_inbounds_sharp")
+    sel_matched_hf = evaluate_calibrated_matched(directory, selection, f, t, candidates, "main_v99_baseline", (1.0, 2.0), match_metric="hf_contrast_pct")
     gc.collect()
 
-    ranking = {n: rank_candidate(sel_report, sel_matched, n) for n in candidates}
+    ranking = {n: rank_candidate(sel_report, sel_matched_tex, sel_matched_hf, n) for n in candidates}
     arm_winners = {}
     for arm_name, _, _, _ in arms:
         names = [n for n in shortlist if n.startswith(arm_name + "-")]
@@ -1313,7 +1342,7 @@ def main():
         (out / f"{label}.hlsl").write_text(export_hlsl(cm, f"{label}:{key_name}"))
 
     # Free unselected candidate models before full unseen test & audits
-    del candidates, shortlist, sel_report, sel_matched, val_parity
+    del candidates, shortlist, sel_report, sel_matched_tex, sel_matched_hf, val_parity
     gc.collect()
 
     # Full unseen test & audits:
@@ -1325,8 +1354,9 @@ def main():
     gc.collect()
     audit_legacy = evaluate_comprehensive(directory, [], f, t, eval_models, AUDIT_LEGACY_SEED, 192, LEGACY_SCENARIOS, (1.0, 1.5, 2.0))
     gc.collect()
-    print("Running true calibrated matched-sharpness & temporal/monotonicity audits...", flush=True)
-    test_matched = evaluate_calibrated_matched(directory, test, f, t, eval_models, "prot_new_baseline", (1.0, 2.0))
+    print("Running dual true calibrated matched-sharpness (TexInB & Global HF) & temporal/monotonicity audits...", flush=True)
+    test_matched = evaluate_calibrated_matched(directory, test, f, t, eval_models, "main_v99_baseline", (1.0, 2.0), match_metric="tex_inbounds_sharp")
+    test_matched_hf = evaluate_calibrated_matched(directory, test, f, t, eval_models, "main_v99_baseline", (1.0, 2.0), match_metric="hf_contrast_pct")
     temporal_mono = evaluate_temporal_and_monotonicity(f, t, eval_models, seed=TEMPORAL_SEED)
     gc.collect()
 
@@ -1337,6 +1367,7 @@ def main():
         models=model_details,
         selection_ranking={k: list(v) for k, v in ranking.items()},
         test_matched_sharpness=test_matched,
+        test_matched_hf_contrast=test_matched_hf,
         temporal_and_monotonicity=temporal_mono,
         test_gaming=test_gaming,
         audit_gaming=audit_gaming,
@@ -1346,22 +1377,26 @@ def main():
     )
     (out / "validation.json").write_text(json.dumps(result, indent=2, allow_nan=False))
 
-    # Print crisp ablation summary
-    print("\n=== ABLATION SUMMARY (Matched Useful Texture Sharpness on Unseen Real HDRIs) ===", flush=True)
-    for sk in ("1.0", "2.0"):
-        print(f"\n--- Matched to prot_new @{sk}x ---")
-        ref = test_matched[sk]["prot_new_baseline"]
-        for nm in ("main_v99_baseline", "prot_new_baseline", "gaming_joint_baseline", "best_loss_prot", "best_icond_prot", "best_loss_joint", "best_icond_joint"):
-            c = test_matched[sk][nm]
-            pct = lambda a, b: (a / max(b, 1e-9) - 1.0) * 100.0
-            print(
-                f"  {nm:22s} (s={c['calibrated_intensity']:.3f}, conv={c.get('calibration_converged', True)}) | "
-                f"tot={c['in_excursion']['mean']:.3f}({pct(c['in_excursion']['mean'], ref['in_excursion']['mean']):+5.1f}%) "
-                f"bright={c['in_bright']['mean']:.3f}({pct(c['in_bright']['mean'], ref['in_bright']['mean']):+5.1f}%) "
-                f"dark={c['in_dark']['mean']:.3f}({pct(c['in_dark']['mean'], ref['in_dark']['mean']):+5.1f}%) | "
-                f">16={c['in_excursion']['gt16_pct']:.2f}% p99={c['in_excursion']['p99']:.1f} | pq={c['pq_rmse']:.5f} grad={c['gradient_rmse']:.5f}",
-                flush=True,
-            )
+    # Print crisp dual ablation summary
+    for label_t, tm_obj in [
+        ("Matched Mid-Contrast Texture Sharpness vs Main v9.9", test_matched),
+        ("Matched Global HF Contrast vs Main v9.9", test_matched_hf),
+    ]:
+        print(f"\n=== ABLATION SUMMARY ({label_t} on Unseen 24 Real HDRIs) ===", flush=True)
+        for sk in ("1.0", "2.0"):
+            print(f"\n--- Matched to Main v9.9 @{sk}x ---")
+            ref = tm_obj[sk]["main_v99_baseline"]
+            for nm in ("main_v99_baseline", "prot_new_baseline", "gaming_joint_baseline", "best_loss_prot", "best_icond_prot", "best_loss_joint", "best_icond_joint"):
+                c = tm_obj[sk][nm]
+                pct = lambda a, b: (a / max(b, 1e-9) - 1.0) * 100.0
+                print(
+                    f"  {nm:22s} (s={c['calibrated_intensity']:.3f}, conv={c.get('calibration_converged', True)}) | "
+                    f"tot={c['in_excursion']['mean']:.3f}({pct(c['in_excursion']['mean'], ref['in_excursion']['mean']):+5.1f}%) "
+                    f"bright={c['in_bright']['mean']:.3f}({pct(c['in_bright']['mean'], ref['in_bright']['mean']):+5.1f}%) "
+                    f"dark={c['in_dark']['mean']:.3f}({pct(c['in_dark']['mean'], ref['in_dark']['mean']):+5.1f}%) | "
+                    f">16={c['in_excursion']['gt16_pct']:.2f}% p99={c['in_excursion']['p99']:.1f} | pq={c['pq_rmse']:.5f} grad={c['gradient_rmse']:.5f}",
+                    flush=True,
+                )
 
 
 if __name__ == "__main__":

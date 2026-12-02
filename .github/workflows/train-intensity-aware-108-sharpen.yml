@@ -86,20 +86,24 @@ jobs:
           from pathlib import Path
           p = Path('dataset/intensity_aware_108_results')
           d = json.loads((p / 'validation.json').read_text())
-          tm = d['test_matched_sharpness']
           mono = d['temporal_and_monotonicity']
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-              f.write('## Sharpness-Constrained, Intensity-Aware 108-MAC Ablation Suite (Run 2)\n\n')
+              f.write('## Sharpness-Constrained, Intensity-Aware 108-MAC Ablation Suite (Run 3)\n\n')
               f.write(f"Overall selection winner: `{d['overall_winner']}` | Arm winners: `{d['arm_winners']}`\n\n")
-              for sk in ('1.0', '2.0'):
-                  f.write(f'### True Calibrated Matched Useful Texture Sharpness (Real 24-HDRI, matched to prot_new @{sk}x)\n\n')
-                  f.write('| Model | Calib `s` | Conv | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Grad RMSE | Flicker (1.5x) | Mono Viol % |\n|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
-                  for nm in ('main_v99_baseline', 'prot_new_baseline', 'gaming_joint_baseline', 'best_loss_prot', 'best_icond_prot', 'best_loss_joint', 'best_icond_joint'):
-                      c = tm[sk][nm]
-                      mo = mono[nm]
-                      conv = 'yes' if c.get('calibration_converged', True) else 'NO'
-                      f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {conv} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {c['gradient_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
-                  f.write('\n')
+              for title, key in [
+                  ('Matched Mid-Contrast Texture Sharpness (vs Main v9.9)', 'test_matched_sharpness'),
+                  ('Matched Global HF Contrast (vs Main v9.9)', 'test_matched_hf_contrast'),
+              ]:
+                  tm = d[key]
+                  for sk in ('1.0', '2.0'):
+                      f.write(f'### {title} @{sk}x (Unseen 24 Real HDRIs)\n\n')
+                      f.write('| Model | Calib `s` | Conv | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Grad RMSE | Flicker (1.5x) | Mono Viol % |\n|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
+                      for nm in ('main_v99_baseline', 'prot_new_baseline', 'gaming_joint_baseline', 'best_loss_prot', 'best_icond_prot', 'best_loss_joint', 'best_icond_joint'):
+                          c = tm[sk][nm]
+                          mo = mono[nm]
+                          conv = 'yes' if c.get('calibration_converged', True) else 'NO'
+                          f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {conv} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {c['gradient_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
+                      f.write('\n')
           for path in sorted(p.glob('*.hlsl')):
               print('=== ' + path.name + ' ===')
               print(path.read_text())
