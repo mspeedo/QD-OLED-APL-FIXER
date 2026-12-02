@@ -1,0 +1,110 @@
+# Differentiable optimization + pretrained AlexNet perceptual evaluation of analytical soft-knee HDR sharpener constants
+name: Optimize analytical soft-knee HDR sharpener constants (120 HDRIs + AlexNet LPIPS)
+on:
+  pull_request:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/optimize-analytical-softknee.yml'
+      - 'tools/hdr_cnn_trainer/optimize_analytical_softknee.py'
+  push:
+    branches:
+      - test/hdr-cnn-adaptive-anti-halo
+    paths:
+      - '.github/workflows/optimize-analytical-softknee.yml'
+      - 'tools/hdr_cnn_trainer/optimize_analytical_softknee.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: optimize-analytical-softknee-branch
+  cancel-in-progress: false
+jobs:
+  optimize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify 9-scenario, AlexNet LPIPS, MonoV & HLSL parity self-test
+        run: |
+          python -m pip install numpy opencv-python-headless OpenEXR
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile optimize_analytical_softknee.py train_gaming_108_sharpen.py train_dual_branch_108_sharpen.py train_consolidated_sharpen.py prepare_consolidated_120.py
+          python optimize_analytical_softknee.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Restore verified 80-HDRI extension
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v2
+          fail-on-cache-miss: true
+      - name: Verify and merge source-disjoint corpora
+        run: python prepare_consolidated_120.py merge
+      - name: Run 3-arm differentiable constant optimization & AlexNet perceptual evaluation
+        run: |
+          python optimize_analytical_softknee.py --stage1-steps 160 --stage2-steps 80 --batch-s1 48 --batch-s2 16 --lr 0.04 --seed 42
+      - name: Publish analytical soft-knee optimization summary
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path('dataset/analytical_sk_opt_results')
+          d = json.loads((p / 'validation.json').read_text())
+          meta = d['meta']
+          order = ('main_v99', 'ask_hand_att25', 'ask_hand_att95', 'opt_ask_const', 'opt_ask_hl_split', 'opt_ask_inb_knee')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('## Neural-Optimized Analytical Soft-Knee Constants (120 HDRIs + AlexNet LPIPS)\n\n')
+              f.write(f"**Overall Winner:** `{d['overall_winner']}`\n\n")
+              for title, key in (
+                  ('Unseen 24 Real 4K Test HDRIs', 'unseen_24_hdri'),
+                  ('8x-SSAA Curved & Diagonal Anti-Aliased Silhouettes', 'curved_aa_silhouettes'),
+              ):
+                  for sk in ('1.0', '2.0'):
+                      f.write(f'### {title} @ Slider {sk}x\n\n')
+                      f.write('| Model | Alex LPIPS | SSIM | PQ RMSE | Grad RMSE | HF% | Tex2D | DkE GT | BrS GT | Ex p99 | >16% | Flk1.5 | MonoV |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
+                      for nm in order:
+                          r = d[key][sk][nm]
+                          m = meta[nm]
+                          f.write(f"| `{nm}` | {r['alex_lpips']:.4f} | {r['ssim']:.4f} | {r['pq_rmse']:.5f} | {r['grad_rmse']:.5f} | {r['hf_pct']:.1f}% | {r['tex2d']:.2f} | {r['dke_gt_rmse']:.5f} | {r['brs_gt_rmse']:.5f} | {r['ex_in_p99']:.1f} | {r['ex_in_gt16_pct']:.2f}% | {m['temporal_flicker_15x']:.3f} | {m['monotonicity_violation_pct']:.2f}% |\n")
+                      f.write('\n')
+              f.write('### Optimized Constants\n\n```json\n')
+              f.write(json.dumps({k: v['constants'] for k, v in d['arm_winners'].items()}, indent=2))
+              f.write('\n```\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print('=== ' + path.name + ' ===')
+              print(path.read_text())
+          PY
+      - name: Upload optimized analytical soft-knee constants and validation JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analytical-softknee-opt-results
+          path: |
+            tools/hdr_cnn_trainer/dataset/analytical_sk_opt_results/
+          if-no-files-found: warn
+          retention-days: 30
