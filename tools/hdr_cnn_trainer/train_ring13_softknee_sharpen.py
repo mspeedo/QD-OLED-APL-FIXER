@@ -1126,8 +1126,8 @@ def self_test():
 
     # 1. Zero GT leakage & exact D4 dihedral invariance (all 8 rotations & flips) on 5x5 patches!
     x = torch.rand(4, 10, 10)
-    y1 = torch.rand(4, 8, 8)
-    y2 = torch.rand(4, 8, 8)
+    y1 = torch.rand(4, 1, 8, 8)
+    y2 = torch.rand(4, 1, 8, 8)
     r1 = extract_ring4_flat(x)
     a1 = training_rows_ring13(f, t, x, y1)
     a2 = training_rows_ring13(f, t, x, y2)
@@ -1142,9 +1142,6 @@ def self_test():
         assert float((extract_ring4_flat(flp) - ref_feat).abs().max()) < 1e-6, f"D4 flip+rot90({k}) failed!"
 
     # 2. Exact hardware bilinear (±1.5px, ±1.5px) verification using grid_sample (align_corners=False)
-    coords = torch.tensor([[
-        [-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]
-    ]], dtype=torch.float32)  # pixel offsets from center (2, 2) of 5x5 -> pixel coords (0.5,0.5), (3.5,0.5), etc.
     grid = torch.zeros(1, 1, 4, 2)
     for j, (dx, dy) in enumerate(((-1.5, -1.5), (1.5, -1.5), (-1.5, 1.5), (1.5, 1.5))):
         px_x = 2.0 + dx
@@ -1169,11 +1166,12 @@ def self_test():
         err = check_export_parity(m, a_test)
         assert err < 3e-6, f"Export parity error too high (use_f13={use_f13}): {err}"
         # Strict monotonicity test across 0.25..3.0
-        prev = m.delta(a_test, 0.25).abs()
-        for s in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0):
-            cur = m.delta(a_test, s).abs()
-            assert float((prev - cur).clamp_min(0.0).max()) < 1e-6, f"Monotonicity violated at s={s}!"
-            prev = cur
+        with torch.no_grad():
+            prev = m.delta(a_test, 0.25).abs()
+            for s in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0):
+                cur = m.delta(a_test, s).abs()
+                assert float((prev - cur).clamp_min(0.0).max()) < 1e-6, f"Monotonicity violated at s={s}!"
+                prev = cur
         # Loss + backward check
         loss = ring13_softknee_loss(m, a_test, r3, main_m, (0.5, 1.0, 2.0), synthetic=True)
         assert math.isfinite(float(loss)), f"Non-finite loss: {loss}"
