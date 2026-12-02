@@ -27,7 +27,6 @@ SCENARIOS = dg13.SCENARIOS
 SYNTH_WEIGHTS = np.array([0.28, 0.24, 0.24, 0.08, 0.08, 0.08])
 CORPUS_MANIFEST = dg13.CORPUS_MANIFEST
 TRAIN_STRENGTHS = (0.5, 1.0, 1.5, 2.0)
-PROT13_WARMSTART = json.loads(Path(__file__).with_name("prot13_dualgate_warmstart.json").read_text())
 
 
 def extract_16_2d(x):
@@ -121,7 +120,7 @@ class Fast13DualGate(nn.Module):
     def warm_start(self, init_seed=42, pure_prot13_baseline=False):
         gen = torch.Generator().manual_seed(init_seed + 1313)
         w = base.WEIGHTS
-        pw = PROT13_WARMSTART
+        pw = dg13.PROT_WARMSTART
         with torch.no_grad():
             # Branch A: Fast13 sharpening.
             self.l1.weight.zero_()
@@ -147,21 +146,27 @@ class Fast13DualGate(nn.Module):
                     self.l1.bias[4:].uniform_(-0.05, 0.05, generator=gen)
                     self.a1.weight[4:].fill_(0.15)
                     self.l2.weight[:, 4:].uniform_(-0.08, 0.08, generator=gen)
-                # Wake dead s.y row with mixed weights while keeping raw.weight[0, 1] small!
                 self.l2.weight[1, :4].uniform_(-0.35, 0.55, generator=gen)
                 self.l2.bias[1].fill_(0.05)
                 self.a2.weight[1].fill_(0.10)
                 self.raw.weight[0, 1].fill_(0.0)
 
-            # Branch B: exact warm start from prot13_dualgate-s42-e40 (run 46756515053)
-            self.prot0.weight.copy_(torch.tensor(pw["w_p0"], dtype=torch.float32).T)
-            self.prot0.bias.copy_(torch.tensor(pw["b_p0"], dtype=torch.float32))
-            self.prot1.weight.copy_(torch.tensor(pw["w_p1"], dtype=torch.float32).T)
-            self.prot1.bias.copy_(torch.tensor(pw["b_p1"], dtype=torch.float32))
-            self.g_in.weight.copy_(torch.tensor(pw["w_gi"], dtype=torch.float32).reshape(1, 8))
-            self.g_in.bias.fill_(float(pw["b_gi"]))
-            self.g_out.weight.copy_(torch.tensor(pw["w_go"], dtype=torch.float32).reshape(1, 8))
-            self.g_out.bias.fill_(float(pw["b_go"]))
+            # Branch B: leak-free warm start from prot_only-s43-e16 (run 46748952583) + fresh prot1 neurons
+            self.prot0.weight.zero_()
+            self.prot0.weight[:, :12].copy_(torch.tensor(pw["w1"], dtype=torch.float32).T)
+            self.prot0.bias.copy_(torch.tensor(pw["b1"], dtype=torch.float32))
+
+            self.prot1.weight.uniform_(-0.12, 0.12, generator=gen)
+            self.prot1.bias.fill_(-0.08)
+
+            w2 = torch.tensor(pw["w2"], dtype=torch.float32)
+            self.g_in.weight.zero_()
+            self.g_in.weight[0, :4].copy_(w2)
+            self.g_in.bias.fill_(float(pw["b2"]))
+
+            self.g_out.weight.zero_()
+            self.g_out.weight[0, :4].copy_(w2)
+            self.g_out.bias.fill_(float(pw["b2"]))
 
     def sharp_params(self):
         return (
@@ -450,7 +455,8 @@ def parity(model, a):
     go = linear(p, model.g_out)[:, 0].clamp(0.0, 1.0)
 
     raw, log_in, log_out = model.heads(a)
-    cp, lo, hi = a[:, base.P], a[:, base.L], a[:, base.H]
+    cp = a[:, base.P]
+    lo, hi = dg13.input_bounds_from_a(a)
     d15_hlsl = gi * torch.maximum(torch.minimum(r * 0.33, hi - cp), lo - cp) + go * (
         r * 0.33 - torch.maximum(torch.minimum(r * 0.33, hi - cp), lo - cp)
     )
@@ -761,7 +767,7 @@ def main():
 
     result = dict(
         teacher=base.TEACHER,
-        prot13_warmstart=dict(source_run=PROT13_WARMSTART["source_run"], checkpoint=PROT13_WARMSTART["checkpoint"]),
+        prot_warmstart=dict(source_run=dg13.PROT_WARMSTART["source_run"], checkpoint=dg13.PROT_WARMSTART["checkpoint"]),
         frozen_shader_commit=base.WEIGHTS["shader_commit"],
         data_manifest_sha256=manifest_sha,
         training_sources=[e["id"] for e in train],

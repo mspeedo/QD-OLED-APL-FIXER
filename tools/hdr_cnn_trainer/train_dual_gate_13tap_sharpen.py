@@ -64,17 +64,36 @@ F13_END = 30
 NAMES_16 = base.NAMES + ["avgOuterDiff", "outerRange", "outerShoulder", "centerPos"]
 
 
-def extract_outer4_flat(x, lo_flat, hi_flat):
-    """Extract 4 D4-invariant 13-tap outer-ring & rank features aligned to rows_for (2:-2, 2:-2)."""
-    p4 = x[:, 2:-2, 2:-2]
+def input_bounds_from_a(a):
+    """Exact input-only 3x3 bounds (lo_x, hi_x) from input features a[:, :10] — zero GT leakage."""
+    p = a[:, base.P]
+    lo_x = p + torch.minimum(torch.minimum(a[:, 4], a[:, 6]), torch.zeros_like(p)) * 0.125
+    hi_x = a[:, 9]
+    return lo_x, hi_x
+
+
+def extract_outer4_flat(x):
+    """Extract 4 D4-invariant 13-tap outer-ring & rank features strictly from input x (2:-2, 2:-2)."""
+    p0 = x[:, 1:-3, 1:-3]
     p1 = x[:, 1:-3, 2:-2]
-    p7 = x[:, 3:-1, 2:-2]
+    p2 = x[:, 1:-3, 3:-1]
     p3 = x[:, 2:-2, 1:-3]
+    p4 = x[:, 2:-2, 2:-2]
     p5 = x[:, 2:-2, 3:-1]
+    p6 = x[:, 3:-1, 1:-3]
+    p7 = x[:, 3:-1, 2:-2]
+    p8 = x[:, 3:-1, 3:-1]
     pN2 = x[:, 0:-4, 2:-2]
     pS2 = x[:, 4:,   2:-2]
     pW2 = x[:, 2:-2, 0:-4]
     pE2 = x[:, 2:-2, 4:]
+
+    max_c = torch.maximum(torch.maximum(p1, p7), torch.maximum(p3, p5))
+    min_c = torch.minimum(torch.minimum(p1, p7), torch.minimum(p3, p5))
+    max_d = torch.maximum(torch.maximum(p0, p2), torch.maximum(p6, p8))
+    min_d = torch.minimum(torch.minimum(p0, p2), torch.minimum(p6, p8))
+    hi_x = torch.maximum(torch.maximum(max_c, max_d), p4)
+    lo_x = torch.minimum(torch.minimum(min_c, min_d), p4)
 
     avg_outer = (0.25 * ((pN2 + pS2) + (pW2 + pE2)) - p4) * 8.0
     max_outer = torch.maximum(torch.maximum(pN2, pS2), torch.maximum(pW2, pE2))
@@ -84,12 +103,10 @@ def extract_outer4_flat(x, lo_flat, hi_flat):
         0.25 * ((pN2 - p1).abs() + (pS2 - p7).abs() + (pW2 - p3).abs() + (pE2 - p5).abs())
     ) * 8.0
 
-    p4_f = p4.reshape(-1)
-    # Smooth rank in [0, 1]: exact 0.5 on flat patches, 0 at lo, 1 at hi on edges.
-    center_pos = ((p4_f - lo_flat) + 0.5e-4) / ((hi_flat - lo_flat) + 1e-4)
-    center_pos = center_pos.clamp(0.0, 1.0)
+    # Smooth rank in [0, 1] strictly from input 3x3 bounds (lo_x, hi_x).
+    center_pos = (((p4 - lo_x) + 0.5e-4) / ((hi_x - lo_x) + 1e-4)).clamp(0.0, 1.0)
     return torch.stack(
-        (avg_outer.reshape(-1), outer_range.reshape(-1), outer_shoulder.reshape(-1), center_pos),
+        (avg_outer.reshape(-1), outer_range.reshape(-1), outer_shoulder.reshape(-1), center_pos.reshape(-1)),
         dim=1,
     )
 
@@ -97,7 +114,7 @@ def extract_outer4_flat(x, lo_flat, hi_flat):
 @torch.no_grad()
 def training_rows_13tap(frozen, retention, x, y):
     a = base.training_rows(frozen, retention, x, y)
-    extra4 = extract_outer4_flat(x, a[:, base.L], a[:, base.H])
+    extra4 = extract_outer4_flat(x)
     return torch.cat((a, extra4), dim=1)
 
 
@@ -270,14 +287,14 @@ class DualGate13Tap(nn.Module):
 
     def apply(self, a, strength):
         raw, log_in, log_out = self.heads(a)
-        p, lo, hi = a[:, base.P], a[:, base.L], a[:, base.H]
-        return apply_dualgate(p, lo, hi, raw, log_in, log_out, strength)
+        lo_x, hi_x = input_bounds_from_a(a)
+        return apply_dualgate(a[:, base.P], lo_x, hi_x, raw, log_in, log_out, strength)
 
 
-def apply_dualgate(p, lo, hi, raw, log_in, log_out, strength):
-    """Apply sharpenIntensity BEFORE bounded/excursion split -> guaranteed zero halo when g_out==0."""
+def apply_dualgate(p, lo_x, hi_x, raw, log_in, log_out, strength):
+    """Apply sharpenIntensity BEFORE bounded/excursion split using INPUT-ONLY bounds (lo_x, hi_x)."""
     d_raw = raw.clamp(-0.5, 0.5) * (0.22 * strength)
-    bounded = torch.maximum(torch.minimum(d_raw, hi - p), lo - p)
+    bounded = torch.maximum(torch.minimum(d_raw, hi_x - p), lo_x - p)
     exc = d_raw - bounded
     delta = log_in.clamp(0.0, 1.0) * bounded + log_out.clamp(0.0, 1.0) * exc
     guard = torch.where(delta > 0.0, (p * 32.0).clamp(0.0, 1.0), torch.ones_like(p))
@@ -294,13 +311,14 @@ def dual_gate_loss(m, a, t, improve, synthetic=False):
     gi = log_in.clamp(0.0, 1.0)
     go = log_out.clamp(0.0, 1.0)
     target_raw = a[:, base.D] / 0.22
-    p, y, lo, hi = [a[:, i] for i in (base.P, base.Y, base.L, base.H)]
+    p, y, lo_ref, hi_ref = [a[:, i] for i in (base.P, base.Y, base.L, base.H)]
+    lo_x, hi_x = input_bounds_from_a(a)
     target = a[:, base.T]
     with torch.no_grad():
         g_teacher = t(a)
 
     e0 = (p - y).abs()
-    ex0 = base.excursion(p, lo, hi)
+    ex0 = base.excursion(p, lo_ref, hi_ref)
     edge = (a[:, base.CLASS] == 6)
     rare = edge | (a[:, base.CLASS] == 7)
     spike = (a[:, base.CLASS] == 2)
@@ -316,14 +334,14 @@ def dual_gate_loss(m, a, t, improve, synthetic=False):
         imitate = 0.0
         ref_gain = 0.0
         for s in base.STRENGTHS:
-            z = apply_dualgate(p, lo, hi, raw, log_in, log_out, s)
+            z = apply_dualgate(p, lo_x, hi_x, raw, log_in, log_out, s)
             zt = base.output(p, target, s)
-            allowed = torch.maximum(ex0, base.excursion(zt, lo, hi))
-            extra = (base.excursion(z, lo, hi) - allowed).clamp_min(0.0)
+            allowed = torch.maximum(ex0, base.excursion(zt, lo_ref, hi_ref))
+            extra = (base.excursion(z, lo_ref, hi_ref) - allowed).clamp_min(0.0)
             protect = protect + (extra / (0.005 * s)).square() * (1.0 + 3.0 * rare + 2.0 * spike)
 
-            added = (base.excursion(z, lo, hi) - ex0).clamp_min(0.0)
-            tadded = (base.excursion(zt, lo, hi) - ex0).clamp_min(0.0)
+            added = (base.excursion(z, lo_ref, hi_ref) - ex0).clamp_min(0.0)
+            tadded = (base.excursion(zt, lo_ref, hi_ref) - ex0).clamp_min(0.0)
             edge_extra = (added - tadded).clamp_min(0.0)
             tail_extra = (added - torch.maximum(tadded, torch.full_like(added, base.CODE * 0.5))).clamp_min(0.0)
             protect = protect + edge * (4.0 * (edge_extra / (0.002 * s)).square() + 2.0 * (tail_extra / base.CODE).square())
@@ -337,9 +355,9 @@ def dual_gate_loss(m, a, t, improve, synthetic=False):
                 ref_gain = ref_gain + huber((z - y) / (0.012 * s))
 
         # High-intensity 2.0x safety anchor on real strong edges & spikes: keep g_out zero!
-        z2 = apply_dualgate(p, lo, hi, raw, log_in, log_out, 2.0)
+        z2 = apply_dualgate(p, lo_x, hi_x, raw, log_in, log_out, 2.0)
         zt2 = base.output(p, target, 2.0)
-        extra2 = (base.excursion(z2, lo, hi) - torch.maximum(ex0, base.excursion(zt2, lo, hi))).clamp_min(0.0)
+        extra2 = (base.excursion(z2, lo_ref, hi_ref) - torch.maximum(ex0, base.excursion(zt2, lo_ref, hi_ref))).clamp_min(0.0)
         protect2 = (extra2 / 0.010).square() * (1.0 + 3.0 * rare + 2.0 * spike)
 
         # Anchor g_out closely to teacher on real strong edges; keep g_in anchored softly so it can stay crisp in-bounds!
@@ -366,19 +384,16 @@ def dual_gate_loss(m, a, t, improve, synthetic=False):
     with torch.no_grad():
         zt1 = base.output(p, target, 1.0)
         tamp1 = ((zt1 - y).abs() - e0).clamp_min(0.0)
-        tadded1 = (base.excursion(zt1, lo, hi) - ex0).clamp_min(0.0)
+        tadded1 = (base.excursion(zt1, lo_ref, hi_ref) - ex0).clamp_min(0.0)
         teacher_harm = (tamp1 > 0.25 * base.CODE) | (tadded1 > 0.25 * base.CODE)
         # Check whether in-bounds sharpening alone (g_in=1, g_out=0) harms this pixel (e.g., 1px dark wire / firefly)
-        zb1 = apply_dualgate(p, lo, hi, target_raw, torch.ones_like(p), torch.zeros_like(p), 1.0)
+        zb1 = apply_dualgate(p, lo_x, hi_x, target_raw, torch.ones_like(p), torch.zeros_like(p), 1.0)
         inbounds_harm = ((zb1 - y).abs() - e0) > 0.25 * base.CODE
 
     safe_mask = (~teacher_harm).float()
     harm_mask = teacher_harm.float()
     inbounds_harm_mask = (teacher_harm & inbounds_harm).float()
 
-    # Always push g_out cleanly below zero on teacher-harm pixels (eliminates halos at ANY intensity!)
-    # Push g_in below zero ONLY where even in-bounds sharpening harms (fireflies / 1px thin aliasing),
-    # freeing g_in to keep true silhouette transitions crisp!
     harm_zero = (
         1.4 * harm_mask * (log_out + 0.020).clamp_min(0.0).square()
         + 1.0 * inbounds_harm_mask * (log_in + 0.015).clamp_min(0.0).square()
@@ -387,12 +402,12 @@ def dual_gate_loss(m, a, t, improve, synthetic=False):
     extra = 0.0
     clean_preserve = 0.0
     for s in TRAIN_STRENGTHS:
-        z = apply_dualgate(p, lo, hi, raw, log_in, log_out, s)
+        z = apply_dualgate(p, lo_x, hi_x, raw, log_in, log_out, s)
         zt = base.output(p, target, s)
         amp = ((z - y).abs() - e0).clamp_min(0.0)
         tamp = ((zt - y).abs() - e0).clamp_min(0.0)
-        added = (base.excursion(z, lo, hi) - ex0).clamp_min(0.0)
-        tadded = (base.excursion(zt, lo, hi) - ex0).clamp_min(0.0)
+        added = (base.excursion(z, lo_ref, hi_ref) - ex0).clamp_min(0.0)
+        tadded = (base.excursion(zt, lo_ref, hi_ref) - ex0).clamp_min(0.0)
 
         ae = (amp - tamp).clamp_min(0.0)
         xe = (added - tadded).clamp_min(0.0)
@@ -431,19 +446,20 @@ def evaluate_13tap(directory, entries, frozen, retention, models, seed, syntheti
         for start in range(0, len(dataset[0]), 16):
             x, y = base.batch(dataset, slice(start, start + 16), torch.device("cpu"))
             a0, *_ = base.prev.rows_for(frozen, x, y, 1.0, scenario)
-            extra4 = extract_outer4_flat(x, a0[:, base.L], a0[:, base.H])
+            extra4 = extract_outer4_flat(x)
             a_ext = torch.cat((a0, torch.zeros((len(a0), 1), dtype=a0.dtype), extra4), dim=1)
+            lo_x, hi_x = input_bounds_from_a(a_ext)
             rteacher = a0[:, base.D] / 0.22 * retention(a0)
             heads_cache = {name: m.heads(a_ext) for name, m in models.items()}
 
             for strength in strengths:
                 a, strong, broad, recover = base.prev.rows_for(frozen, x, y, strength, scenario)
                 flags = torch.stack((strong, broad, recover), 1)
-                p, lo, hi = a[:, base.P], a[:, base.L], a[:, base.H]
+                p = a[:, base.P]
                 zt = base.output(p, rteacher, strength)
                 results = {"input": p, "fixed": a[:, base.FIX], "two_network": zt}
                 for name, (raw, log_in, log_out) in heads_cache.items():
-                    results[name] = apply_dualgate(p, lo, hi, raw, log_in, log_out, strength)
+                    results[name] = apply_dualgate(p, lo_x, hi_x, raw, log_in, log_out, strength)
                 for name, z in results.items():
                     v = base.prev.metric_values(a, flags, z)
                     er = (z - a[:, base.Y]).reshape(len(x), y.shape[-2] - 2, y.shape[-1] - 2)
@@ -565,7 +581,8 @@ def parity(model, a):
     go = linear(p, model.g_out)[:, 0].clamp(0.0, 1.0)
 
     raw, log_in, log_out = model.heads(a)
-    cp, lo, hi = a[:, base.P], a[:, base.L], a[:, base.H]
+    cp = a[:, base.P]
+    lo, hi = input_bounds_from_a(a)
     d15_hlsl = gi * torch.maximum(torch.minimum(r * 0.33, hi - cp), lo - cp) + go * (r * 0.33 - torch.maximum(torch.minimum(r * 0.33, hi - cp), lo - cp))
     d15_ref = log_in.clamp(0, 1) * torch.maximum(torch.minimum(raw.clamp(-0.5, 0.5) * 0.33, hi - cp), lo - cp) + log_out.clamp(0, 1) * (raw.clamp(-0.5, 0.5) * 0.33 - torch.maximum(torch.minimum(raw.clamp(-0.5, 0.5) * 0.33, hi - cp), lo - cp))
     return dict(
@@ -589,16 +606,19 @@ def self_test():
                 with torch.no_grad():
                     # Verify exact spatial alignment with rows_for!
                     assert float((x[:, 2:-2, 2:-2].reshape(-1) - a[:, base.P]).abs().max()) < 1e-7
+                    # Verify ZERO ground-truth leakage: zeroing y MUST produce identical inference output!
+                    a_zero_y = training_rows_13tap(f, t, x, torch.zeros_like(y))
+                    assert float((m.apply(a, 1.5) - m.apply(a_zero_y, 1.5)).abs().max()) < 1e-7
                     # Verify exact epoch-0 raw parity with Fast9 (even when wake_dead_sy=True)!
                     raw, li, lo_g = m.heads(a)
                     assert float((raw.clamp(-0.5, 0.5) - a[:, base.D] / 0.22).abs().max()) < 1e-6
                     # Verify g_in == g_out at epoch 0!
                     assert float((li.clamp(0, 1) - lo_g.clamp(0, 1)).abs().max()) < 1e-6
-                    # Verify zero excursion invariant when g_out == 0 even at 2.5x intensity!
-                    z_zero_out = apply_dualgate(a[:, base.P], a[:, base.L], a[:, base.H], raw, torch.ones_like(raw), torch.zeros_like(raw), 2.5)
-                    ex_in = base.excursion(a[:, base.P], a[:, base.L], a[:, base.H])
-                    ex_out = base.excursion(z_zero_out, a[:, base.L], a[:, base.H])
-                    assert float((ex_out - ex_in).clamp_min(0.0).max()) < 1e-6
+                    # Verify zero input-neighborhood excursion invariant when g_out == 0 even at 2.5x intensity!
+                    lo_x, hi_x = input_bounds_from_a(a)
+                    z_zero_out = apply_dualgate(a[:, base.P], lo_x, hi_x, raw, torch.ones_like(raw), torch.zeros_like(raw), 2.5)
+                    ex_out = base.excursion(z_zero_out, lo_x, hi_x)
+                    assert float(ex_out.max()) < 1e-6
                     # Verify exact D4 90-degree rotation + flip invariance!
                     xr, yr = torch.rot90(x, 1, (-2, -1)), torch.rot90(y, 1, (-2, -1))
                     ar = training_rows_13tap(f, t, xr, yr)

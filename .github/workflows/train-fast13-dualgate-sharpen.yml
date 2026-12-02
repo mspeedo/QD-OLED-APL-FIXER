@@ -6,7 +6,7 @@ on:
     paths:
       - '.github/workflows/train-fast13-dualgate-sharpen.yml'
       - 'tools/hdr_cnn_trainer/train_fast13_dualgate_sharpen.py'
-      - 'tools/hdr_cnn_trainer/prot13_dualgate_warmstart.json'
+      - 'tools/hdr_cnn_trainer/train_dual_gate_13tap_sharpen.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -98,6 +98,5 @@ jobs:
             tools/hdr_cnn_trainer/dataset/adaptive_halo/manifest.json
             tools/hdr_cnn_trainer/adaptive_halo_frozen_fast9.json
             tools/hdr_cnn_trainer/consolidation_teacher.json
-            tools/hdr_cnn_trainer/prot13_dualgate_warmstart.json
           if-no-files-found: error
           retention-days: 30
