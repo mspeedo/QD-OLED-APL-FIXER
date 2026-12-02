@@ -1,0 +1,97 @@
+name: Train sharpness-constrained intensity-aware 108-MAC HDR protection (ablation suite)
+on:
+  push:
+    branches:
+      - test/hdr-cnn-intensity-aware-protection
+    paths:
+      - '.github/workflows/train-intensity-aware-108-sharpen.yml'
+      - 'tools/hdr_cnn_trainer/train_intensity_aware_108_sharpen.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: intensity-aware-108-sharpen-branch
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '4'
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        working-directory: tools/hdr_cnn_trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and verify zero-leakage & VS-fold parity self-test
+        run: |
+          python -m pip install numpy opencv-python-headless OpenEXR
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m py_compile train_intensity_aware_108_sharpen.py train_gaming_108_sharpen.py train_dual_branch_108_sharpen.py train_consolidated_sharpen.py prepare_consolidated_120.py
+          python train_adaptive_halo.py --self-test
+          python train_intensity_aware_108_sharpen.py --self-test
+      - name: Restore exact V1 prepared HDRI dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/adaptive_halo
+          key: adaptive-halo-polyhaven-40-4k-seed42-v1
+          fail-on-cache-miss: true
+      - name: Verify original HDRI manifest
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('dataset/adaptive_halo/manifest.json')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='c68dab5a2c0e381b782fe4291f1f877146fc41e7beae640ca4a7faaee51fad7d'
+          PY
+      - name: Restore verified 80-HDRI extension
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/hdr_cnn_trainer/dataset/consolidated_extension_80
+          key: consolidated-extension-80-4k-seed1042-v2
+          fail-on-cache-miss: true
+      - name: Verify and merge source-disjoint corpora
+        run: python prepare_consolidated_120.py merge
+      - name: Run 4-arm sharpness-constrained intensity-aware ablation suite
+        run: |
+          python train_intensity_aware_108_sharpen.py --epochs 100 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+      - name: Publish ablation & matched-sharpness summary
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path('dataset/intensity_aware_108_results')
+          d = json.loads((p / 'validation.json').read_text())
+          tm = d['test_matched_sharpness']
+          mono = d['temporal_and_monotonicity']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('## Sharpness-Constrained, Intensity-Aware 108-MAC Ablation Suite\n\n')
+              f.write(f"Overall selection winner: `{d['overall_winner']}` | Arm winners: `{d['arm_winners']}`\n\n")
+              for sk in ('1.0', '2.0'):
+                  f.write(f'### True Calibrated Matched Useful Texture Sharpness (Real 24-HDRI, matched to prot_new @{sk}x)\n\n')
+                  f.write('| Model | Calib `s` | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Temporal Flicker (1.5x) | Mono Viol % |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
+                  for nm in ('main_v99_baseline', 'prot_new_baseline', 'gaming_joint_baseline', 'best_loss_prot', 'best_icond_prot', 'best_loss_joint', 'best_icond_joint'):
+                      c = tm[sk][nm]
+                      mo = mono[nm]
+                      f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
+                  f.write('\n')
+          for path in sorted(p.glob('*.hlsl')):
+              print('=== ' + path.name + ' ===')
+              print(path.read_text())
+          PY
+      - name: Upload ablation models and full validation JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: intensity-aware-108-ablation-models
+          path: |
+            tools/hdr_cnn_trainer/dataset/intensity_aware_108_results/
+            tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
+          if-no-files-found: error
+          retention-days: 30
