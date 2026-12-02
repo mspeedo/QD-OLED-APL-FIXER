@@ -65,9 +65,20 @@ jobs:
           fail-on-cache-miss: true
       - name: Verify and merge source-disjoint corpora
         run: python prepare_consolidated_120.py merge
-      - name: Run 4-arm sharpness-constrained intensity-aware ablation suite
+      - name: Train 4-arm sharpness-constrained intensity-aware ablation suite
         run: |
-          python train_intensity_aware_108_sharpen.py --epochs 80 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+          python train_intensity_aware_108_sharpen.py --phase train --epochs 80 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
+      - name: Backup upload all trained checkpoints immediately before validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: intensity-aware-108-trained-checkpoints-backup
+          path: |
+            tools/hdr_cnn_trainer/dataset/intensity_aware_108_results/checkpoints/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Run selection, unseen test, calibrated matched-sharpness, and audits
+        run: |
+          python train_intensity_aware_108_sharpen.py --phase eval --epochs 80 --steps 128 --batch 4096 --prot-lr 0.0006 --sharp-lr 0.00006 --min-lr 0.00002 --synth-fraction 0.30 --seed 42
       - name: Publish ablation & matched-sharpness summary
         run: |
           python - <<'PY'
@@ -78,26 +89,28 @@ jobs:
           tm = d['test_matched_sharpness']
           mono = d['temporal_and_monotonicity']
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-              f.write('## Sharpness-Constrained, Intensity-Aware 108-MAC Ablation Suite\n\n')
+              f.write('## Sharpness-Constrained, Intensity-Aware 108-MAC Ablation Suite (Run 2)\n\n')
               f.write(f"Overall selection winner: `{d['overall_winner']}` | Arm winners: `{d['arm_winners']}`\n\n")
               for sk in ('1.0', '2.0'):
                   f.write(f'### True Calibrated Matched Useful Texture Sharpness (Real 24-HDRI, matched to prot_new @{sk}x)\n\n')
-                  f.write('| Model | Calib `s` | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Temporal Flicker (1.5x) | Mono Viol % |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
+                  f.write('| Model | Calib `s` | Conv | Mean Exc | Bright Mean | Dark Mean | `>16` PQ Steps | `p99` Exc | PQ RMSE | Grad RMSE | Flicker (1.5x) | Mono Viol % |\n|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n')
                   for nm in ('main_v99_baseline', 'prot_new_baseline', 'gaming_joint_baseline', 'best_loss_prot', 'best_icond_prot', 'best_loss_joint', 'best_icond_joint'):
                       c = tm[sk][nm]
                       mo = mono[nm]
-                      f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
+                      conv = 'yes' if c.get('calibration_converged', True) else 'NO'
+                      f.write(f"| `{nm}` | {c['calibrated_intensity']:.3f} | {conv} | {c['in_excursion']['mean']:.3f} | {c['in_bright']['mean']:.3f} | {c['in_dark']['mean']:.3f} | {c['in_excursion']['gt16_pct']:.2f}% | {c['in_excursion']['p99']:.2f} | {c['pq_rmse']:.5f} | {c['gradient_rmse']:.5f} | {mo['temporal_flicker_ratio_15x']:.3f} | {mo['rec_monotonicity_violation_pct']:.2f}% |\n")
                   f.write('\n')
           for path in sorted(p.glob('*.hlsl')):
               print('=== ' + path.name + ' ===')
               print(path.read_text())
           PY
       - name: Upload ablation models and full validation JSON
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: intensity-aware-108-ablation-models
           path: |
             tools/hdr_cnn_trainer/dataset/intensity_aware_108_results/
             tools/hdr_cnn_trainer/dataset/consolidated_120/manifest.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
