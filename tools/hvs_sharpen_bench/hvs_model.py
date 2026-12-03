@@ -370,3 +370,48 @@ def hvs_vdp_compare(
     out["vdp_mean"] = 0.25 * band_means[0] + 0.40 * band_means[1] + 0.35 * band_means[2]
     out["vdp_p99"] = 0.25 * band_p99s[0] + 0.40 * band_p99s[1] + 0.35 * band_p99s[2]
     return out
+
+
+def compute_sqri_jnd(
+    img_rgb_pq: list[list[tuple[float, float, float]]], margin: int = 4
+) -> float:
+    """
+    Barten (1990 / 1999) Square-Root Integral (SQRI) human perceived sharpness (acutance)
+    in Just-Noticeable Differences (JNDs):
+
+        J_SQRI = (1 / ln 2) * integral sqrt(M(u) * S_Barten(u, L_adapt)) d(ln u)
+
+    Evaluated across 4 retinal spatial-frequency octaves (4.5, 8.5, 15, 26 cpd at 68.4 ppd)
+    in linear HDR luminance. A +1.0 JND delta represents one clearly perceptible step in
+    human-perceived image sharpness.
+    """
+    H = len(img_rgb_pq)
+    W = len(img_rgb_pq[0])
+    L_nits = rgb_img_to_luma_nits(img_rgb_pq)
+    g1 = blur2d(L_nits, 0.60)
+    g2 = blur2d(L_nits, 1.15)
+    g3 = blur2d(L_nits, 2.10)
+    g4 = blur2d(L_nits, 3.80)
+    bands = (
+        (26.0, L_nits, g1, 0.79),
+        (15.0, g1,     g2, 0.65),
+        (8.5,  g2,     g3, 0.60),
+        (4.5,  g3,     g4, 0.59),
+    )
+    inv_ln2 = 1.0 / math.log(2.0)
+    sqri = 0.0
+    for u_cpd, hi_b, lo_b, dln_u in bands:
+        acc = 0.0
+        cnt = 0
+        for y in range(margin, H - margin):
+            hrow = hi_b[y]
+            lrow = lo_b[y]
+            arow = g4[y]
+            for x in range(margin, W - margin):
+                L_ad = arow[x] if arow[x] > 0.5 else 0.5
+                m = abs(hrow[x] - lrow[x]) / L_ad
+                acc += math.sqrt(m * barten_csf(u_cpd, L_ad))
+                cnt += 1
+        sqri += inv_ln2 * (acc / max(cnt, 1)) * dln_u
+    return sqri
+

@@ -34,6 +34,7 @@ from hvs_model import (
     barten_csf,
     blur2d,
     clamp,
+    compute_sqri_jnd,
     delta_e_itp,
     hvs_vdp_compare,
     jnd_per_pq_step,
@@ -363,6 +364,26 @@ def build_scenes() -> dict[str, Any]:
             base_pq = 0.35 + (0.035 if ((x + y) % 2 == 0) else -0.035)
             in_checker[y][x] = (base_pq * 0.9, base_pq * 1.05, base_pq * 0.85)
 
+    # 21. Native 4K Natural Micro-Texture (unblurred stone/fabric/foliage detail, 20-120 nits)
+    # Measures real-world perceived sharpness pop (Barten SQRI JNDs) & slider headroom (I=0.5..2.0)
+    in_native4k: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            t1 = math.sin(2.0 * math.pi * (0.21 * x + 0.13 * y))
+            t2 = math.cos(2.0 * math.pi * (0.31 * y - 0.19 * x))
+            t3 = math.sin(2.0 * math.pi * (0.09 * x - 0.11 * y))
+            L = 55.0 * math.exp(0.16 * t1 + 0.11 * t2 + 0.25 * t3)
+            in_native4k[y][x] = _make_rgb_pq(L * 1.04, L, L * 0.94)
+
+    base_sqri = {
+        "taa": compute_sqri_jnd(in_taa),
+        "micro": compute_sqri_jnd(in_micro),
+        "motion": compute_sqri_jnd(in_motion),
+        "mixed": compute_sqri_jnd(in_mixed),
+        "neon_v": compute_sqri_jnd(in_neon_v),
+        "native4k": compute_sqri_jnd(in_native4k),
+    }
+
     return {
         "taa": (in_taa, gt_taa),
         "micro": (in_micro, gt_micro),
@@ -384,6 +405,8 @@ def build_scenes() -> dict[str, Any]:
         "hc_neon": (in_hc_neon, gt_hc_neon),
         "mixed": (in_mixed, gt_mixed, sky_c),
         "checker": in_checker,
+        "native4k": in_native4k,
+        "base_sqri": base_sqri,
     }
 
 
@@ -630,9 +653,58 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     out_chk_20 = fn(in_chk, 2.0)
     checker_mult_20 = _luma_grad_energy(out_chk_20) / max(_luma_grad_energy(in_chk), 1e-9)
 
+    # 21. Human Perceived Sharpness Intensity (Barten SQRI Acutance in JNDs) & Slider Scaling
+    base_sqri = scenes["base_sqri"]
+    in_nat = scenes["native4k"]
+    out_taa_20 = fn(in_taa, 2.0)
+    out_mot_10 = fn(in_mot, 1.0)
+    out_mot_15 = fn(in_mot, 1.5)
+    out_mot_20 = fn(in_mot, 2.0)
+    out_nat_05 = fn(in_nat, 0.5)
+    out_nat_10 = fn(in_nat, 1.0)
+    out_nat_15 = fn(in_nat, 1.5)
+    out_nat_20 = fn(in_nat, 2.0)
+
+    dsqri_taa_10 = compute_sqri_jnd(out_taa_10) - base_sqri["taa"]
+    dsqri_taa_15 = compute_sqri_jnd(out_taa_15) - base_sqri["taa"]
+    dsqri_taa_20 = compute_sqri_jnd(out_taa_20) - base_sqri["taa"]
+    dsqri_mic_10 = compute_sqri_jnd(out_mic_10) - base_sqri["micro"]
+    dsqri_mot_10 = compute_sqri_jnd(out_mot_10) - base_sqri["motion"]
+    dsqri_mot_15 = compute_sqri_jnd(out_mot_15) - base_sqri["motion"]
+    dsqri_mot_20 = compute_sqri_jnd(out_mot_20) - base_sqri["motion"]
+    dsqri_mix_10 = compute_sqri_jnd(out_mix_10) - base_sqri["mixed"]
+    dsqri_nv_10  = compute_sqri_jnd(out_nv_10)  - base_sqri["neon_v"]
+    dsqri_nat_05 = compute_sqri_jnd(out_nat_05) - base_sqri["native4k"]
+    dsqri_nat_10 = compute_sqri_jnd(out_nat_10) - base_sqri["native4k"]
+    dsqri_nat_15 = compute_sqri_jnd(out_nat_15) - base_sqri["native4k"]
+    dsqri_nat_20 = compute_sqri_jnd(out_nat_20) - base_sqri["native4k"]
+
+    sqri_mean_10 = (
+        dsqri_taa_10 + dsqri_mic_10 + dsqri_mot_10 + dsqri_mix_10 + dsqri_nv_10 + dsqri_nat_10
+    ) / 6.0
+    # Slider responsiveness: mean perceived sharpness growth from I=1.0 -> 1.5 (Motion Boost) & I=1.0 -> 2.0
+    if min(dsqri_taa_10, dsqri_mot_10, dsqri_nat_10) > 0.15:
+        sqri_scale_15 = (
+            dsqri_taa_15 / dsqri_taa_10 + dsqri_mot_15 / dsqri_mot_10 + dsqri_nat_15 / dsqri_nat_10
+        ) / 3.0
+        sqri_scale_20 = (
+            dsqri_taa_20 / dsqri_taa_10 + dsqri_mot_20 / dsqri_mot_10 + dsqri_nat_20 / dsqri_nat_10
+        ) / 3.0
+    else:
+        sqri_scale_15 = 0.0
+        sqri_scale_20 = 0.0
+
     # -----------------------------------------------------------------------
     # Normalized 0..100 Pillar Sub-Scores & Hard Perceptual Safety Gates
     # -----------------------------------------------------------------------
+    # Pillar 0: Human Perceived Sharpness Intensity (Barten SQRI Acutance + Slider Headroom, 0..100)
+    # Measures visible crispness in JNDs (not just GT distance) AND ensures I=1.5/2.0 & Motion Boost
+    # deliver genuinely perceptible extra sharpness instead of plateauing at I=0.5-1.0.
+    s_sqri_lvl = sat(sqri_mean_10 / 2.20) * 100.0
+    s_sqri_s15 = sat((sqri_scale_15 - 1.00) / 0.30) * 100.0
+    s_sqri_s20 = sat((sqri_scale_20 - 1.00) / 0.55) * 100.0
+    score_acutance = 0.65 * s_sqri_lvl + 0.175 * s_sqri_s15 + 0.175 * s_sqri_s20
+
     # Pillar 1: Deblur & MTF (0..100)
     s_taa = sat((0.5 * taa_vdp_gain_10 + 0.5 * taa_mae_gain_10) / 35.0) * 100.0
     s_mic = sat((0.5 * micro_gain_10 + 0.5 * micro_gain_15) / 45.0) * 100.0
@@ -676,15 +748,21 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         0.16 * s_band + 0.16 * s_oled + 0.14 * s_chr + 0.14 * s_ff + 0.14 * s_hud + 0.14 * s_chk + 0.12 * s_mono
     )
 
-    composite = (
-        0.25 * score_deblur
-        + 0.22 * score_halo
-        + 0.16 * score_neon
-        + 0.22 * score_shadow_ramp
-        + 0.15 * score_safety
+    # Multiplicative Sharpness Activity Gate:
+    # A do-nothing or timid sharpener cannot outscore real sharpeners by collecting 100% safety!
+    # Reaches 1.0 once mean perceived sharpness gain reaches >= 1.25 Barten SQRI JNDs at I=1.0.
+    activity_gate = sat(sqri_mean_10 / 1.25) ** 0.75
+    raw_quality = (
+        0.18 * score_acutance
+        + 0.20 * score_deblur
+        + 0.19 * score_halo
+        + 0.14 * score_neon
+        + 0.16 * score_shadow_ramp
+        + 0.13 * score_safety
     )
+    composite = activity_gate * raw_quality
 
-    # Hard Perceptual PASS/FAIL Gates (14 gates for Phase 3 acceptance criteria)
+    # Hard Perceptual PASS/FAIL Gates (15 gates for Phase 3 acceptance criteria)
     gates = {
         "zero_at_I0": i0_max_err < 1e-6,
         "oled_black_pure": oled_black_leak < 1e-5,
@@ -700,12 +778,15 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
         "thin_lines_crisp_I1": lines_gain_10 > 8.0,
         "real_deblur_I1": taa_mae_gain_10 > 12.0 and micro_gain_10 > 12.0 and mot_gain_15 > 8.0,
+        "visible_acutance_and_scaling": sqri_mean_10 >= 1.35 and sqri_scale_15 >= 1.15 and sqri_scale_20 >= 1.28,
     }
 
     return {
         "model": name,
         "composite": round(composite, 1),
+        "activity_gate": round(activity_gate, 3),
         "pillars": {
+            "acutance": round(score_acutance, 1),
             "deblur_mtf": round(score_deblur, 1),
             "halo_ctrl": round(score_halo, 1),
             "neon_dark": round(score_neon, 1),
@@ -716,6 +797,15 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "gates_total": len(gates),
         "gates": gates,
         "metrics": {
+            "sqri_mean_10_jnd": round(sqri_mean_10, 2),
+            "sqri_taa_10_jnd": round(dsqri_taa_10, 2),
+            "sqri_mot_10_jnd": round(dsqri_mot_10, 2),
+            "sqri_nat_05_jnd": round(dsqri_nat_05, 2),
+            "sqri_nat_10_jnd": round(dsqri_nat_10, 2),
+            "sqri_nat_15_jnd": round(dsqri_nat_15, 2),
+            "sqri_nat_20_jnd": round(dsqri_nat_20, 2),
+            "sqri_scale_15": round(sqri_scale_15, 2),
+            "sqri_scale_20": round(sqri_scale_20, 2),
             "taa_mae_gain_10": round(taa_mae_gain_10, 2),
             "taa_vdp_gain_10": round(taa_vdp_gain_10, 2),
             "taa_vdp_gain_15": round(taa_vdp_gain_15, 2),
@@ -771,43 +861,49 @@ def main() -> None:
             raise SystemExit(f"Unknown model: {m}. Available: {list(SHARPENERS.keys())}")
         results.append(evaluate_model(m, SHARPENERS[m], scenes))
 
-    print("\n================ HDR HVS SHARPENING BENCHMARK LEADERBOARD ================")
+    print("\n==================== HDR HVS SHARPENING BENCHMARK LEADERBOARD ====================")
     print(
-        f"{'Model':18s} | {'Total':>5s} | {'Deblur':>6s} | {'Halo':>5s} | {'Neon':>5s} | {'Shad/Rmp':>8s} | {'Safety':>6s} | {'Gates':>6s}"
+        f"{'Model':17s} | {'Total':>5s} | {'Acut':>5s} | {'dSQRI':>6s} | {'Deblur':>6s} | {'Halo':>5s} | {'Neon':>5s} | {'Shad/Rmp':>8s} | {'Safety':>6s} | {'Gates':>5s}"
     )
-    print("-" * 82)
+    print("-" * 98)
     for r in sorted(results, key=lambda x: x["composite"], reverse=True):
         p = r["pillars"]
+        m = r["metrics"]
         print(
-            f"{r['model']:18s} | {r['composite']:5.1f} | {p['deblur_mtf']:6.1f} | {p['halo_ctrl']:5.1f} | "
-            f"{p['neon_dark']:5.1f} | {p['shadow_ramp']:8.1f} | {p['safety']:6.1f} | "
-            f"{r['gates_passed']:2d}/{r['gates_total']:<2d}"
+            f"{r['model']:17s} | {r['composite']:5.1f} | {p['acutance']:5.1f} | {m['sqri_mean_10_jnd']:+5.2f}J | "
+            f"{p['deblur_mtf']:6.1f} | {p['halo_ctrl']:5.1f} | {p['neon_dark']:5.1f} | {p['shadow_ramp']:8.1f} | "
+            f"{p['safety']:6.1f} | {r['gates_passed']:2d}/{r['gates_total']:<2d}"
         )
 
-    print("\n======================== DETAILED DIAGNOSTIC METRICS =======================")
+    print("\n============================ DETAILED DIAGNOSTIC METRICS ===========================")
     for r in results:
         m = r["metrics"]
         failed = [k for k, v in r["gates"].items() if not v]
-        print(f"\n[{r['model']}] Composite={r['composite']:.1f} | Failed gates: {failed if failed else 'NONE'}")
+        print(f"\n[{r['model']}] Composite={r['composite']:.1f} (ActGate={r['activity_gate']:.2f}) | Failed gates: {failed if failed else 'NONE'}")
         print(
-            f"  Deblur:  TAA_MAE@1={m['taa_mae_gain_10']:+.1f}% (VDP@1={m['taa_vdp_gain_10']:+.1f}%, @1.5={m['taa_vdp_gain_15']:+.1f}%) | "
+            f"  Acutance: Mean@1={m['sqri_mean_10_jnd']:+.2f}J (TAA={m['sqri_taa_10_jnd']:+.2f}J, Mot={m['sqri_mot_10_jnd']:+.2f}J) | "
+            f"Native4K(0.5/1/1.5/2)={m['sqri_nat_05_jnd']:+.2f}/{m['sqri_nat_10_jnd']:+.2f}/{m['sqri_nat_15_jnd']:+.2f}/{m['sqri_nat_20_jnd']:+.2f}J | "
+            f"Scale(1.5x/2.0x)={m['sqri_scale_15']:.2f}x/{m['sqri_scale_20']:.2f}x"
+        )
+        print(
+            f"  Deblur:   TAA_MAE@1={m['taa_mae_gain_10']:+.1f}% (VDP@1={m['taa_vdp_gain_10']:+.1f}%, @1.5={m['taa_vdp_gain_15']:+.1f}%) | "
             f"Micro@1={m['micro_gain_10']:+.1f}%/@1.5={m['micro_gain_15']:+.1f}% | Motion@1.5={m['motion_gain_15']:+.1f}%/@2={m['motion_gain_20']:+.1f}% | "
             f"Lines@1={m['lines_gain_10']:+.1f}% | Bark@1={m['mixed_bark_gain_10']:+.1f}% | Iso={m['isotropy_ratio']:.2f}"
         )
         print(
-            f"  Halos:   SkyOv@1={m['sky_halo_ov_10']:.4f}/@2={m['sky_halo_ov_20']:.4f} (MixSky={m['mixed_sky_ov_10']:.4f}) | "
+            f"  Halos:    SkyOv@1={m['sky_halo_ov_10']:.4f}/@2={m['sky_halo_ov_20']:.4f} (MixSky={m['mixed_sky_ov_10']:.4f}) | "
             f"WireOv@2={m['wire_ov_20']:.4f} | PalmPeak@1={m['palm_peak_10_nits']:.1f}/@2={m['palm_peak_20_nits']:.1f} nits"
         )
         print(
-            f"  Neons:   Vivid@1={m['neon_v_gain_10']:+.1f}% | White@1={m['neon_w_gain_10']:+.1f}% | "
+            f"  Neons:    Vivid@1={m['neon_v_gain_10']:+.1f}% | White@1={m['neon_w_gain_10']:+.1f}% | "
             f"HC_850nit@1={m['hc_neon_gain_10']:+.1f}%/@1.5={m['hc_neon_gain_15']:+.1f}% | Crisp@1={m['neon_crisp_10']:+.1f}%/@1.5={m['neon_crisp_15']:+.1f}%"
         )
         print(
-            f"  ShadRmp: ForestRampMax@1={m['forest_ramp_max_10']:.4f}/@2={m['forest_ramp_max_20']:.4f} | "
+            f"  ShadRmp:  ForestRampMax@1={m['forest_ramp_max_10']:.4f}/@2={m['forest_ramp_max_20']:.4f} | "
             f"SkinSkyRamp@2={m['skin_sky_ramp_max_20']:.4f} | DarkNoiseMult@1={m['shadow_noise_mult_10']:.2f}x/@2={m['shadow_noise_mult_20']:.2f}x"
         )
         print(
-            f"  Safety:  Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
+            f"  Safety:   Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
             f"dE_chr={m['max_de_chroma_itp']:.2f} JND (dHue={m['max_dhue_deg']:.2f}deg) | "
             f"Firefly={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
         )

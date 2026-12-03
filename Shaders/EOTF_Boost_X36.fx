@@ -4181,7 +4181,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
 
     // 4. Barten mesopic shadow weight (compensates for steeper PQ dlnL/dPQ in dark shadows)
     float intenIn         = min(sharpenIntensity, 2.5);
-    float intenOv         = sharpenIntensity / (1.0 + 0.30 * sharpenIntensity);
+    float intenOv         = sharpenIntensity / (1.0 + 0.14 * sharpenIntensity);
     float shadowW         = 1.0 - smoothstep(0.15, 0.35, G2);
     float shadowNoiseGate = 1.0 - shadowW * (1.0 - smoothstep(0.018, 0.046, r3));
     float effInI          = min(intenIn, 1.0) + max(intenIn - 1.0, 0.0) * (1.0 - 0.75 * shadowW);
@@ -4199,7 +4199,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     //    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
     //    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
     float inScale = effInI * baseMask * curveInMask;
-    float pqIn    = clamp((1.75 * bFine + 4.40 * bMed) * inScale, lo - p4, hi - p4);
+    float pqIn    = clamp((1.30 * bFine + 3.25 * bMed) * inScale, lo - p4, hi - p4);
 
     float inBounds = pqIn;
     float optBlend = smoothstep(0.030, 0.100, r3);
@@ -4214,7 +4214,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float qG2    = 0.15 * q4 + 0.28 * qC + 0.47 * qD + 0.10 * qF;
         float qbFine = q4 - (0.80 * qC + 0.20 * qD);
         float qbMed  = qG1 - qG2;
-        float dq     = (1.60 * qbFine + 4.00 * qbMed) * inScale;
+        float dq     = (1.25 * qbFine + 3.10 * qbMed) * inScale;
         float optIn  = HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4;
         inBounds     = lerp(pqIn, optIn, optBlend);
     }
@@ -4233,10 +4233,10 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float chromaMask  = smoothstep(0.10, 0.35, NeuralPerceptualPQSat(origColor, inputMode));
     float surrPol5    = smoothstep(0.28, 0.50, (G2 - lo5) * invR5);
     float casKnee     = rcp(1.0 + 1.8 * r3);
-    float rawOv       = (1.35 * bFine + 7.20 * bMed) * (0.45 + 0.85 * casKnee) * intenOv * baseMask * curveOvMask;
+    float rawOv       = (1.05 * bFine + 5.30 * bMed) * (0.45 + 0.85 * casKnee) * intenOv * baseMask * curveOvMask;
     float ovBase      = rawOv - clamp(rawOv, lo - p4, hi - p4);
     float hudHardFade = 1.0 - smoothstep(0.18, 0.34, r3);
-    float ovMaxBase   = min(0.55 * r5, 0.042) * hudHardFade;
+    float ovMaxBase   = min(0.36 * r5, 0.028) * min(intenOv, 1.85) * hudHardFade;
     float rvNorm      = max(0.12 * r5, 1e-5);
 
     float ov = 0.0;
