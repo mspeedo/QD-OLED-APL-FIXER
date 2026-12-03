@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""
+Exact Python reference implementations of baseline HDR sharpeners (in BT.2020 PQ space)
+for side-by-side automated HVS benchmarking:
+  - identity:         unsharpened passthrough
+  - main_fast9:       main branch Fast9 (9->4->4->1) + 0.45-0.65 directional anti-halo
+  - perceptual_fast9: test/perceptual-anti-halo v9.9.1 (chroma-gated anti-halo + bright limiter)
+  - hq10_pruned:      test/hq10-multi-intensity (10->8->2->1, 98 FMAs + perceptual anti-halo)
+  - amd_cas_pq:       classic 5-tap AMD FidelityFX CAS reference in PQ space
+"""
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+from hvs_model import clamp, luma2020_pq, pq_chroma_proxy, sat, smoothstep
+
+ImgRGB = list[list[tuple[float, float, float]]]
+SharpenerFn = Callable[[ImgRGB, float], ImgRGB]
+
+
+# Exact Fast9 weights from Shaders/EOTF_Boost_X36.fx (main / test/perceptual-anti-halo)
+_F9_B1 = (-0.010301339, -0.040906064, -0.000712357, 0.063982598)
+_F9_W1 = (
+    (-0.057368997, -0.469800442, -0.090089984, 0.139405906),
+    (-3.294997454, 1.936365843, 0.043172859, -3.357214451),
+    (-1.922303915, 1.538952827, 1.354675651, -2.099529743),
+    (-2.677897692, 1.607025027, 1.721893311, -0.681576014),
+    (0.580526888, 0.944480002, 1.072556257, 0.150558069),
+    (-0.778412998, 1.281428695, 1.165456057, 0.843372107),
+    (0.751845956, -0.029736774, 0.859414458, -2.032013416),
+    (-0.812833071, 1.458263159, 0.951420069, 3.205245495),
+    (-2.359085083, -0.338601142, 0.224765837, 4.947263718),
+)
+_F9_A1 = (-1.209046483, -0.546719849, -0.179252788, -0.478329062)
+_F9_B2 = (0.022662878, 0.063986875, -0.181786254, -0.045692250)
+_F9_W2 = (
+    (1.139981031, -0.212123394, -0.564447761, -1.033549786),
+    (-0.515334785, -0.643291175, -0.996764004, -0.367121935),
+    (-1.506982327, -0.567550302, 0.409282655, 0.643486917),
+    (-0.588584960, -0.869717538, 1.063309431, 1.027972460),
+)
+_F9_A2 = (-0.000004693, 0.000000000, -0.000035866, 0.000001998)
+_F9_W3 = (-0.601517379, 0.000000000, -0.350183696, 0.326832771)
+_F9_B3 = -0.000004762
+
+# Exact pruned HQ10 weights (10->8->2->1, 98 FMAs) from test/hq10-multi-intensity @ 7aa8c51
+_HQ_B1 = (
+    -0.139415175, -0.076919787, 0.022900203, -0.019202765,
+    0.072730720, -0.026737958, -0.042115394, -0.072574697,
+)
+_HQ_W1 = (
+    (0.793710530, -0.243868068, 0.299048454, -0.042756490, -0.196734697, -0.015532381, 0.613869190, -0.229704276),
+    (-1.028124690, 0.533031702, -1.872431636, -1.577050805, 1.493125439, -2.871103525, -0.122868486, -0.416364312),
+    (-0.084438339, 0.311397910, -2.373856068, -3.829815626, 0.520875692, -2.493532896, -0.211725861, 0.249882638),
+    (0.208273232, -0.100878693, -0.484660208, -0.443246096, 1.345608711, -1.023745775, -0.500614822, 0.527898610),
+    (-1.719933629, -0.045222856, -0.668179691, -1.229280591, -0.377370536, -0.887324631, 0.184254527, -0.796684027),
+    (0.125507042, 0.480879724, -0.866401732, -0.957619071, 1.096891403, -1.679484963, 0.231813625, 0.207753778),
+    (-0.792920887, 0.184830487, -1.288972497, -0.842924714, 0.274910629, -0.242960885, 0.596634388, -0.230371147),
+    (-1.889445662, -0.822427154, -1.722843766, -0.779827058, 1.187650204, -0.764808059, -0.084895365, 0.270966738),
+    (-2.358295679, 0.005891167, -0.058943130, -2.382610321, 0.814495146, -0.407592416, 0.795272171, -0.106827460),
+    (-0.254366666, 0.461446792, -0.058411531, 0.202003673, -0.381631821, -0.114661478, 0.501018226, 0.434761345),
+)
+_HQ_A1 = (-0.811273038, -0.343003482, -0.951174438, -0.496116877, -0.114995815, -0.554213345, -0.123502277, -1.323071718)
+_HQ_B2 = (0.023950161, -0.011719594)
+_HQ_W2 = (
+    (-0.629818141, -0.383409560),
+    (0.621523619, -0.237258673),
+    (0.481585056, -0.884979486),
+    (0.589527369, -0.967387199),
+    (-0.276335150, 0.672499359),
+    (-1.225517511, 1.169155717),
+    (0.328343928, 0.520312011),
+    (-0.756695092, -0.083449692),
+)
+_HQ_W3 = (0.174610764, -0.286637247)
+_HQ_B3 = -0.000005550
+
+
+def _run_f9(f: tuple[float, ...]) -> float:
+    l1 = [
+        _F9_B1[j] + sum(f[i] * _F9_W1[i][j] for i in range(9))
+        for j in range(4)
+    ]
+    l1 = [v if v >= 0.0 else v * _F9_A1[j] for j, v in enumerate(l1)]
+    l2 = [
+        _F9_B2[j] + sum(l1[i] * _F9_W2[i][j] for i in range(4))
+        for j in range(4)
+    ]
+    l2 = [v if v >= 0.0 else v * _F9_A2[j] for j, v in enumerate(l2)]
+    return _F9_B3 + sum(l2[j] * _F9_W3[j] for j in range(4))
+
+
+def _run_hq10_pruned(f9: tuple[float, ...], intensity: float) -> float:
+    f = f9 + (clamp(intensity, 0.0, 2.5) * 0.5,)
+    l1 = [
+        _HQ_B1[j] + sum(f[i] * _HQ_W1[i][j] for i in range(10))
+        for j in range(8)
+    ]
+    l1 = [v if v >= 0.0 else v * _HQ_A1[j] for j, v in enumerate(l1)]
+    l20 = max(_HQ_B2[0] + sum(l1[i] * _HQ_W2[i][0] for i in range(8)), 0.0)
+    l21 = max(_HQ_B2[1] + sum(l1[i] * _HQ_W2[i][1] for i in range(8)), 0.0)
+    return _HQ_B3 + l20 * _HQ_W3[0] + l21 * _HQ_W3[1]
+
+
+def _neural_anti_halo_edge_mask(
+    p0: float, p1: float, p2: float, p3: float, p4: float,
+    p5: float, p6: float, p7: float, p8: float, local_range: float,
+) -> float:
+    a0, a1, a2, a3 = p4 - p0, p5 - p1, p7 - p3, p8 - p4
+    b0, b1, b2, b3 = p1 - p3, p2 - p4, p4 - p6, p5 - p7
+    aa = a0 * a0 + a1 * a1 + a2 * a2 + a3 * a3
+    bb = b0 * b0 + b1 * b1 + b2 * b2 + b3 * b3
+    ab2 = 2.0 * (a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3)
+    tr = aa + bb
+    df = aa - bb
+    coh2 = sat((df * df + ab2 * ab2) / max(tr * tr, 2.5e-13))
+    sA = a0 + a1 + a2 + a3
+    sB = b0 + b1 + b2 + b3
+    denom = max(
+        max(abs(a0), abs(b0)) + max(abs(a1), abs(b1)) + max(abs(a2), abs(b2)) + max(abs(a3), abs(b3)),
+        5e-7,
+    )
+    agr = sat(max(abs(sA), abs(sB)) / denom)
+    en = (sA * sA + sB * sB) / max(8.0 * local_range * local_range, 1.25e-13)
+    return (
+        smoothstep(0.45, 0.85, max(coh2, en))
+        * smoothstep(0.65, 0.90, agr)
+        * smoothstep(0.008, 0.016, local_range)
+    )
+
+
+def _apply_pq_delta(rgb: tuple[float, float, float], delta: float) -> tuple[float, float, float]:
+    if delta == 0.0:
+        return rgb
+    if delta > 0.0:
+        return (
+            sat(rgb[0] + delta * sat(rgb[0] * 32.0)),
+            sat(rgb[1] + delta * sat(rgb[1] * 32.0)),
+            sat(rgb[2] + delta * sat(rgb[2] * 32.0)),
+        )
+    return (sat(rgb[0] + delta), sat(rgb[1] + delta), sat(rgb[2] + delta))
+
+
+def _luma_grid(img: ImgRGB) -> list[list[float]]:
+    return [[luma2020_pq(px) for px in row] for row in img]
+
+
+def sharpen_identity(img: ImgRGB, intensity: float) -> ImgRGB:
+    return [list(row) for row in img]
+
+
+def _run_x36_neural(img: ImgRGB, intensity: float, variant: str) -> ImgRGB:
+    if intensity <= 0.0001:
+        return [list(row) for row in img]
+    H, W = len(img), len(img[0])
+    L = _luma_grid(img)
+    out: ImgRGB = [[(0.0, 0.0, 0.0)] * W for _ in range(H)]
+
+    for y in range(H):
+        ym = y - 1 if y > 0 else 0
+        yp = y + 1 if y < H - 1 else H - 1
+        Lm, Lc, Lp = L[ym], L[y], L[yp]
+        row = img[y]
+        orow = out[y]
+        for x in range(W):
+            xm = x - 1 if x > 0 else 0
+            xp = x + 1 if x < W - 1 else W - 1
+            p0, p1, p2 = Lm[xm], Lm[x], Lm[xp]
+            p3, p4, p5 = Lc[xm], Lc[x], Lc[xp]
+            p6, p7, p8 = Lp[xm], Lp[x], Lp[xp]
+
+            maxC = max(p1, p7, p3, p5)
+            minC = min(p1, p7, p3, p5)
+            maxD = max(p0, p2, p6, p8)
+            minD = min(p0, p2, p6, p8)
+            hi = max(maxC, maxD, p4)
+            lo = min(minC, minD, p4)
+            r3 = hi - lo
+            flat_mask = sat((r3 - 0.00050) * (1.0 / 0.00200))
+
+            alias = sat(((maxC - minC) - 0.18) * 5.0)
+            if variant == "hq10_pruned":
+                supp_mask = 1.0 - alias
+            else:
+                spike = max(max(0.0, p4 - maxC), max(0.0, minC - p4))
+                ff = sat((spike - 0.075) * 8.0)
+                supp_mask = 1.0 - sat(alias + ff)
+
+            feats = (
+                p4,
+                0.25 * ((p1 + p7) + (p3 + p5)) - p4,
+                0.25 * ((p0 + p8) + (p2 + p6)) - p4,
+                maxC - p4, minC - p4,
+                maxD - p4, minD - p4,
+                0.5 * abs((p1 + p7) - (p3 + p5)),
+                0.5 * abs((p0 + p8) - (p2 + p6)),
+            )
+
+            if variant == "hq10_pruned":
+                raw = _run_hq10_pruned(feats, intensity)
+                delta = clamp(raw, -0.5, 0.5) * 0.22 * flat_mask * supp_mask * sat(intensity)
+            else:
+                raw = _run_f9(feats)
+                delta = clamp(raw, -0.5, 0.5) * 0.22 * flat_mask * supp_mask * intensity
+
+            rgb = row[x]
+            if variant == "main_fast9":
+                if r3 > 0.008 and hi > 0.45 and delta != 0.0:
+                    ha = _neural_anti_halo_edge_mask(p0, p1, p2, p3, p4, p5, p6, p7, p8, r3)
+                    ha *= smoothstep(0.45, 0.65, hi)
+                    bnd = clamp(delta, lo - p4, hi - p4)
+                    delta = (delta * (1.0 - ha) + bnd * ha) * (1.0 - ha)
+            else:
+                # perceptual_fast9 and hq10_pruned share the same perceptual anti-halo + bright limiter
+                if delta != 0.0 and ((hi > 0.36 and r3 > 0.008) or hi > 0.45):
+                    if r3 > 0.008:
+                        cm = smoothstep(0.10, 0.32, pq_chroma_proxy(rgb))
+                        t_lum = sat((hi - (0.36 + 0.18 * cm)) * 6.25)
+                        if t_lum > 0.0:
+                            lum_gate = t_lum * t_lum * (3.0 - 2.0 * t_lum)
+                            hv = _neural_anti_halo_edge_mask(p0, p1, p2, p3, p4, p5, p6, p7, p8, r3) * lum_gate
+                            bnd = clamp(delta, lo - p4, hi - p4)
+                            delta = (delta * (1.0 - hv) + bnd * hv) * (1.0 - hv)
+                    t_br = sat((hi - 0.45) * 5.0)
+                    bg = t_br * t_br * (3.0 - 2.0 * t_br)
+                    pos_ov = max(0.0, delta - max(0.0, hi - p4))
+                    delta -= pos_ov * (0.85 * bg)
+
+            orow[x] = _apply_pq_delta(rgb, delta)
+    return out
+
+
+def sharpen_main_fast9(img: ImgRGB, intensity: float) -> ImgRGB:
+    return _run_x36_neural(img, intensity, "main_fast9")
+
+
+def sharpen_perceptual_fast9(img: ImgRGB, intensity: float) -> ImgRGB:
+    return _run_x36_neural(img, intensity, "perceptual_fast9")
+
+
+def sharpen_hq10_pruned(img: ImgRGB, intensity: float) -> ImgRGB:
+    return _run_x36_neural(img, intensity, "hq10_pruned")
+
+
+def sharpen_amd_cas_pq(img: ImgRGB, intensity: float) -> ImgRGB:
+    """
+    Reference AMD FidelityFX CAS (5-tap contrast-adaptive sharpening) adapted to PQ luminance,
+    supporting intensity in [0, 2] (1.0 = max standard CAS peak -0.20; >1.0 scales weight further).
+    """
+    if intensity <= 0.0001:
+        return [list(row) for row in img]
+    H, W = len(img), len(img[0])
+    L = _luma_grid(img)
+    out: ImgRGB = [[(0.0, 0.0, 0.0)] * W for _ in range(H)]
+    peak = -0.20  # Standard FidelityFX CAS maximum sharpening peak (-1/5)
+
+    for y in range(H):
+        ym = y - 1 if y > 0 else 0
+        yp = y + 1 if y < H - 1 else H - 1
+        Lm, Lc, Lp = L[ym], L[y], L[yp]
+        row = img[y]
+        orow = out[y]
+        for x in range(W):
+            xm = x - 1 if x > 0 else 0
+            xp = x + 1 if x < W - 1 else W - 1
+            b, d, e, f, h = Lm[x], Lc[xm], Lc[x], Lc[xp], Lp[x]
+            mn = min(b, d, e, f, h)
+            mx = max(b, d, e, f, h)
+            amp = sat(min(mn, 1.0 - mx) / max(mx, 1e-6))
+            amp = math.sqrt(amp)
+            w = amp * peak
+            l_new = (w * (b + d + f + h) + e) / (1.0 + 4.0 * w)
+            delta = (l_new - e) * intensity
+            orow[x] = _apply_pq_delta(row[x], delta)
+    return out
+
+
+SHARPENERS: dict[str, SharpenerFn] = {
+    "identity": sharpen_identity,
+    "main_fast9": sharpen_main_fast9,
+    "perceptual_fast9": sharpen_perceptual_fast9,
+    "hq10_pruned": sharpen_hq10_pruned,
+    "amd_cas_pq": sharpen_amd_cas_pq,
+}
