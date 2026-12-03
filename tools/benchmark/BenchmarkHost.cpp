@@ -48,6 +48,10 @@
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+#include "ReferenceTest.h"
+#define INSPECTION_ZOOM_HOST
+#include "InspectionZoom.h"
+#include "HdrImageReplay.h"
 
 // ============================================================================
 // 1. COMPACT SELF-CONTAINED 3D MATH (D3D Left-Handed, Row-Vector, Row-Major)
@@ -345,17 +349,24 @@ struct HostConfig
     int fpsLimit = 120;
     float peakNits = 1300.0f;
     bool benchMode = false;
+    bool referenceTest = false;
+    unsigned ssaaSamples = 64;
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
     bool flushL2 = false;
     bool enableBalloons = true;
+    bool enableArtifactStress = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
 struct WindowState
 {
     bool benchMode = false;
+    bool referenceTest = false;
+    bool referenceReady = false;
+    bool referenceCaptureRequested = false;
+    int referenceView = 1; // 0=SSAA, 1=TAA, 2=difference
     bool isFullscreen = false;
     bool paused = false;
     bool freezeDirty = true; // scene settings changed: refresh paused snapshot
@@ -364,6 +375,7 @@ struct WindowState
     bool enableBloom = true;
     bool enableAo = true;
     bool enableBalloons = true;
+    bool enableArtifactStress = false;
     int cameraMode = 1;
     int lightingMode = 1;
     bool titleDirty = false;
@@ -1555,11 +1567,82 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
     return true;
 }
 
+// World-anchored artifact stress rig, sampled BEFORE TAA/SSAA and HDR
+// encoding. Open wire lattice reveals subpixel aliasing against clouds;
+// isolated subpixel reflectors on a dark plate expose firefly amplification.
+// No screen-space or frame-random noise: camera rotation and sample jitter
+// are the only sources of changing subpixel coverage in this fixed target.
+float StressSegmentDistance(float2 p, float2 a, float2 b)
+{
+    float2 d=b-a;
+    return length(p-a-d*saturate(dot(p-a,d)/max(dot(d,d),1e-8)));
+}
+
+bool EvalArtifactStressNits(float3 origin, float3 rd, out float3 result)
+{
+    result=0.0.xxx;
+    if (rd.z<=0.001) return false;
+    float t=(78.0-origin.z)/rd.z;
+    if (t<=0.0) return false;
+    // Near the upper-central sky, clear of the distant balloon envelopes.
+    float2 p=(origin+t*rd).xy-float2(18.0,39.0);
+    if (abs(p.x)>6.6 || abs(p.y)>3.4) return false;
+    float night=g_SunDir.w>1.5 ? 0.10 : 1.0;
+    float3 metal=float3(9.0,12.0,15.0)*night;
+
+    // Left: open lattice of dark wires, with widths spanning subpixel
+    // through several pixels at 3440x1440. No analytical coverage smoothing:
+    // spatial reference integration and TAA determine the true coverage.
+    if (p.x<-0.35)
+    {
+        float2 q=p+float2(3.45,0.0);
+        bool frame=(abs(abs(q.x)-2.9)<0.075 && abs(q.y)<3.05) ||
+                   (abs(abs(q.y)-3.0)<0.075 && abs(q.x)<2.95);
+        bool wire=false;
+        if (abs(q.x)<2.85 && abs(q.y)<2.95)
+        {
+            float k=clamp(floor((q.x+2.55)/0.70+0.5),0.0,7.0);
+            float x=-2.55+k*0.70;
+            float radius=0.010+0.010*k;
+            wire=abs(q.x-x)<radius;
+            wire=wire || StressSegmentDistance(q,float2(-2.85,-2.9),float2(2.85,2.9))<0.022;
+            wire=wire || StressSegmentDistance(q,float2(-2.85,2.9),float2(2.85,-2.9))<0.038;
+            wire=wire || abs(q.y-0.65)<0.016 || abs(q.y+0.85)<0.052;
+        }
+        if (frame || wire) { result=metal; return true; }
+        return false;
+    }
+
+    // Right: matte charcoal reflector plate with a sparse grid of fixed
+    // bright, tiny circular highlights. Distinct sizes and radiance levels
+    // make bright isolated pixels, subpixel dots and small highlight clusters.
+    float2 q=p-float2(3.3,0.0);
+    if (abs(q.x)>2.85 || abs(q.y)>2.85) return false;
+    if (abs(q.x)>2.72 || abs(q.y)>2.72) { result=metal*2.0; return true; }
+    float3 base=float3(4.0,5.5,7.0)*night;
+    float2 cell=floor((q+2.6)/1.04);
+    float2 f=frac((q+2.6)/1.04)-0.5;
+    float id=cell.x+5.0*cell.y;
+    float2 offset=float2(frac(id*0.61803399),frac(id*0.38196601))-0.5;
+    float2 local=f*1.04-offset*0.30;
+    float radius=0.014+0.014*fmod(id,5.0);
+    float radiance=lerp(900.0,10000.0,frac(id*0.27182818+0.2));
+    float3 tint=lerp(float3(1.0,0.86,0.68),1.0.xxx,frac(id*0.41421356));
+    result=base;
+    if (dot(local,local)<radius*radius) result=tint*radiance*night;
+    return true;
+}
+
 float4 PSSky(FullscreenPSIn i) : SV_Target
 {
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
     float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
+    [branch] if (g_JitterParams.z > 0.5)
+    {
+        float3 stress;
+        if (EvalArtifactStressNits(g_CamPos.xyz,rd,stress)) return float4(stress,1.0);
+    }
     [branch] if (g_TestParams.z > 0.5)
     {
         float3 balloons;
@@ -3456,13 +3539,23 @@ static const wchar_t *LightingLabel(int m) { return (m == 1) ? L"Daylight" : ((m
 static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
 {
     if (st.benchMode) return;
+    if (st.referenceTest)
+    {
+        const wchar_t *view = !st.referenceReady ? L"Generating reference..." :
+            (st.referenceView==0 ? L"SSAA" : st.referenceView==1 ? L"TAA" : L"Difference");
+        wchar_t title[256];
+        std::swprintf(title, 256, L"HDR Reference | %ls | J:Artifact stress %ls | R:Reference T:TAA U:Toggle D:Difference K:Capture Wheel:Zoom Drag:Pan Z:Reset Esc:Exit",
+            view, st.enableArtifactStress ? L"ON" : L"OFF");
+        SetWindowTextW(hwnd, title);
+        return;
+    }
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Image %s | F11:Fullscreen",
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | J:Artifact stress %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Image %s | F11:Fullscreen | Wheel:Zoom Drag:Pan Z:Reset",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
-        st.enableBalloons ? L"ON" : L"OFF", st.patterns ? L"ON" : L"OFF",
+        st.enableBalloons ? L"ON" : L"OFF", st.enableArtifactStress ? L"ON" : L"OFF", st.patterns ? L"ON" : L"OFF",
         st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Frozen" : L"Live");
     SetWindowTextW(hwnd, buf);
 }
@@ -3495,6 +3588,8 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    static inspection_zoom::Mouse zoom;
+    if(st && !st->benchMode && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
     {
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -3506,12 +3601,35 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_KEYDOWN:
+        if (st && st->referenceTest)
+        {
+            if (wParam==VK_ESCAPE) { PostQuitMessage(0); return 0; }
+            if (wParam=='J' && !(lParam & (1L<<30)))
+            {
+                st->enableArtifactStress = !st->enableArtifactStress;
+                // The render loop invalidates and rebuilds both reference views
+                // before accepting another capture.
+                return 0;
+            }
+            if (st->referenceReady && !(lParam & (1L<<30)))
+            {
+                if (wParam=='R') st->referenceView=0;
+                else if (wParam=='T') st->referenceView=1;
+                else if (wParam=='U') st->referenceView=st->referenceView==0 ? 1 : 0;
+                else if (wParam=='D') st->referenceView=2;
+                else if (wParam=='K' && st->referenceView!=2) st->referenceCaptureRequested=true;
+                else break;
+                UpdateInteractiveTitle(hwnd,*st); return 0;
+            }
+            break;
+        }
         if (st && st->benchMode && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
         if (st && !st->benchMode)
         {
             if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
             if (wParam == VK_SPACE && !(lParam & (1L << 30))) { st->paused = !st->paused; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'J' && !(lParam & (1L << 30))) { st->enableArtifactStress = !st->enableArtifactStress; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'P') { st->patterns = !st->patterns; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
@@ -3539,12 +3657,23 @@ static HostConfig ParseArgs(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--bench") == 0) cfg.benchMode = true;
+        else if (std::strcmp(argv[i], "--reference-test") == 0) cfg.referenceTest = true;
+        else if (std::strcmp(argv[i], "--ssaa-samples") == 0)
+        {
+            const char *value=(i+1<argc)?argv[++i]:"";
+            if (std::strcmp(value,"16")==0) cfg.ssaaSamples=16;
+            else if (std::strcmp(value,"64")==0) cfg.ssaaSamples=64;
+            else if (std::strcmp(value,"256")==0) cfg.ssaaSamples=256;
+            else { std::fprintf(stderr,"--ssaa-samples must be 16, 64 or 256.\n"); std::exit(EXIT_FAILURE); }
+        }
         else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc)     cfg.mode = argv[++i];
         else if (std::strcmp(argv[i], "--camera") == 0 && i + 1 < argc)   cfg.camera = argv[++i];
         else if (std::strcmp(argv[i], "--lighting") == 0 && i + 1 < argc) cfg.lighting = argv[++i];
         // Consume old quality arguments for script compatibility; always render high.
         else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc) ++i;
         else if (std::strcmp(argv[i], "--no-balloons") == 0) cfg.enableBalloons = false;
+        else if (std::strcmp(argv[i], "--artifact-stress") == 0) cfg.enableArtifactStress = true;
+        else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -3572,7 +3701,17 @@ static HostConfig ParseArgs(int argc, char **argv)
             cfg.peakNits = peak;
         }
     }
-    if (cfg.benchMode)
+    if (cfg.referenceTest)
+    {
+        if (cfg.benchMode || (cfg.mode!="pq" && cfg.mode!="scrgb") || cfg.patterns)
+        { std::fprintf(stderr,"Reference mode requires PQ or scRGB, and cannot be combined with --bench or --patterns.\n"); std::exit(EXIT_FAILURE); }
+        if (cfg.width<=0) cfg.width=3440;
+        if (cfg.height<=0) cfg.height=1440;
+        cfg.camera="static"; cfg.freezeAnimation=true; cfg.enableTaa=false;
+        cfg.enableAo=false; cfg.enableBloom=false; cfg.flushL2=false;
+        cfg.hdrStats=false; cfg.gpuProfile=false;
+    }
+    else if (cfg.benchMode)
     {
         if (cfg.width <= 0) cfg.width = 3440;
         if (cfg.height <= 0) cfg.height = 1440;
@@ -3831,9 +3970,14 @@ static void FormatHDRStats(const D3D11_MAPPED_SUBRESOURCE &map,UINT width,UINT h
 int main(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-zoom")==0)return inspection_zoom::SelfTest();
+    // Image replay bypasses the entire scene renderer and its post-processing.
+    int replayResult=0;
+    if (TryRunHdrReplay(replayResult)) return replayResult;
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
+    const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -3870,6 +4014,9 @@ int main(int argc, char **argv)
                 { postHLSL.c_str(),    "Post.hlsl",    "PSBloomExtract",       "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "PSBloomBlur",          "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "PSPresent",            "ps_5_0" },
+                { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceSum", "ps_5_0" },
+                { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceOutput", "ps_5_0" },
+                { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceDifference", "ps_5_0" },
                 { g_FlushL2ShaderHLSL, "FlushL2.hlsl", "CSFlushL2",            "cs_5_0" },
             };
             for (const auto &e : entries)
@@ -3899,6 +4046,10 @@ int main(int argc, char **argv)
         SetEnvironmentVariableA("SHADER_BENCH_SCENE_SYNC","1");
     }
     else               { SetEnvironmentVariableA("SHADER_BENCH_AUTO", nullptr); }
+    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE", cfg.referenceTest ? "1" : nullptr);
+    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
+    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
+    inspection_zoom::Start(!cfg.benchMode);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
@@ -3907,7 +4058,7 @@ int main(int argc, char **argv)
     wc.lpszClassName = L"QDOLEDShaderBenchHost";
     RegisterClassExW(&wc);
 
-    DWORD winStyle = cfg.benchMode ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    DWORD winStyle = (cfg.benchMode || cfg.referenceTest) ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     RECT rect = { 0, 0, cfg.width, cfg.height };
     AdjustWindowRect(&rect, winStyle, FALSE);
     int winW = rect.right - rect.left, winH = rect.bottom - rect.top;
@@ -3922,12 +4073,14 @@ int main(int argc, char **argv)
 
     WindowState winState;
     winState.benchMode    = cfg.benchMode;
+    winState.referenceTest = cfg.referenceTest;
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
     winState.enableBalloons = cfg.enableBalloons;
+    winState.enableArtifactStress = cfg.enableArtifactStress;
     winState.paused = cfg.freezeAnimation;
     winState.patterns = cfg.patterns;
     winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
@@ -3971,7 +4124,12 @@ int main(int argc, char **argv)
     factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     ComPtr<IDXGISwapChain3> swapChain3;
-    if (SUCCEEDED(swapChain1.As(&swapChain3))) swapChain3->SetColorSpace1(colorSpace);
+    if (SUCCEEDED(swapChain1.As(&swapChain3)))
+    {
+        HRESULT hr=swapChain3->SetColorSpace1(colorSpace);
+        if (cfg.referenceTest && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
+    }
+    else if (cfg.referenceTest) return 60;
 
     // --- Compile graphics shaders ---
     ComPtr<ID3DBlob> bVsFlowerSh,bVsFlower,bPsFlower;
@@ -4043,6 +4201,17 @@ int main(int argc, char **argv)
     device->CreatePixelShader( bPsBloomExt->GetBufferPointer(),  bPsBloomExt->GetBufferSize(),  nullptr, &psBloomExt);
     device->CreatePixelShader( bPsBloomBlur->GetBufferPointer(), bPsBloomBlur->GetBufferSize(), nullptr, &psBloomBlur);
     device->CreatePixelShader( bPsPresent->GetBufferPointer(),   bPsPresent->GetBufferSize(),   nullptr, &psPresent);
+    ComPtr<ID3D11PixelShader> psRefSum, psRefOutput, psRefDiff;
+    if (cfg.referenceTest)
+    {
+        auto compileRef=[&](const char *entry,ComPtr<ID3D11PixelShader> &ps){
+            ComPtr<ID3DBlob> blob;
+            return CompileShader(referenceHLSL.c_str(),"Reference.hlsl",entry,"ps_5_0",blob) &&
+                SUCCEEDED(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps));
+        };
+        if (!compileRef("PSReferenceSum",psRefSum) || !compileRef("PSReferenceOutput",psRefOutput) ||
+            !compileRef("PSReferenceDifference",psRefDiff)) return 61;
+    }
 
     D3D11_INPUT_ELEMENT_DESC ilTerDesc[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -4278,6 +4447,34 @@ int main(int argc, char **argv)
     };
     if (!createTargets(curW, curH)) return 6;
 
+    // Reference mode uses two FP32 accumulation surfaces and two immutable
+    // native-format snapshots. No additional GPU resources in normal mode.
+    ComPtr<ID3D11Texture2D> refSumTex[2], refCache[2];
+    ComPtr<ID3D11RenderTargetView> refSumRtv[2], refCacheRtv[2];
+    ComPtr<ID3D11ShaderResourceView> refSumSrv[2], refCacheSrv[2];
+    unsigned refCount=0, refTaaCount=0, refCaptureIndex[2]={};
+    constexpr unsigned refTaaFrames=192;
+    const unsigned refGrid=static_cast<unsigned>(std::sqrt(float(cfg.ssaaSamples)));
+    std::string refDir;
+    auto resetReferenceSums = [&]() -> bool
+    {
+        for (int k=0;k<2;++k)
+        {
+            if (!refSumTex[k] && !createTarget(curW,curH,DXGI_FORMAT_R32G32B32A32_FLOAT,
+                    refSumTex[k],refSumRtv[k],refSumSrv[k])) return false;
+            const float zero[4]={}; context->ClearRenderTargetView(refSumRtv[k].Get(),zero);
+        }
+        return true;
+    };
+    if (cfg.referenceTest)
+    {
+        if (!resetReferenceSums()) return 62;
+        for (int k=0;k<2;++k)
+            if (!createTarget(curW,curH,bbFormat,refCache[k],refCacheRtv[k],refCacheSrv[k])) return 62;
+        std::printf("[Reference] %ux%u, %u spatial samples, %u TAA frames. Output created on first K.\n",
+            curW,curH,cfg.ssaaSamples,refTaaFrames);
+    }
+
     // --- Pipeline States & Samplers ---
     ComPtr<ID3D11Buffer> cb;
     {
@@ -4369,6 +4566,7 @@ int main(int argc, char **argv)
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     bool lastBalloons = winState.enableBalloons;
+    bool lastArtifactStress = winState.enableArtifactStress;
     int taaWriteIdx = 0;
     bool lastTaaEnabled = winState.enableTaa;
     bool shadowsValid=false;
@@ -4407,16 +4605,138 @@ int main(int argc, char **argv)
         }
         if (!running) break;
 
+        // J changes the actual rendered scene, not merely the cached display.
+        // Never mix samples, TAA history or capture folders across stress states.
+        if (cfg.referenceTest && winState.enableArtifactStress != lastArtifactStress)
+        {
+            lastArtifactStress = winState.enableArtifactStress;
+            winState.referenceReady = false;
+            winState.referenceCaptureRequested = false;
+            winState.enableTaa = false;
+            refCount = refTaaCount = 0;
+            refCaptureIndex[0] = refCaptureIndex[1] = 0;
+            refDir.clear(); // existing captures stay intact; next K starts a new session
+            frameCount = 0;
+            animTimeSec = 0.0;
+            taaWriteIdx = 0;
+            resetTaaHistory = true;
+            shadowsValid = false;
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            ID3D11ShaderResourceView *nullViews[15]={};
+            context->PSSetShaderResources(0,15,nullViews);
+            if (!resetReferenceSums())
+            {
+                std::fprintf(stderr,"[Reference] Cannot allocate accumulation surfaces after stress toggle.\n");
+                exitCode=62; break;
+            }
+            UpdateInteractiveTitle(hwnd,winState);
+            std::printf("[Reference] Artifact stress %s; regenerating SSAA and TAA.\n",
+                lastArtifactStress?"ON":"OFF");
+        }
+
+        if (cfg.referenceTest && winState.referenceReady)
+        {
+            // Frozen quality comparison: Present the selected input afresh
+            // each frame so no ReShade effect is accumulated into the cache.
+            if (IsIconic(hwnd)) { Sleep(20); continue; }
+            ID3D11ShaderResourceView *nullViews[3]={};
+            context->PSSetShaderResources(0,3,nullViews);
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            if (winState.referenceView==2)
+            {
+                D3D11_VIEWPORT vp={0,0,float(curW),float(curH),0,1};
+                context->RSSetViewports(1,&vp);
+                ID3D11RenderTargetView *out[]={bbRtv.Get()};
+                context->OMSetRenderTargets(1,out,nullptr);
+                context->OMSetBlendState(nullptr,nullptr,0xffffffff);
+                context->OMSetDepthStencilState(dsDisabled.Get(),0);
+                context->IASetInputLayout(nullptr);
+                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context->RSSetState(rsSolidNone.Get());
+                ID3D11Buffer *constants[]={cb.Get()};
+                context->PSSetConstantBuffers(0,1,constants);
+                ID3D11ShaderResourceView *inputs[]={refCacheSrv[0].Get(),refCacheSrv[1].Get()};
+                context->PSSetShaderResources(0,2,inputs);
+                context->VSSetShader(vsFs.Get(),nullptr,0);
+                context->PSSetShader(psRefDiff.Get(),nullptr,0);
+                context->Draw(3,0);
+                context->PSSetShaderResources(0,2,nullViews);
+                context->OMSetRenderTargets(0,nullptr,nullptr);
+            }
+            else
+            {
+                ComPtr<ID3D11Texture2D> back;
+                if (FAILED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back)))) { exitCode=64; break; }
+                context->CopyResource(back.Get(),refCache[winState.referenceView].Get());
+            }
+            std::string capturePath;
+            if (winState.referenceCaptureRequested)
+            {
+                winState.referenceCaptureRequested=false;
+                if (winState.referenceView==0 || winState.referenceView==1)
+                {
+                    if (refDir.empty())
+                    {
+                        refDir=ReferenceDirectory();
+                        auto writeInputs=[&]() -> bool {
+                            if (refDir.empty()) return false;
+                            if (!SaveReferenceNative(device.Get(),context.Get(),refCache[0].Get(),modeId,refDir+"\\reference.hdrraw") ||
+                                !SaveReferenceNative(device.Get(),context.Get(),refCache[1].Get(),modeId,refDir+"\\taa.hdrraw")) return false;
+                    FILE *meta=nullptr;
+                    const std::string metaPath=refDir+"\\manifest.json";
+                    if (fopen_s(&meta,metaPath.c_str(),"wb")!=0 || !meta) return false;
+                    const int wrote=std::fprintf(meta,"{\n  \"width\": %u, \"height\": %u, \"mode\": \"%s\",\n  \"peak_nits\": %.9g, \"ssaa_samples\": %u, \"taa_frames\": %u,\n  \"lighting\": \"%s\", \"animation_time\": 0, \"camera\": \"static\", \"ao\": false, \"bloom\": false, \"balloons\": %s,\n  \"artifact_stress\": %s\n}\n",
+                        curW,curH,cfg.mode.c_str(),cfg.peakNits,cfg.ssaaSamples,refTaaFrames,
+                        winState.lightingMode==1?"daylight":winState.lightingMode==2?"night":"sunset",
+                        winState.enableBalloons?"true":"false",winState.enableArtifactStress?"true":"false");
+                    const int closed=std::fclose(meta);
+                    if (wrote<0 || closed!=0) return false;
+
+                            return true;
+                        };
+                        if (!writeInputs())
+                        {
+                            std::fprintf(stderr,"[Reference] Cannot save capture inputs/manifest.\n");
+                            if (!refDir.empty()) {
+                                DeleteFileA((refDir+"\\reference.hdrraw").c_str());
+                                DeleteFileA((refDir+"\\taa.hdrraw").c_str());
+                                DeleteFileA((refDir+"\\manifest.json").c_str());
+                                RemoveDirectoryA(refDir.c_str());
+                            }
+                            refDir.clear();
+                            continue;
+                        }
+                    }
+                    const int view=winState.referenceView;
+                    char name[64]; std::snprintf(name,sizeof(name),"%s_%03u.hdrraw",
+                        view==0?"result_reference":"result_taa",++refCaptureIndex[view]);
+                    capturePath=refDir+"\\"+name;
+                    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",capturePath.c_str());
+                }
+            }
+            swapChain1->Present(0,0);
+            if (!capturePath.empty())
+            {
+                SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",nullptr);
+                if (FileExists(capturePath)) std::printf("[Reference] Captured post-ReShade: %s\n",capturePath.c_str());
+                else std::fprintf(stderr,"[Reference] Capture not produced. Check add-on loaded, shader compilation, and ReShade.log.\n");
+            }
+            Sleep(8);
+            continue;
+        }
+        const bool refAccumulating=cfg.referenceTest && refCount<cfg.ssaaSamples;
+
         if (!cfg.benchMode && winState.titleDirty)
         {
             winState.titleDirty = false;
             if (winState.enableBalloons != lastBalloons) { lastBalloons = winState.enableBalloons; resetTaaHistory = true; }
+            if (winState.enableArtifactStress != lastArtifactStress) { lastArtifactStress = winState.enableArtifactStress; resetTaaHistory = true; }
             UpdateInteractiveTitle(hwnd, winState);
             if (winState.lightingMode != lastLightingMode) { lastLightingMode = winState.lightingMode; resetTaaHistory = true; }
             if (winState.cameraMode   != lastCameraMode)   { lastCameraMode   = winState.cameraMode;   resetTaaHistory = true; }
         }
 
-        if (!cfg.benchMode && winState.needsResize && !IsIconic(hwnd))
+        if (!cfg.benchMode && !cfg.referenceTest && winState.needsResize && !IsIconic(hwnd))
         {
             winState.needsResize = false;
             // WM_SIZE is also sent on restore, even for an unchanged client
@@ -4460,7 +4780,7 @@ int main(int argc, char **argv)
 
         // Diagnostics and ReShade setting changes deliberately do not invalidate
         // the cached image. Scene controls and resize create a new snapshot.
-        if (!cfg.benchMode && (winState.freezeDirty || !winState.paused))
+        if (!cfg.benchMode && !cfg.referenceTest && (winState.freezeDirty || !winState.paused))
         {
             frozenFrameValid = false;
             freezeFailed = false;
@@ -4554,9 +4874,15 @@ int main(int argc, char **argv)
         Mat4 vpNoJit = MulMat(view, projNoJit);
 
         float jitX = 0.0f, jitY = 0.0f;
-        if (winState.enableTaa)
+        if (refAccumulating)
         {
-            const float *h = kHalton[frameCount & 7u];
+            // Centered regular subpixel grid, equal weights and no TAA history.
+            jitX=((float(refCount%refGrid)+0.5f)/float(refGrid)-0.5f)*(2.0f/float(curW));
+            jitY=((float(refCount/refGrid)+0.5f)/float(refGrid)-0.5f)*(2.0f/float(curH));
+        }
+        else if (winState.enableTaa)
+        {
+            const float *h = kHalton[(cfg.referenceTest ? refTaaCount : frameCount) & 7u];
             jitX = (h[0] - 0.5f) * (2.0f / static_cast<float>(curW));
             jitY = (h[1] - 0.5f) * (2.0f / static_cast<float>(curH));
         }
@@ -4593,16 +4919,17 @@ int main(int argc, char **argv)
         fcb.fogNits[0]      = fogCol.x; fcb.fogNits[1]      = fogCol.y; fcb.fogNits[2]      = fogCol.z; fcb.fogNits[3]      = resetTaaHistory ? 1.0f : 0.0f;
         fcb.screenParams[0] = static_cast<float>(curW); fcb.screenParams[1] = static_cast<float>(curH);
         fcb.screenParams[2] = 1.0f / curW; fcb.screenParams[3] = 1.0f / curH;
-        fcb.jitterParams[2] = 0.0f; // reserved; cloud quality is fixed
+        fcb.jitterParams[2] = winState.enableArtifactStress ? 1.0f : 0.0f; // pre-TAA artifact stress rig
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
         fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
-        fcb.extraParams[1] = winState.enableTaa ? static_cast<float>(frameCount & 63u) : 0.0f;
+        fcb.extraParams[1] = winState.enableTaa ? static_cast<float>((cfg.referenceTest ? refTaaCount : frameCount) & 63u) : 0.0f;
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
         fcb.testParams[2] = winState.enableBalloons ? 1.0f : 0.0f;
+        if (refAccumulating) fcb.testParams[3]=1.0f/float(cfg.ssaaSamples);
         uploadCB(fcb);
 
         // Always draw the complete high-quality instance populations.
@@ -4923,6 +5250,17 @@ int main(int argc, char **argv)
         context->PSSetShaderResources(0, 3, nullSrvs);
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TAA);
+        if (refAccumulating)
+        {
+            const unsigned write=refCount&1u;
+            ID3D11RenderTargetView *out[]={refSumRtv[write].Get()};
+            context->OMSetRenderTargets(1,out,nullptr);
+            ID3D11ShaderResourceView *inputs[]={sceneSrv.Get(),refSumSrv[1u-write].Get()};
+            context->PSSetShaderResources(0,2,inputs);
+            context->PSSetShader(psRefSum.Get(),nullptr,0);
+            context->Draw(3,0);
+            context->PSSetShaderResources(0,2,nullSrvs);
+        }
         // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Sun Shafts ---
         if (winState.enableBloom)
         {
@@ -4962,8 +5300,9 @@ int main(int argc, char **argv)
         ID3D11RenderTargetView *bbOut[1] = { bbRtv.Get() };
         context->OMSetRenderTargets(1, bbOut, nullptr);
         ID3D11ShaderResourceView *presIn[2] = { taaSrv[taaWriteIdx].Get(), bloomSrv[0].Get() };
+        if (refAccumulating) { presIn[0]=refSumSrv[refCount&1u].Get(); presIn[1]=nullptr; }
         context->PSSetShaderResources(0, 2, presIn);
-        context->PSSetShader(psPresent.Get(), nullptr, 0);
+        context->PSSetShader(refAccumulating ? psRefOutput.Get() : psPresent.Get(), nullptr, 0);
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
 
@@ -4983,16 +5322,49 @@ int main(int argc, char **argv)
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::L2Flush);
         gpuProfiler.End(context.Get());
 
+        if (cfg.referenceTest)
+        {
+            if (refAccumulating) ++refCount; else ++refTaaCount;
+            const bool saveRef=refAccumulating && refCount==cfg.ssaaSamples;
+            const bool saveTaa=!refAccumulating && refTaaCount==refTaaFrames;
+            if (saveRef || saveTaa)
+            {
+                const int k=saveRef ? 0 : 1;
+                ComPtr<ID3D11Texture2D> back;
+                context->OMSetRenderTargets(0,nullptr,nullptr);
+                if (FAILED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back)))) { exitCode=64; break; }
+                context->CopyResource(refCache[k].Get(),back.Get());
+                if (saveRef)
+                {
+                    winState.enableTaa=true; // existing TAA toggle resets history next frame
+                    std::printf("[Reference] SSAA complete; accumulating native TAA.\n");
+                }
+                else
+                {
+                    winState.referenceReady=true;
+                    UpdateInteractiveTitle(hwnd,winState);
+                    std::printf("[Reference] Ready (stress %s). R=reference, T=TAA, U=toggle, D=difference, J=stress, K=capture. No files written yet.\n",
+                        winState.enableArtifactStress?"ON":"OFF");
+                    for (int k=0;k<2;++k) { refSumSrv[k].Reset(); refSumRtv[k].Reset(); refSumTex[k].Reset(); }
+                }
+            }
+            else if ((refAccumulating?refCount:refTaaCount)%16u==0)
+            {
+                std::printf("[Reference] %s %u/%u\n",refAccumulating?"SSAA":"TAA",
+                    refAccumulating?refCount:refTaaCount,refAccumulating?cfg.ssaaSamples:refTaaFrames);
+            }
+        }
+
         // Exact frame freeze for interactive shader A/B comparisons. Keep the
         // normal scene rendering workload (including TAA) running, but replace
         // its final output with the immutable first paused frame. CopyResource
         // preserves the native PQ/scRGB/SDR encoding and precision; never copy
         // from the swap chain after Present, where ReShade has modified it.
         // This is outside the scene GPU profiler and automated benchmarks.
-        if (!cfg.benchMode && winState.paused && !freezeFailed && freezeTaaWarmup > 0)
+        if (!cfg.benchMode && !cfg.referenceTest && winState.paused && !freezeFailed && freezeTaaWarmup > 0)
             --freezeTaaWarmup;
 
-        if (!cfg.benchMode && winState.paused && !freezeFailed && freezeTaaWarmup == 0)
+        if (!cfg.benchMode && !cfg.referenceTest && winState.paused && !freezeFailed && freezeTaaWarmup == 0)
         {
             ComPtr<ID3D11Texture2D> back;
             HRESULT hr = swapChain1->GetBuffer(0, IID_PPV_ARGS(&back));

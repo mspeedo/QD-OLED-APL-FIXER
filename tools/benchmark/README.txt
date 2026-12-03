@@ -38,6 +38,11 @@ measurement, then records exact D3D11 hardware GPU timestamps (median, mean,
 p95, min, max in ms) to tab-delimited `results.txt` (using your Windows locale
 decimal separator). After a completed run, `run_bench.bat` automatically copies the entire unmodified contents of `results.txt` to the Windows clipboard, including the header and tabs, ready to paste directly into Excel. If copying fails, the file is retained.
 
+HDR Detail Restoration Reference Test
+-------------------------------------
+Use run_reference.bat or BenchmarkHost.exe --reference-test --ssaa-samples 64.
+See REFERENCE_TEST.md for native HDR capture controls and objective analysis.
+
 Quick Start
 -----------
 1. Copy 64-bit ReShade 6.8.0 (FULL ADD-ON SUPPORT build from https://reshade.me/)
@@ -53,6 +58,8 @@ Quick Start
 Interactive Hotkeys (BenchmarkHost.exe without --bench)
 -------------------------------------------------------
   Home    Open / close ReShade overlay
+  Wheel   Zoom around the mouse cursor (1x to 16x; nearest-neighbor)
+  Drag    Left-button pan while zoomed; Z resets to 1x
   F11     Toggle borderless fullscreen
   Space   Pause / resume scene animation
   C       Toggle camera mode: Static <-> Figure-eight pan
@@ -63,6 +70,16 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   B       Toggle 1/4-res HDR Bloom (ON/OFF)
   I       Toggle hot-air balloons (ON/OFF); clears TAA history
   All shortcuts and toggle states are shown in the interactive window title.
+
+Inspection zoom is available in normal interactive, reference and image replay
+modes with the matching ReShade 6.8 full-support add-on. Close the ReShade
+menu before zooming/panning; while effects render, the menu stays unzoomed.
+Zoom is post-effect, point-sampled and does not change APL, TAA, source
+resolution or K captures. Automated --bench ignores all zoom input and does
+not allocate or execute the zoom renderer. Zoom is retained when changing
+reference views or replay images, for comparisons at the same location.
+If effects are globally disabled and the ReShade menu is open, zoom display
+is temporarily bypassed; close the menu to resume. Use Z to reset.
 
 CLI Arguments for run_bench.bat
 -------------------------------
@@ -222,3 +239,15 @@ effect-local definitions are restored and reloaded before completion. Forced
 process termination cannot guarantee runtime restoration. No benchmark preset
 is explicitly saved to disk by the add-on. Configure and save your normal
 preset in interactive ReShade before launching the benchmark.
+
+ARTIFACT STRESS TEST (experimental branch)
+  J: toggle the artifact stress rig (default OFF); in reference mode rebuilds both cached images.
+  --artifact-stress: enable at startup, including benchmark/reference mode; --no-artifact-stress explicitly disables it.
+  The upper-central sky contains an open dark wire lattice and a dark plate
+  with isolated HDR glints of several subpixel sizes. They are world anchored
+  and rendered before TAA/SSAA and HDR encoding. Static mode gives a stable
+  reference; panning tests shimmer. TAA toggle reveals raw sampling.
+  Compare both shaders with identical scene, TAA, peak and frame rate.
+  Disable the rig for timing comparisons to older benchmark builds.
+
+HDR screenshot replay: see REFERENCE_TEST.md for --image / --image-folder, JXR and HDRRAW1, native format, K capture and --bench timing. Artifact stress defaults OFF; J toggles it in normal and reference modes, or --artifact-stress enables it at startup. Reference-mode J regenerates both cached inputs and begins a new capture session (no writes until K). Reference mode creates output only on first K.

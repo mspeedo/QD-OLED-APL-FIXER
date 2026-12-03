@@ -32,6 +32,8 @@ static_assert(RESHADE_API_VERSION == 20, "Build ShaderBench against ReShade SDK 
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+#include "ReferenceTest.h"
+#include "InspectionZoom.h"
 
 extern "C" __declspec(dllexport) const char *NAME = "QD-OLED Shader Benchmark";
 extern "C" __declspec(dllexport) const char *DESCRIPTION =
@@ -105,6 +107,9 @@ struct SavedTechnique
 struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
 {
     bool enabled = false;
+    bool referenceCapture = false;
+    bool inspection=false, overlayOpen=false, zoomApplied=false, zoomErrorLogged=false;
+    inspection_zoom::Renderer zoom;
     BenchConfig cfg;
     BenchState state = BenchState::Idle;
 
@@ -749,6 +754,15 @@ static void FinishCurrentCase(reshade::api::effect_runtime *runtime, BenchRuntim
 static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
 {
     auto &data = *runtime->create_private_data<BenchRuntimeData>();
+    data.inspection=inspection_zoom::Flag(inspection_zoom::kEnabled) &&
+        !inspection_zoom::Flag("SHADER_BENCH_AUTO") && runtime->get_device()->get_api()==reshade::api::device_api::d3d11;
+    char refEnv[8]={};
+    data.referenceCapture=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE",refEnv,sizeof(refEnv))==1 && std::strcmp(refEnv,"1")==0;
+    if (data.referenceCapture)
+    {
+        reshade::log::message(reshade::log::level::info,"[ShaderBench] Reference capture mode; timing benchmark disabled.");
+        return;
+    }
 
     char autoEnv[16] = {};
     DWORD envLen = GetEnvironmentVariableA("SHADER_BENCH_AUTO", autoEnv, static_cast<DWORD>(sizeof(autoEnv)));
@@ -874,14 +888,78 @@ static void OnBeginEffects(
     }
 }
 
+static bool OnOpenOverlay(reshade::api::effect_runtime* runtime,bool open,reshade::api::input_source)
+{
+    auto* data=runtime->get_private_data<BenchRuntimeData>();
+    if(data && data->inspection) {
+        data->overlayOpen=open;
+        SetEnvironmentVariableA(inspection_zoom::kOverlay,open?"1":nullptr);
+    }
+    return false;
+}
+
+static void ApplyInspectionZoom(reshade::api::effect_runtime* runtime,BenchRuntimeData& data,
+    ID3D11DeviceContext* ctx,reshade::api::resource resource)
+{
+    if(!data.inspection || data.enabled || data.zoomApplied || !ctx || !resource.handle)return;
+    inspection_zoom::View view;
+    if(!inspection_zoom::ReadView(view))return;
+    ComPtr<ID3D11Texture2D> tex;
+    uint32_t w=0,h=0;runtime->get_screenshot_width_and_height(&w,&h);
+    if(SUCCEEDED(reinterpret_cast<ID3D11Resource*>(resource.handle)->QueryInterface(IID_PPV_ARGS(&tex)))) {
+        D3D11_TEXTURE2D_DESC d={};tex->GetDesc(&d);
+        if(d.Width==w && d.Height==h && data.zoom.draw(ctx,tex.Get(),view)) {data.zoomApplied=true;return;}
+    }
+    if(!data.zoomErrorLogged) {
+        reshade::log::message(reshade::log::level::warning,"[ShaderBench] Inspection zoom unavailable for this D3D11 target/context.");
+        data.zoomErrorLogged=true;
+    }
+}
+
 static void OnFinishEffects(
     reshade::api::effect_runtime *runtime,
     reshade::api::command_list *cmd_list,
-    reshade::api::resource_view,
+    reshade::api::resource_view rtv,
     reshade::api::resource_view)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
-    if(!data || !data->enabled)return;
+    if (data && data->referenceCapture)
+    {
+        char path[512]={};
+        const DWORD n=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",path,sizeof(path));
+        if (n>0 && n<sizeof(path) && rtv.handle!=0 && runtime->get_device()->get_api()==reshade::api::device_api::d3d11)
+        {
+            // Callback target is the final effect render target, before overlay.
+            SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",nullptr);
+            const auto resource=runtime->get_device()->get_resource_from_view(rtv);
+            auto *ctx=reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+            ComPtr<ID3D11Texture2D> tex;
+            bool ok=false;
+            if (resource.handle!=0 && ctx && SUCCEEDED(reinterpret_cast<ID3D11Resource*>(resource.handle)->QueryInterface(IID_PPV_ARGS(&tex))))
+            {
+                D3D11_TEXTURE2D_DESC desc={}; tex->GetDesc(&desc);
+                const int mode=(desc.Format==DXGI_FORMAT_R10G10B10A2_UNORM || desc.Format==DXGI_FORMAT_R10G10B10A2_TYPELESS) ? 2 :
+                    (desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format==DXGI_FORMAT_R16G16B16A16_TYPELESS) ? 1 : 0;
+                char expectedMode[8]={}; GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE",expectedMode,sizeof(expectedMode));
+                const int expected=std::strcmp(expectedMode,"pq")==0 ? 2 : std::strcmp(expectedMode,"scrgb")==0 ? 1 : 0;
+                // Refuse unknown/intermediate-sized targets rather than save incorrect signal.
+                uint32_t w=0,h=0; runtime->get_screenshot_width_and_height(&w,&h);
+                if (mode && mode==expected && desc.Width==w && desc.Height==h && desc.ArraySize==1 && desc.MipLevels==1 && desc.SampleDesc.Count==1)
+                {
+                    ComPtr<ID3D11Device> dev; ctx->GetDevice(&dev);
+                    ok=SaveReferenceNative(dev.Get(),ctx,tex.Get(),mode,path);
+                }
+            }
+            reshade::log::message(ok?reshade::log::level::info:reshade::log::level::error,
+                ok?"[ShaderBench] Native post-effect HDR capture saved.":"[ShaderBench] Native HDR capture failed (unsupported target or readback).");
+        }
+    }
+    if(data && data->inspection && !data->enabled && rtv.handle) {
+        // Capture above is always unzoomed. ReShade overlay is drawn afterwards.
+        ApplyInspectionZoom(runtime,*data,reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),
+            runtime->get_device()->get_resource_from_view(rtv));
+    }
+    if(!data || data->referenceCapture || !data->enabled)return;
     if(data->sceneSync.Valid())
     {
         if((data->state!=BenchState::Warmup && data->state!=BenchState::Measure) ||
@@ -950,6 +1028,17 @@ static void OnFinishEffects(
 static void OnPresent(reshade::api::effect_runtime *runtime)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
+    if(data && data->inspection && !data->enabled) {
+        // ReShade can skip finish_effects when effects are globally disabled.
+        // Fall back to the real back buffer only with the overlay closed.
+        inspection_zoom::View view;
+        if(!data->zoomApplied && !data->overlayOpen && inspection_zoom::ReadView(view)) {
+            auto* dev=reinterpret_cast<ID3D11Device*>(runtime->get_device()->get_native());
+            ComPtr<ID3D11DeviceContext> ctx;if(dev)dev->GetImmediateContext(&ctx);
+            ApplyInspectionZoom(runtime,*data,ctx.Get(),runtime->get_current_back_buffer());
+        }
+        data->zoomApplied=false;
+    }
     if (!data || !data->enabled || data->state == BenchState::Done || data->state == BenchState::Idle)
         return;
 
@@ -1160,6 +1249,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID)
         reshade::register_event<reshade::addon_event::reshade_begin_effects>(OnBeginEffects);
         reshade::register_event<reshade::addon_event::reshade_finish_effects>(OnFinishEffects);
         reshade::register_event<reshade::addon_event::reshade_present>(OnPresent);
+        reshade::register_event<reshade::addon_event::reshade_open_overlay>(OnOpenOverlay);
         break;
     case DLL_PROCESS_DETACH:
         reshade::unregister_addon(hModule);
