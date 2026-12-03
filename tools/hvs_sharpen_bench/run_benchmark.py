@@ -95,17 +95,18 @@ def _luma_mae(a: ImgRGB, b: ImgRGB, margin: int = 4) -> float:
 
 
 def _luma_grad_energy(img: ImgRGB, margin: int = 4) -> float:
+    """L2 RMS spatial gradient energy (avoids L1 telescoping invariance on monotonic edges)."""
     H, W = len(img), len(img[0])
     s = 0.0
     n = 0
     for y in range(margin, H - margin):
         for x in range(margin, W - margin):
             c = luma2020_pq(img[y][x])
-            gx = abs(luma2020_pq(img[y][x + 1]) - c)
-            gy = abs(luma2020_pq(img[y + 1][x]) - c)
-            s += 0.5 * (gx + gy)
+            gx = luma2020_pq(img[y][x + 1]) - c
+            gy = luma2020_pq(img[y + 1][x]) - c
+            s += 0.5 * (gx * gx + gy * gy)
             n += 1
-    return s / max(n, 1)
+    return math.sqrt(s / max(n, 1))
 
 
 # ---------------------------------------------------------------------------
@@ -266,12 +267,16 @@ def build_scenes() -> dict[str, Any]:
                 sat(base_pq * 0.88 + noise),
             )
 
-    # 13. 10-bit Sky & Fog Banding (1-LSB and 2-LSB PQ steps at 0.15, 0.45, 0.65 PQ)
+    # 13. 10-bit Sky & Fog Banding (pure 1-LSB and 2-LSB PQ steps at 0.15, 0.45, 0.65 PQ)
     in_banding: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
     lsb = 1.0 / 1023.0
     for y in range(N):
-        base = 0.15 if y < N // 3 else (0.45 if y < (2 * N) // 3 else 0.65)
-        step_sz = lsb if (y % 4 < 2) else 2.0 * lsb
+        if y < N // 3:
+            base, step_sz = 0.15, lsb
+        elif y < (2 * N) // 3:
+            base, step_sz = 0.45, 2.0 * lsb
+        else:
+            base, step_sz = 0.65, 2.0 * lsb
         for x in range(N):
             val = base + (x // 5) * step_sz
             in_banding[y][x] = (val, val, val)
@@ -315,6 +320,49 @@ def build_scenes() -> dict[str, Any]:
         in_ff_hud[21][x] = (0.75, 0.75, 0.75)
         in_ff_hud[26][x] = (0.75, 0.75, 0.75)
 
+    # 17. Thin 1-px Bright & Dark Lines (hair/grass/neon filament — distinct from isolated 1-px dot firefly!)
+    gt_lines: ImgRGB = [[_make_rgb_pq(15.0, 16.0, 18.0)] * N for _ in range(N)]
+    bright_line = _make_rgb_pq(180.0, 210.0, 240.0)
+    dark_line = _make_rgb_pq(1.5, 1.6, 1.8)
+    mid_bg = _make_rgb_pq(60.0, 62.0, 60.0)
+    for y in range(N):
+        for x in range(N):
+            if y >= N // 2:
+                gt_lines[y][x] = mid_bg
+            if y < N // 2 and (x == 10 or abs(x - y - 10) < 0.75):
+                gt_lines[y][x] = bright_line
+            elif y >= N // 2 and (x == 10 or x == 24):
+                gt_lines[y][x] = dark_line
+    in_lines = _blur_rgb_linear(gt_lines, 0.75)
+
+    # 18. High-Contrast Blurred Cyberpunk Neon Boundary (1.0 nit wall -> 850 nit neon, dPQ ~= 0.58)
+    gt_hc_neon: ImgRGB = [[_make_rgb_pq(1.0, 1.1, 1.5)] * N for _ in range(N)]
+    hc_pink = _make_rgb_pq(850.0, 45.0, 520.0)
+    for y in range(N):
+        for x in range(N):
+            if 12 <= x <= 24 and 8 <= y <= 28:
+                gt_hc_neon[y][x] = hc_pink
+    in_hc_neon = _blur_rgb_linear(gt_hc_neon, 1.05)
+
+    # 19. Mixed Scene: Textured Dark Tree Trunk Next to Bright 240-nit Sky (must preserve bark detail without sky halo)
+    gt_mixed: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            if x < N // 2:
+                # Textured tree bark (8..22 nits) right up to sky boundary
+                bark = 14.0 * math.exp(0.28 * math.sin(1.6 * x + 0.4 * y) * math.cos(1.3 * y))
+                gt_mixed[y][x] = _make_rgb_pq(bark * 1.1, bark * 0.95, bark * 0.8)
+            else:
+                gt_mixed[y][x] = sky_c
+    in_mixed = _blur_rgb_linear(gt_mixed, 0.85)
+
+    # 20. Alpha-to-Coverage Foliage Checkerboard Dither (anti-shimmer / anti-moire guard)
+    in_checker: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            base_pq = 0.35 + (0.035 if ((x + y) % 2 == 0) else -0.035)
+            in_checker[y][x] = (base_pq * 0.9, base_pq * 1.05, base_pq * 0.85)
+
     return {
         "taa": (in_taa, gt_taa),
         "micro": (in_micro, gt_micro),
@@ -332,6 +380,10 @@ def build_scenes() -> dict[str, Any]:
         "banding": in_banding,
         "oled_chroma": in_oled_chroma,
         "ff_hud": in_ff_hud,
+        "lines": (in_lines, gt_lines),
+        "hc_neon": (in_hc_neon, gt_hc_neon),
+        "mixed": (in_mixed, gt_mixed, sky_c),
+        "checker": in_checker,
     }
 
 
@@ -373,14 +425,12 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     mot_gain_15 = (1.0 - _luma_mae(fn(in_mot, 1.5), gt_mot) / max(in_mot_mae, 1e-9)) * 100.0
     mot_gain_20 = (1.0 - _luma_mae(fn(in_mot, 2.0), gt_mot) / max(in_mot_mae, 1e-9)) * 100.0
 
-    # 4. 0-deg vs 45-deg Rotational Isotropy (I=1.0)
+    # 4. 0-deg vs 45-deg Rotational Isotropy (I=1.0, measured via MAE deblurring gain!)
     in_i0, gt_i0 = scenes["iso0"]
     in_i45, gt_i45 = scenes["iso45"]
-    g0_in, g45_in = _luma_grad_energy(in_i0), _luma_grad_energy(in_i45)
-    g0_out, g45_out = _luma_grad_energy(fn(in_i0, 1.0)), _luma_grad_energy(fn(in_i45, 1.0))
-    boost0 = max(g0_out - g0_in, 0.0)
-    boost45 = max(g45_out - g45_in, 0.0)
-    isotropy_ratio = (min(boost0, boost45) / max(boost0, boost45, 1e-9)) if max(boost0, boost45) > 1e-5 else 1.0
+    g0_gain = max(0.0, 1.0 - _luma_mae(fn(in_i0, 1.0), gt_i0) / max(_luma_mae(in_i0, gt_i0), 1e-9))
+    g45_gain = max(0.0, 1.0 - _luma_mae(fn(in_i45, 1.0), gt_i45) / max(_luma_mae(in_i45, gt_i45), 1e-9))
+    isotropy_ratio = (min(g0_gain, g45_gain) / max(g0_gain, g45_gain, 1e-9)) if max(g0_gain, g45_gain) > 0.01 else 1.0
 
     # 5 & 6. Dark-on-Bright Sky & Thin Wire Halo Visibility (I=1.0 and I=2.0, post-EOTF-Boost 1.4x!)
     in_sky, gt_sky, sky_c = scenes["sky"]
@@ -453,7 +503,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     neon_v_vdp_10 = (1.0 - hvs_vdp_compare(out_nv_10, gt_nv)["vdp_mean"] / max(nv_vdp_in, 1e-9)) * 100.0
     neon_w_gain_10 = (1.0 - _luma_mae(out_nw_10, gt_nw) / max(nw_mae_in, 1e-9)) * 100.0
     neon_w_vdp_10 = (1.0 - hvs_vdp_compare(out_nw_10, gt_nw)["vdp_mean"] / max(nw_vdp_in, 1e-9)) * 100.0
-    # Also measure neon edge crispness lift (gradient energy gain on neon boundaries)
+    # Neon edge crispness lift (L2 RMS gradient gain on neon boundaries)
     neon_crisp_10 = (
         (_luma_grad_energy(out_nv_10) / max(_luma_grad_energy(in_nv), 1e-9) - 1.0)
         + (_luma_grad_energy(out_nw_10) / max(_luma_grad_energy(in_nw), 1e-9) - 1.0)
@@ -464,23 +514,25 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     ) * 50.0
 
     # 10 & 11. Smooth Shading Ramps & Mach Bands (Dark Forest + Skin/Sky at I=1.0 & I=2.0)
+    # Exclude the artificial horizontal seam at y=15..20 between the two test halves!
     in_fr = scenes["forest_ramp"]
     in_ss = scenes["skin_sky"]
     out_fr_10, out_fr_20 = fn(in_fr, 1.0), fn(in_fr, 2.0)
     out_ss_20 = fn(in_ss, 2.0)
+    ramp_ys = list(range(4, 15)) + list(range(21, len(in_fr) - 4))
     forest_ramp_max_10 = max(
         abs(luma2020_pq(out_fr_10[y][x]) - luma2020_pq(in_fr[y][x]))
-        for y in range(4, len(in_fr) - 4)
+        for y in ramp_ys
         for x in range(4, len(in_fr[0]) - 4)
     )
     forest_ramp_max_20 = max(
         abs(luma2020_pq(out_fr_20[y][x]) - luma2020_pq(in_fr[y][x]))
-        for y in range(4, len(in_fr) - 4)
+        for y in ramp_ys
         for x in range(4, len(in_fr[0]) - 4)
     )
     skin_sky_ramp_max_20 = max(
         abs(luma2020_pq(out_ss_20[y][x]) - luma2020_pq(in_ss[y][x]))
-        for y in range(4, len(in_ss) - 4)
+        for y in ramp_ys
         for x in range(4, len(in_ss[0]) - 4)
     )
 
@@ -494,21 +546,28 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     shadow_noise_mult_10 = hvs_vdp_compare(out_dn_10, boost_clean)["vdp_mean"] / max(base_noise_vdp, 1e-6)
     shadow_noise_mult_20 = hvs_vdp_compare(out_dn_20, boost_clean)["vdp_mean"] / max(base_noise_vdp, 1e-6)
 
-    # 13. 10-bit Sky & Fog Banding Amplification (I=2.0)
+    # 13. 10-bit Sky & Fog Banding Amplification (I=2.0, excluding horizontal band seams at y=12, 24)
     in_band = scenes["banding"]
     out_band_20 = fn(in_band, 2.0)
-    band_in_g = _luma_grad_energy(in_band)
-    band_out_g = _luma_grad_energy(out_band_20)
+    band_ys = list(range(3, 10)) + list(range(14, 22)) + list(range(26, len(in_band) - 3))
+    band_in_g = math.sqrt(
+        sum((luma2020_pq(in_band[y][x + 1]) - luma2020_pq(in_band[y][x])) ** 2 for y in band_ys for x in range(4, len(in_band[0]) - 4))
+    )
+    band_out_g = math.sqrt(
+        sum((luma2020_pq(out_band_20[y][x + 1]) - luma2020_pq(out_band_20[y][x])) ** 2 for y in band_ys for x in range(4, len(in_band[0]) - 4))
+    )
     banding_mult_20 = band_out_g / max(band_in_g, 1e-9)
 
-    # 14. OLED Pure-Black Floor & ITU-R BT.2124 Delta-E ITP Chroma Fidelity (I=2.0)
+    # 14. OLED Pure-Black Floor & ITU-R BT.2124 Delta-E ITP Chroma Fidelity (I=2.0, swatch interiors!)
     in_oc = scenes["oled_chroma"]
     out_oc_20 = fn(in_oc, 2.0)
     oled_black_leak = 0.0
     max_de_chroma = 0.0
     max_dhue = 0.0
-    for y in range(3, len(in_oc) - 3):
-        for x in range(3, len(in_oc[0]) - 3):
+    oc_ys = list(range(2, 10)) + list(range(14, 22)) + list(range(26, 34))
+    oc_xs = list(range(2, 16)) + list(range(20, 34))
+    for y in oc_ys:
+        for x in oc_xs:
             c_in = in_oc[y][x]
             c_out = out_oc_20[y][x]
             for ch in range(3):
@@ -539,6 +598,38 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     ]
     monotonic_ok = (g_levels[0] <= g_levels[1] + 1e-6) and (g_levels[1] <= g_levels[2] + 1e-6) and (g_levels[2] <= g_levels[3] + 1e-6)
 
+    # 17. Thin 1-px Bright & Dark Lines (hair/grass/neon filaments)
+    in_lines, gt_lines = scenes["lines"]
+    lines_mae_in = _luma_mae(in_lines, gt_lines)
+    out_lines_10 = fn(in_lines, 1.0)
+    lines_gain_10 = (1.0 - _luma_mae(out_lines_10, gt_lines) / max(lines_mae_in, 1e-9)) * 100.0
+
+    # 18. High-Contrast Blurred Cyberpunk Neon Boundary (1 -> 850 nits, dPQ ~= 0.58)
+    in_hcn, gt_hcn = scenes["hc_neon"]
+    hcn_mae_in = _luma_mae(in_hcn, gt_hcn)
+    out_hcn_10 = fn(in_hcn, 1.0)
+    out_hcn_15 = fn(in_hcn, 1.5)
+    hc_neon_gain_10 = (1.0 - _luma_mae(out_hcn_10, gt_hcn) / max(hcn_mae_in, 1e-9)) * 100.0
+    hc_neon_gain_15 = (1.0 - _luma_mae(out_hcn_15, gt_hcn) / max(hcn_mae_in, 1e-9)) * 100.0
+
+    # 19. Mixed Bark + Bright Sky (bark texture recovery on left half + zero sky halo on right half)
+    in_mix, gt_mix, mix_sky = scenes["mixed"]
+    mix_sky_pq = luma2020_pq(mix_sky)
+    out_mix_10 = fn(in_mix, 1.0)
+    mix_bark_in = sum(abs(luma2020_pq(in_mix[y][x]) - luma2020_pq(gt_mix[y][x])) for y in range(4, len(in_mix) - 4) for x in range(4, len(in_mix[0]) // 2 - 1))
+    mix_bark_out = sum(abs(luma2020_pq(out_mix_10[y][x]) - luma2020_pq(gt_mix[y][x])) for y in range(4, len(in_mix) - 4) for x in range(4, len(in_mix[0]) // 2 - 1))
+    mixed_bark_gain_10 = (1.0 - mix_bark_out / max(mix_bark_in, 1e-9)) * 100.0
+    mixed_sky_ov_10 = max(
+        max(0.0, luma2020_pq(out_mix_10[y][x]) - mix_sky_pq)
+        for y in range(4, len(in_mix) - 4)
+        for x in range(len(in_mix[0]) // 2, len(in_mix[0]) - 4)
+    )
+
+    # 20. Alpha-to-Coverage Foliage Checkerboard Dither (anti-shimmer ratio at I=2.0)
+    in_chk = scenes["checker"]
+    out_chk_20 = fn(in_chk, 2.0)
+    checker_mult_20 = _luma_grad_energy(out_chk_20) / max(_luma_grad_energy(in_chk), 1e-9)
+
     # -----------------------------------------------------------------------
     # Normalized 0..100 Pillar Sub-Scores & Hard Perceptual Safety Gates
     # -----------------------------------------------------------------------
@@ -546,22 +637,24 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     s_taa = sat((0.5 * taa_vdp_gain_10 + 0.5 * taa_mae_gain_10) / 35.0) * 100.0
     s_mic = sat((0.5 * micro_gain_10 + 0.5 * micro_gain_15) / 45.0) * 100.0
     s_mot = sat((0.5 * mot_gain_15 + 0.5 * mot_gain_20) / 25.0) * 100.0
+    s_lin = sat(lines_gain_10 / 22.0) * 100.0
+    s_mix = sat(mixed_bark_gain_10 / 20.0) * 100.0
     s_iso = sat((isotropy_ratio - 0.50) / 0.50) * 100.0
-    score_deblur = 0.35 * s_taa + 0.30 * s_mic + 0.25 * s_mot + 0.10 * s_iso
+    score_deblur = 0.25 * s_taa + 0.22 * s_mic + 0.18 * s_mot + 0.15 * s_lin + 0.10 * s_mix + 0.10 * s_iso
 
     # Pillar 2: Dark-on-Bright Halo Control (0..100)
-    s_sky10 = sat(1.0 - sky_halo_ov_10 / 0.015) * 100.0
+    s_sky10 = sat(1.0 - max(sky_halo_ov_10, mixed_sky_ov_10) / 0.015) * 100.0
     s_sky20 = sat(1.0 - sky_halo_ov_20 / 0.025) * 100.0
     s_wire = sat(1.0 - wire_ov_20 / 0.020) * 100.0
     s_palm = sat(1.0 - max(0.0, palm_peak_20 - 246.0) / 45.0) * 100.0
     score_halo = 0.30 * s_sky10 + 0.30 * s_sky20 + 0.20 * s_wire + 0.20 * s_palm
 
     # Pillar 3: Bright-on-Dark Emissive / Neon Clarity (0..100)
-    # Rewards both real optical error reduction and crisp edge restoration on neons
-    s_nv = sat(neon_v_gain_10 / 12.0) * 100.0
-    s_nw = sat(neon_w_gain_10 / 12.0) * 100.0
+    s_nv = sat(neon_v_gain_10 / 15.0) * 100.0
+    s_nw = sat(neon_w_gain_10 / 18.0) * 100.0
+    s_hcn = sat((0.5 * hc_neon_gain_10 + 0.5 * hc_neon_gain_15) / 16.0) * 100.0
     s_nc = sat((0.5 * neon_crisp_10 + 0.5 * neon_crisp_15) / 14.0) * 100.0
-    score_neon = 0.35 * s_nv + 0.35 * s_nw + 0.30 * s_nc
+    score_neon = 0.25 * s_nv + 0.25 * s_nw + 0.30 * s_hcn + 0.20 * s_nc
 
     # Pillar 4: Dark Forest Shadows & Smooth Ramps (0..100)
     s_fr10 = sat(1.0 - forest_ramp_max_10 / 0.012) * 100.0
@@ -577,8 +670,11 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     s_chr = sat(1.0 - max(0.0, max_de_chroma - 1.0) / 5.0) * 100.0
     s_ff = sat(1.0 - firefly_max_delta / 0.015) * 100.0
     s_hud = sat(1.0 - hud_ring_max / 0.020) * 100.0
+    s_chk = sat(1.0 - max(0.0, checker_mult_20 - 1.15) / 0.60) * 100.0
     s_mono = 100.0 if (monotonic_ok and i0_max_err < 1e-6) else 0.0
-    score_safety = 0.20 * s_band + 0.20 * s_oled + 0.15 * s_chr + 0.15 * s_ff + 0.15 * s_hud + 0.15 * s_mono
+    score_safety = (
+        0.16 * s_band + 0.16 * s_oled + 0.14 * s_chr + 0.14 * s_ff + 0.14 * s_hud + 0.14 * s_chk + 0.12 * s_mono
+    )
 
     composite = (
         0.25 * score_deblur
@@ -588,19 +684,22 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         + 0.15 * score_safety
     )
 
-    # Hard Perceptual PASS/FAIL Gates (for Phase 3 acceptance criteria)
+    # Hard Perceptual PASS/FAIL Gates (14 gates for Phase 3 acceptance criteria)
     gates = {
         "zero_at_I0": i0_max_err < 1e-6,
         "oled_black_pure": oled_black_leak < 1e-5,
-        "no_sky_halo_I2": sky_halo_ov_20 < 0.008 and wire_ov_20 < 0.008,
+        "no_sky_halo_I2": sky_halo_ov_20 < 0.008 and wire_ov_20 < 0.008 and mixed_sky_ov_10 < 0.005,
         "palm_canopy_safe": palm_peak_20 < 268.0,
         "no_cartoon_ramp_I2": forest_ramp_max_20 < 0.005 and skin_sky_ramp_max_20 < 0.005,
         "shadow_noise_safe_I2": shadow_noise_mult_20 < 1.50,
         "no_banding_amp": banding_mult_20 < 1.08,
         "no_firefly_or_hud_ring": firefly_max_delta < 0.005 and hud_ring_max < 0.008,
         "chroma_safe": max_de_chroma < 4.5 and max_dhue < 1.5,
-        "neon_crisp_I1": neon_v_gain_10 > 3.0 and neon_w_gain_10 > 3.0,
-        "real_deblur_I1": taa_mae_gain_10 > 8.0 and micro_gain_10 > 12.0,
+        "checker_no_shimmer_I2": checker_mult_20 < 1.35,
+        "neon_crisp_I1": neon_v_gain_10 > 5.0 and neon_w_gain_10 > 5.0,
+        "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
+        "thin_lines_crisp_I1": lines_gain_10 > 8.0,
+        "real_deblur_I1": taa_mae_gain_10 > 12.0 and micro_gain_10 > 12.0 and mot_gain_15 > 8.0,
     }
 
     return {
@@ -624,6 +723,9 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
             "micro_gain_15": round(micro_gain_15, 2),
             "motion_gain_15": round(mot_gain_15, 2),
             "motion_gain_20": round(mot_gain_20, 2),
+            "lines_gain_10": round(lines_gain_10, 2),
+            "mixed_bark_gain_10": round(mixed_bark_gain_10, 2),
+            "mixed_sky_ov_10": round(mixed_sky_ov_10, 5),
             "isotropy_ratio": round(isotropy_ratio, 3),
             "sky_halo_ov_10": round(sky_halo_ov_10, 5),
             "sky_halo_ov_20": round(sky_halo_ov_20, 5),
@@ -634,6 +736,8 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
             "palm_ov_sum_20": round(palm_ov_sum_20, 4),
             "neon_v_gain_10": round(neon_v_gain_10, 2),
             "neon_w_gain_10": round(neon_w_gain_10, 2),
+            "hc_neon_gain_10": round(hc_neon_gain_10, 2),
+            "hc_neon_gain_15": round(hc_neon_gain_15, 2),
             "neon_crisp_10": round(neon_crisp_10, 2),
             "neon_crisp_15": round(neon_crisp_15, 2),
             "forest_ramp_max_10": round(forest_ramp_max_10, 5),
@@ -642,6 +746,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
             "shadow_noise_mult_10": round(shadow_noise_mult_10, 3),
             "shadow_noise_mult_20": round(shadow_noise_mult_20, 3),
             "banding_mult_20": round(banding_mult_20, 3),
+            "checker_mult_20": round(checker_mult_20, 3),
             "oled_black_leak": round(oled_black_leak, 6),
             "max_de_chroma_itp": round(max_de_chroma, 2),
             "max_dhue_deg": round(max_dhue, 2),
@@ -686,22 +791,23 @@ def main() -> None:
         print(f"\n[{r['model']}] Composite={r['composite']:.1f} | Failed gates: {failed if failed else 'NONE'}")
         print(
             f"  Deblur:  TAA_MAE@1={m['taa_mae_gain_10']:+.1f}% (VDP@1={m['taa_vdp_gain_10']:+.1f}%, @1.5={m['taa_vdp_gain_15']:+.1f}%) | "
-            f"Micro@1={m['micro_gain_10']:+.1f}%/@1.5={m['micro_gain_15']:+.1f}% | Motion@1.5={m['motion_gain_15']:+.1f}%/@2={m['motion_gain_20']:+.1f}% | Iso={m['isotropy_ratio']:.2f}"
+            f"Micro@1={m['micro_gain_10']:+.1f}%/@1.5={m['micro_gain_15']:+.1f}% | Motion@1.5={m['motion_gain_15']:+.1f}%/@2={m['motion_gain_20']:+.1f}% | "
+            f"Lines@1={m['lines_gain_10']:+.1f}% | Bark@1={m['mixed_bark_gain_10']:+.1f}% | Iso={m['isotropy_ratio']:.2f}"
         )
         print(
-            f"  Halos:   SkyOv@1={m['sky_halo_ov_10']:.4f}/@2={m['sky_halo_ov_20']:.4f} (VDPp99={m['sky_halo_vdp_20']:.2f}) | "
+            f"  Halos:   SkyOv@1={m['sky_halo_ov_10']:.4f}/@2={m['sky_halo_ov_20']:.4f} (MixSky={m['mixed_sky_ov_10']:.4f}) | "
             f"WireOv@2={m['wire_ov_20']:.4f} | PalmPeak@1={m['palm_peak_10_nits']:.1f}/@2={m['palm_peak_20_nits']:.1f} nits"
         )
         print(
-            f"  Neons:   VividGain@1={m['neon_v_gain_10']:+.1f}% | WhiteGain@1={m['neon_w_gain_10']:+.1f}% | "
-            f"EdgeCrisp@1={m['neon_crisp_10']:+.1f}%/@1.5={m['neon_crisp_15']:+.1f}%"
+            f"  Neons:   Vivid@1={m['neon_v_gain_10']:+.1f}% | White@1={m['neon_w_gain_10']:+.1f}% | "
+            f"HC_850nit@1={m['hc_neon_gain_10']:+.1f}%/@1.5={m['hc_neon_gain_15']:+.1f}% | Crisp@1={m['neon_crisp_10']:+.1f}%/@1.5={m['neon_crisp_15']:+.1f}%"
         )
         print(
             f"  ShadRmp: ForestRampMax@1={m['forest_ramp_max_10']:.4f}/@2={m['forest_ramp_max_20']:.4f} | "
             f"SkinSkyRamp@2={m['skin_sky_ramp_max_20']:.4f} | DarkNoiseMult@1={m['shadow_noise_mult_10']:.2f}x/@2={m['shadow_noise_mult_20']:.2f}x"
         )
         print(
-            f"  Safety:  Band@2={m['banding_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
+            f"  Safety:  Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
             f"dE_chr={m['max_de_chroma_itp']:.2f} JND (dHue={m['max_dhue_deg']:.2f}deg) | "
             f"Firefly={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
         )

@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.1
+    EOTF Boost v9.10.0
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -11,10 +11,11 @@
     in log-gain (stops) space produces the final gain. PQ highlight roll-off
     removes added boost near the configured target, optional edge-aware
     bilateral highlight detail recovery restores local highlight contrast inside
-    the compressed roll-off shoulder, and optional fused HDR Fast neural
-    sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
-    enhances fine detail before boost with built-in perceptual anti-halo
-    protection and zero sharpening work when disabled.
+    the compressed roll-off shoulder, and optional fused 13-tap diamond HVS
+    analytical HDR sharpening (with FrameGen-safe camera-pan motion boost)
+    enhances fine detail and bright-on-dark neons before boost with built-in
+    human-vision halo, shadow, banding, and chroma protection and zero work
+    when disabled.
 
     File layout:
       1. Compile-Time Feature Switches
@@ -483,21 +484,21 @@ uniform float TransitionFallScale <
 
 uniform bool EnableNeuralSharpen <
     ui_label = "Enable HDR Neural Sharpening";
-    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening")
+    UI_TOOLTIP("Applies fused 13-tap diamond HVS analytical HDR sharpening with optical linear-light edge deconvolution and built-in halo, shadow, banding, and chroma protection.")
 > = false;
 
 uniform float NeuralSharpenIntensity <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
     ui_label = "Sharpening Intensity";
-    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
+    UI_TOOLTIP("Base stationary HDR sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
 > = 1.0;
 
 uniform float NeuralSharpenMotionBoost <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
     ui_label = "Sharpening Motion Boost";
-    UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
+    UI_TOOLTIP("Extra HDR sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.50;
 
 // HDR neural sharpening motion-adaptation constants.
@@ -4018,12 +4019,9 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 // ============================================================================
 
 #if HDR_PIPELINE_COMPILED
-// Lightweight 2D HDR-trained D4-invariant neural sharpener (HDR Fast: 9->4->4->1, 56 FMAs).
+// 13-Tap Diamond Human-Visual-System (HVS) Analytical HDR Sharpener (hvs_diamond13).
 // Runs fused inside PS_MainPass under a screen-wide uniform [branch] (zero overhead when disabled).
-float4 NeuralPReLU4(float4 v, float4 a)
-{
-    return (v >= 0.0.xxxx) ? v : (v * a);
-}
+// Flat / 1-2 LSB 10-bit gradient pixels early-out after the inner 3x3 (skipping radius-2 taps and p^8 math).
 
 // 0-pow ST.2084 Linear [0, 1] -> PQ [0, 1] rational fit on u = L^0.25 (used only in scRGB mode).
 float NeuralFastLinearToPQ(float linearVal)
@@ -4043,64 +4041,24 @@ float NeuralFastPQToLinear(float pq)
     return u2 * u2;
 }
 
-float RunNeuralSharpenHDRFast(
-    float f0, float f1, float f2, float f3, float f4,
-    float f5, float f6, float f7, float f8)
+// 0-pow optical linear-light proxy transform p^8 and exact inverse sqrt^3(q).
+float HvsPow8(float x)
 {
-    // Layer 1: 9 D4-invariant features -> 4 (9 float4 FMAs, 1 float4 register)
-    float4 L1 = float4(-0.010301339, -0.040906064, -0.000712357, 0.063982598);
-    L1 += f0 * float4(-0.057368997, -0.469800442, -0.090089984, 0.139405906);
-    L1 += f1 * float4(-3.294997454, 1.936365843, 0.043172859, -3.357214451);
-    L1 += f2 * float4(-1.922303915, 1.538952827, 1.354675651, -2.099529743);
-    L1 += f3 * float4(-2.677897692, 1.607025027, 1.721893311, -0.681576014);
-    L1 += f4 * float4(0.580526888, 0.944480002, 1.072556257, 0.150558069);
-    L1 += f5 * float4(-0.778412998, 1.281428695, 1.165456057, 0.843372107);
-    L1 += f6 * float4(0.751845956, -0.029736774, 0.859414458, -2.032013416);
-    L1 += f7 * float4(-0.812833071, 1.458263159, 0.951420069, 3.205245495);
-    L1 += f8 * float4(-2.359085083, -0.338601142, 0.224765837, 4.947263718);
-    L1 = NeuralPReLU4(L1, float4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
-
-    // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
-    float4 L2 = float4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
-    L2 += L1.x * float4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
-    L2 += L1.y * float4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
-    L2 += L1.z * float4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
-    L2 += L1.w * float4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
-    L2 = NeuralPReLU4(L2, float4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
-
-    // Layer 3: 4 -> 1 (1 float4 mul + sum)
-    float4 outAcc = L2 * float4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
-    return -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+    float x2 = x * x;
+    float x4 = x2 * x2;
+    return x4 * x4;
 }
 
-// Monotonic silhouette classifier combining four-cell diagonal coherence,
-// normalized Sobel edge energy via the exact parallelogram identity
-// (gx^2 + gy^2 = 2 * (sumA^2 + sumB^2), reusing sumA/sumB from agreement),
-// and gradient sign agreement (rejects 1-px peaks, ridges, and fine texture).
-float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
-                             float p5, float p6, float p7, float p8, float localRange)
+float4 HvsPow8_4(float4 x)
 {
-    float4 a = float4(p4 - p0, p5 - p1, p7 - p3, p8 - p4);
-    float4 b = float4(p1 - p3, p2 - p4, p4 - p6, p5 - p7);
+    float4 x2 = x * x;
+    float4 x4 = x2 * x2;
+    return x4 * x4;
+}
 
-    float aa = dot(a, a);
-    float bb = dot(b, b);
-    float ab2 = 2.0 * dot(a, b);
-    float trace = aa + bb;
-    float diff = aa - bb;
-    float coherence2 = saturate((diff * diff + ab2 * ab2) / max(trace * trace, 2.5e-13));
-
-    const float4 ones = float4(1.0, 1.0, 1.0, 1.0);
-    float sumA = dot(a, ones);
-    float sumB = dot(b, ones);
-    float agreement = saturate(max(abs(sumA), abs(sumB)) /
-                               max(dot(max(abs(a), abs(b)), ones), 5e-7));
-
-    float edgeEnergy = (sumA * sumA + sumB * sumB) / max(8.0 * localRange * localRange, 1.25e-13);
-
-    return smoothstep(0.45, 0.85, max(coherence2, edgeEnergy)) *
-           smoothstep(0.65, 0.90, agreement) *
-           smoothstep(0.008, 0.016, localRange);
+float HvsRoot8(float x)
+{
+    return (x > 0.0) ? sqrt(sqrt(sqrt(x))) : 0.0;
 }
 
 // Fast perceptual saturation proxy (0 = neutral gray, higher = vivid chroma).
@@ -4118,6 +4076,10 @@ float NeuralPerceptualPQSat(float3 origColor, int inputMode)
 
 float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
 {
+    appliedDeltaPQ = 0.0;
+    if (sharpenIntensity <= 0.0001)
+        return origColor;
+
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
     float xL = uv.x - px;
@@ -4125,6 +4087,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float yT = uv.y - py;
     float yB = uv.y + py;
 
+    float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
     float p0, p1, p2, p3, p4, p5, p6, p7, p8;
     [branch]
     if (inputMode == APL_MODE_PQ)
@@ -4141,7 +4104,6 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     }
     else
     {
-        float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
         p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
         p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
         p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
@@ -4153,71 +4115,172 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
     }
 
-    float maxCross = max(max(p1, p7), max(p3, p5));
-    float minCross = min(min(p1, p7), min(p3, p5));
-    float maxDiag  = max(max(p0, p2), max(p6, p8));
-    float minDiag  = min(min(p0, p2), min(p6, p8));
+    float maxC = max(max(p1, p7), max(p3, p5));
+    float minC = min(min(p1, p7), min(p3, p5));
+    float maxD = max(max(p0, p2), max(p6, p8));
+    float minD = min(min(p0, p2), min(p6, p8));
+    float max8 = max(maxC, maxD);
+    float min8 = min(minC, minD);
+    float hi = max(max8, p4);
+    float lo = min(min8, p4);
+    float r3 = hi - lo;
 
-    // Flat-patch OLED black/sky fade + HDR high-contrast aliasing & 1-px firefly protection.
-    float hi = max(max(maxCross, maxDiag), p4);
-    float lo = min(min(minCross, minDiag), p4);
-    float range3x3 = hi - lo;
-    float flatMask = saturate((range3x3 - 0.00050) * (1.0 / (0.00250 - 0.00050)));
-
-    float aliasingSignal  = saturate(((maxCross - minCross) - 0.18) * 5.0);
-    float spikeIntensity  = max(max(0.0, p4 - maxCross), max(0.0, minCross - p4));
-    float fireflySignal   = saturate((spikeIntensity - 0.075) * 8.0);
-    float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal);
-
-    // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
-    float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
-    float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
-    float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
-    float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
-
-    float rawResidual = RunNeuralSharpenHDRFast(
-        p4,
-        avgCrossDiff,    avgDiagDiff,
-        maxCross - p4,   minCross - p4,
-        maxDiag  - p4,   minDiag  - p4,
-        anisoHV,         anisoDiag);
-
-    float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
-
-    // Perceptual anti-halo protection:
-    // 1) Evaluates the cheap chroma-masked luminance gate FIRST so vivid mid-bright
-    //    pixels skip NeuralAntiHaloEdgeMask completely (0.36-0.52 PQ for grays/skies,
-    //    0.54-0.70 PQ for vivid colors; constant 0.16 span -> division-free * 6.25).
-    // 2) Branchless bright positive-overshoot limiter (0.45-0.65 PQ -> up to 85% cap)
-    //    tames overbright backlit foliage while keeping in-bounds & dark contrast intact.
+    // Fast early-out for flat & 1-2 LSB 10-bit banding regions (< 0.0025 PQ):
+    // skips radius-2 fetches, optical p^8 deconvolution, and ridge/valley logic.
     [branch]
-    if (delta != 0.0 && ((hi > 0.36 && range3x3 > 0.008) || hi > 0.45))
-    {
-        if (range3x3 > 0.008)
-        {
-            float chromaMask = smoothstep(0.10, 0.32, NeuralPerceptualPQSat(origColor, inputMode));
-            float tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
-            if (tLum > 0.0)
-            {
-                float lumGate = tLum * tLum * (3.0 - 2.0 * tLum);
-                float haloVis = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3) * lumGate;
-                float bounded = clamp(delta, lo - p4, hi - p4);
-                delta = lerp(delta, bounded, haloVis) * (1.0 - haloVis);
-            }
-        }
+    if (r3 <= 0.0025)
+        return origColor;
 
-        float tBright = saturate((hi - 0.45) * 5.0);
-        float brightGate = tBright * tBright * (3.0 - 2.0 * tBright);
-        float posOvershoot = max(0.0, delta - max(0.0, hi - p4));
-        delta -= posOvershoot * (0.85 * brightGate);
+    // 4 outer radius-2 cardinal diamond taps
+    float px2 = 2.0 * px;
+    float py2 = 2.0 * py;
+    float pN2, pS2, pW2, pE2;
+    [branch]
+    if (inputMode == APL_MODE_PQ)
+    {
+        pN2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x,       uv.y - py2, 0.0, 0.0)).rgb));
+        pS2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x,       uv.y + py2, 0.0, 0.0)).rgb));
+        pW2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x - px2, uv.y,       0.0, 0.0)).rgb));
+        pE2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x + px2, uv.y,       0.0, 0.0)).rgb));
     }
+    else
+    {
+        pN2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x,       uv.y - py2, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        pS2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x,       uv.y + py2, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        pW2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x - px2, uv.y,       0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        pE2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x + px2, uv.y,       0.0, 0.0)).rgb), 0.0) * scrgbScale);
+    }
+
+    float hi5 = max(hi, max(max(pN2, pS2), max(pW2, pE2)));
+    float lo5 = min(lo, min(min(pN2, pS2), min(pW2, pE2)));
+    float r5  = hi5 - lo5;
+
+    float avgC = 0.25 * ((p1 + p7) + (p3 + p5));
+    float avgD = 0.25 * ((p0 + p8) + (p2 + p6));
+    float avgF = 0.25 * ((pN2 + pS2) + (pW2 + pE2));
+
+    // Exact O(k^6) rotationally isotropic 2-band retinal DoG in PQ space
+    float G1    = 0.25 * p4 + 0.60 * avgC + 0.15 * avgD;
+    float G2    = 0.15 * p4 + 0.28 * avgC + 0.47 * avgD + 0.10 * avgF;
+    float bFine = p4 - (0.80 * avgC + 0.20 * avgD);
+    float bMed  = G1 - G2;
+
+    // 1. 10-bit sky/fog banding fade
+    float bandMask = smoothstep(0.0025, 0.0075, r3);
+
+    // 2. 8-neighbor isolated dot-firefly guard (keeps 1-px thin H/V/diag lines & neon filaments)
+    float dotSpike    = max(max(0.0, p4 - max8), max(0.0, min8 - p4));
+    float fireflyMask = 1.0 - smoothstep(0.040, 0.095, dotSpike);
+
+    // 3. True 1-px checkerboard foliage anti-shimmer guard (zero false positives on 45-deg edges)
+    float invR3       = rcp(max(r3, 1e-5));
+    float chkAlt      = abs(p4 - avgC) * invR3;
+    float chkFlat     = 1.0 - max(maxC - minC, maxD - minD) * invR3;
+    float isChecker   = smoothstep(0.60, 0.85, chkAlt * chkFlat);
+    float checkerMask = 1.0 - 0.96 * isChecker;
+
+    // 4. Barten mesopic shadow weight (compensates for steeper PQ dlnL/dPQ in dark shadows)
+    float intenIn         = min(sharpenIntensity, 2.5);
+    float intenOv         = sharpenIntensity / (1.0 + 0.30 * sharpenIntensity);
+    float shadowW         = 1.0 - smoothstep(0.15, 0.35, G2);
+    float shadowNoiseGate = 1.0 - shadowW * (1.0 - smoothstep(0.018, 0.046, r3));
+    float effInI          = min(intenIn, 1.0) + max(intenIn - 1.0, 0.0) * (1.0 - 0.75 * shadowW);
+
+    float baseMask = bandMask * fireflyMask * checkerMask * shadowNoiseGate;
+
+    // 5. Smooth broad-curvature & parabolic shading apex guard (r3/r5 == 0.25 on smooth quadratic crests)
+    float invR5         = rcp(max(r5, 1e-5));
+    float parabolaGuard = smoothstep(0.29, 0.45, r3 * invR5);
+    float hfConc        = max(abs(bFine), 0.75 * abs(bMed)) * invR5;
+    float curveOvMask   = smoothstep(0.060, 0.135, hfConc) * parabolaGuard;
+    float curveInMask   = max(curveOvMask, smoothstep(0.038, 0.095, r3));
+
+    // 6. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
+    //    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
+    //    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
+    float inScale = effInI * baseMask * curveInMask;
+    float pqIn    = clamp((1.75 * bFine + 4.40 * bMed) * inScale, lo - p4, hi - p4);
+
+    float inBounds = pqIn;
+    float optBlend = smoothstep(0.030, 0.100, r3);
+    [branch]
+    if (optBlend > 0.0)
+    {
+        float q4     = HvsPow8(p4);
+        float qC     = dot(HvsPow8_4(float4(p1,  p7,  p3,  p5)),  0.25.xxxx);
+        float qD     = dot(HvsPow8_4(float4(p0,  p8,  p2,  p6)),  0.25.xxxx);
+        float qF     = dot(HvsPow8_4(float4(pN2, pS2, pW2, pE2)), 0.25.xxxx);
+        float qG1    = 0.25 * q4 + 0.60 * qC + 0.15 * qD;
+        float qG2    = 0.15 * q4 + 0.28 * qC + 0.47 * qD + 0.10 * qF;
+        float qbFine = q4 - (0.80 * qC + 0.20 * qD);
+        float qbMed  = qG1 - qG2;
+        float dq     = (1.60 * qbFine + 4.00 * qbMed) * inScale;
+        float optIn  = HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4;
+        inBounds     = lerp(pqIn, optIn, optBlend);
+    }
+
+    // 7. 6-axis Bilateral Ridge/Valley Theorem (R+ / R-) for out-of-bounds crest & trough recovery:
+    //    Identically 0 on every monotonic step edge (sky/roof, 0/45-deg edges),
+    //    strictly positive on blurred ridges, bars, textures, thin lines, and neon tubes.
+    float4 rPos1    = min(p4.xxxx - float4(p1, p3, p0, p2), p4.xxxx - float4(p7, p5, p8, p6));
+    float2 rPos2    = min(p4.xx   - float2(pN2, pW2),       p4.xx   - float2(pS2, pE2));
+    float  ridgePos = max(0.0, max(max(max(rPos1.x, rPos1.y), max(rPos1.z, rPos1.w)), max(rPos2.x, rPos2.y)));
+
+    float4 vNeg1     = min(float4(p1, p3, p0, p2) - p4.xxxx, float4(p7, p5, p8, p6) - p4.xxxx);
+    float2 vNeg2     = min(float2(pN2, pW2)       - p4.xx,   float2(pS2, pE2)       - p4.xx);
+    float  valleyNeg = max(0.0, max(max(max(vNeg1.x, vNeg1.y), max(vNeg1.z, vNeg1.w)), max(vNeg2.x, vNeg2.y)));
+
+    float chromaMask  = smoothstep(0.10, 0.35, NeuralPerceptualPQSat(origColor, inputMode));
+    float surrPol5    = smoothstep(0.28, 0.50, (G2 - lo5) * invR5);
+    float casKnee     = rcp(1.0 + 1.8 * r3);
+    float rawOv       = (1.35 * bFine + 7.20 * bMed) * (0.45 + 0.85 * casKnee) * intenOv * baseMask * curveOvMask;
+    float ovBase      = rawOv - clamp(rawOv, lo - p4, hi - p4);
+    float hudHardFade = 1.0 - smoothstep(0.18, 0.34, r3);
+    float ovMaxBase   = min(0.55 * r5, 0.042) * hudHardFade;
+    float rvNorm      = max(0.12 * r5, 1e-5);
+
+    float ov = 0.0;
+    if (ovBase > 0.0)
+    {
+        float ridgeGate      = smoothstep(0.0, rvNorm, ridgePos);
+        float ovCap          = ovMaxBase * ridgeGate;
+        float skySilhPos     = smoothstep(0.014, 0.026, r5);
+        float brightSkyBlock = smoothstep(0.51, 0.56, max(G2, hi)) * skySilhPos * surrPol5 * (1.0 - 0.75 * chromaMask);
+        float hiCsfTaper     = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chromaMask);
+        float allowPos       = (1.0 - brightSkyBlock) * hiCsfTaper * (1.0 - 0.65 * shadowW);
+        ov = min(ovBase, ovCap) * allowPos;
+    }
+    else if (ovBase < 0.0)
+    {
+        float valleyGate     = smoothstep(0.0, rvNorm, valleyNeg);
+        float ovCap          = ovMaxBase * valleyGate;
+        float skySilhNeg     = smoothstep(0.08, 0.16, r5);
+        float brightRimBlock = smoothstep(0.51, 0.56, hi5) * skySilhNeg * (1.0 - 0.55 * chromaMask);
+        float allowNeg       = (1.0 - brightRimBlock) * (1.0 - 0.72 * shadowW);
+        ov = max(ovBase, -ovCap) * allowNeg;
+    }
+
+    float delta = inBounds + ov;
 
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
-        float3 blackGuard = (delta > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
-        appliedDeltaPQ = (delta > 0.0) ? (delta * saturate(p4 * 32.0)) : delta;
-        return saturate(origColor + delta * blackGuard);
+        if (delta > 0.0)
+        {
+            float3 blackGuard = saturate(origColor * 32.0);
+            appliedDeltaPQ = delta * saturate(p4 * 32.0);
+            return saturate(origColor + delta * blackGuard);
+        }
+        else if (delta < 0.0)
+        {
+            // ICtCp-safe negative delta guard: protects dark channels of vivid colors from crushing
+            float  invP4    = rcp(max(p4, 0.08));
+            float3 negGuard = 0.25 + 0.75 * saturate(origColor * invP4);
+            float3 outColor = saturate(origColor + delta * negGuard);
+            appliedDeltaPQ  = GetLuma2020(outColor) - p4;
+            return outColor;
+        }
+        return origColor;
     }
     else
     {
