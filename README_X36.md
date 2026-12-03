@@ -1,4 +1,4 @@
-# EOTF Boost v9.9 for the MSI MPG 341CQR QD-OLED X36
+# EOTF Boost v9.9.1 for the MSI MPG 341CQR QD-OLED X36
 
 This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder, and optional fused HDR Fast neural sharpening enhances fine detail with FrameGen-safe camera-pan motion boost and perceptual anti-halo protection.
 
