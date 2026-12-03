@@ -1829,10 +1829,10 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 // Compute boosted luminance with edge-aware local highlight detail recovery
 // gated strictly by the analytical BT.2390 roll-off compression (1 - slope).
-// When hlGuideLumaNits >= 0 (neural sharpening active), JBU sampling and detailPQ
-// use the unsharpened pixel luminance to match the pre-sharpen bilateral base layer
-// without double-boosting sharpening overshoots.
-float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float hlGuideLumaNits, float4 boostParams, float boostedKneeNits, int2 pixelCoord)
+// Subtracts the applied neural sharpening residual (sharpenDeltaPQ) from origPQ
+// so JBU sampling and detailPQ match the pre-sharpen bilateral base layer with
+// zero extra texture fetches or pow() calls.
+float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
     float fullyBoostedNits = safeInputLumaNits * max(boostParams.r, 0.0);
@@ -1870,7 +1870,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float hlGui
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
     {
-        float guidePQ = (hlGuideLumaNits >= 0.0) ? NitsToPQ(hlGuideLumaNits) : origPQ;
+        float guidePQ = saturate(origPQ - sharpenDeltaPQ);
         float basePQ = SampleHighlightBasePQ(pixelCoord, guidePQ);
         float detailPQ = clamp(guidePQ - basePQ, -0.06, 0.06);
 
@@ -2014,7 +2014,7 @@ float3 HDRSaturationBuffer(float3 color)
     return LinearToPQBT2100(adjusted / 10000.0);
 }
 
-float3 ApplyBoostAndHDRSaturation(float3 color, float3 rawColor, bool sharpenApplied, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord)
+float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord)
 {
     float3 result = color;
 
@@ -2040,11 +2040,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float3 rawColor, bool sharpenApp
             }
             else
             {
-                float hlGuideLumaNits = -1.0;
-                if (sharpenApplied && IsHighlightDetailActive(boostParams) && (originalLumaNits * boostParams.r > boostedKneeNits))
-                    hlGuideLumaNits = max(GetLuma2020(PQFrameLUT_ToNits(saturate(rawColor))), 0.0);
-
-                float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, hlGuideLumaNits, boostParams, boostedKneeNits, pixelCoord);
+                float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, sharpenDeltaPQ, boostParams, boostedKneeNits, pixelCoord);
                 float colorScale = boostedLumaNits / originalLumaNits;
 
                 if (EnableColorPreservingBoostMode)
@@ -2075,11 +2071,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float3 rawColor, bool sharpenApp
         }
         else
         {
-            float hlGuideLumaNits = -1.0;
-            if (sharpenApplied && IsHighlightDetailActive(boostParams) && (originalLumaNits * boostParams.r > boostedKneeNits))
-                hlGuideLumaNits = max(GetLuma709(rawColor) * SIGNAL_REFERENCE_NITS, 0.0);
-
-            float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, hlGuideLumaNits, boostParams, boostedKneeNits, pixelCoord);
+            float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, sharpenDeltaPQ, boostParams, boostedKneeNits, pixelCoord);
             float colorScale = boostedLumaNits / originalLumaNits;
 
             if (EnableColorPreservingBoostMode)
@@ -4082,7 +4074,8 @@ float RunNeuralSharpenHDRFast(
 }
 
 // Monotonic silhouette classifier combining four-cell diagonal coherence,
-// normalized Sobel edge energy (catches curved silhouettes and corners),
+// normalized Sobel edge energy via the exact parallelogram identity
+// (gx^2 + gy^2 = 2 * (sumA^2 + sumB^2), reusing sumA/sumB from agreement),
 // and gradient sign agreement (rejects 1-px peaks, ridges, and fine texture).
 float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
                              float p5, float p6, float p7, float p8, float localRange)
@@ -4098,38 +4091,32 @@ float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
     float coherence2 = saturate((diff * diff + ab2 * ab2) / max(trace * trace, 2.5e-13));
 
     const float4 ones = float4(1.0, 1.0, 1.0, 1.0);
-    float agreement = saturate(max(abs(dot(a, ones)), abs(dot(b, ones))) /
+    float sumA = dot(a, ones);
+    float sumB = dot(b, ones);
+    float agreement = saturate(max(abs(sumA), abs(sumB)) /
                                max(dot(max(abs(a), abs(b)), ones), 5e-7));
 
-    float gx = (p2 + 2.0 * p5 + p8) - (p0 + 2.0 * p3 + p6);
-    float gy = (p6 + 2.0 * p7 + p8) - (p0 + 2.0 * p1 + p2);
-    float edgeEnergy = (gx * gx + gy * gy) / max(16.0 * localRange * localRange, 2.5e-13);
+    float edgeEnergy = (sumA * sumA + sumB * sumB) / max(8.0 * localRange * localRange, 1.25e-13);
 
     return smoothstep(0.45, 0.85, max(coherence2, edgeEnergy)) *
            smoothstep(0.65, 0.90, agreement) *
            smoothstep(0.008, 0.016, localRange);
 }
 
-// Perceptual Rec.2020 PQ saturation proxy (0 = neutral gray, higher = vivid chroma).
-// Matches PQ and scRGB paths closely with zero pow() calls or extra texture fetches.
+// Fast perceptual saturation proxy (0 = neutral gray, higher = vivid chroma).
+// Zero matrix multiplies, zero pow() calls, zero extra texture fetches.
 float NeuralPerceptualPQSat(float3 origColor, int inputMode)
 {
+    float3 c = (inputMode == APL_MODE_PQ) ? saturate(origColor) : max(origColor, 0.0.xxx);
+    float cMax = max(c.r, max(c.g, c.b));
+    float cMin = min(c.r, min(c.g, c.b));
     if (inputMode == APL_MODE_PQ)
-    {
-        float3 satRGB = saturate(origColor);
-        float cMax = max(satRGB.r, max(satRGB.g, satRGB.b));
-        float cMin = min(satRGB.r, min(satRGB.g, satRGB.b));
         return (cMax - cMin) / max(cMax, 1e-4);
-    }
 
-    float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-    float3 rec2020 = HDRSaturationRec709ToRec2020(origColor) * scrgbScale;
-    float cMax = NeuralFastLinearToPQ(max(rec2020.r, max(rec2020.g, rec2020.b)));
-    float cMin = NeuralFastLinearToPQ(min(rec2020.r, min(rec2020.g, rec2020.b)));
-    return (cMax - cMin) / max(cMax, 1e-4);
+    return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
 }
 
-float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity)
+float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
 {
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
@@ -4198,56 +4185,46 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
 
     // Perceptual anti-halo protection:
-    // 1) Chromatic-masked silhouette gating: bright low-saturation surfaces (grays, clouds,
-    //    concrete, pale/clear sky blue) suppress halos early (~20-110 nits, PQ 0.36-0.52),
-    //    while vivid saturated colors mask ringing until much brighter (~135-620 nits,
-    //    PQ 0.54-0.70). Evaluates local peak hi symmetrically on both sides of silhouettes
-    //    and attenuates both overshoot and in-bounds residual to prevent CNN ramp-darkening.
-    // 2) Bright positive-overshoot limiter: caps residual spikes above local hi on bright
-    //    non-monotonic detail (backlit foliage, palm fronds) while preserving all in-bounds
-    //    edge steepening and dark-side micro-contrast.
+    // 1) Evaluates the cheap chroma-masked luminance gate FIRST so vivid mid-bright
+    //    pixels skip NeuralAntiHaloEdgeMask completely (0.36-0.52 PQ for grays/skies,
+    //    0.54-0.70 PQ for vivid colors; constant 0.16 span -> division-free * 6.25).
+    // 2) Branchless bright positive-overshoot limiter (0.45-0.65 PQ -> up to 85% cap)
+    //    tames overbright backlit foliage while keeping in-bounds & dark contrast intact.
     [branch]
-    if (hi > 0.36 && delta != 0.0)
+    if (delta != 0.0 && ((hi > 0.36 && range3x3 > 0.008) || hi > 0.45))
     {
         if (range3x3 > 0.008)
         {
-            float edgeMask = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
-            if (edgeMask > 1e-4)
+            float chromaMask = smoothstep(0.10, 0.32, NeuralPerceptualPQSat(origColor, inputMode));
+            float tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
+            if (tLum > 0.0)
             {
-                float pqSat = NeuralPerceptualPQSat(origColor, inputMode);
-                float chromaMask = smoothstep(0.10, 0.32, pqSat);
-                float gateLo = lerp(0.36, 0.54, chromaMask);
-                float gateHi = lerp(0.52, 0.70, chromaMask);
-                float haloVis = edgeMask * smoothstep(gateLo, gateHi, hi);
-
+                float lumGate = tLum * tLum * (3.0 - 2.0 * tLum);
+                float haloVis = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3) * lumGate;
                 float bounded = clamp(delta, lo - p4, hi - p4);
                 delta = lerp(delta, bounded, haloVis) * (1.0 - haloVis);
             }
         }
 
-        if (delta > 0.0 && hi > 0.45)
-        {
-            float headroom = max(0.0, hi - p4);
-            float posOvershoot = delta - headroom;
-            if (posOvershoot > 0.0)
-            {
-                float brightGate = smoothstep(0.45, 0.65, hi);
-                delta = headroom + posOvershoot * (1.0 - 0.85 * brightGate);
-            }
-        }
+        float tBright = saturate((hi - 0.45) * 5.0);
+        float brightGate = tBright * tBright * (3.0 - 2.0 * tBright);
+        float posOvershoot = max(0.0, delta - max(0.0, hi - p4));
+        delta -= posOvershoot * (0.85 * brightGate);
     }
 
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
         float3 blackGuard = (delta > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
+        appliedDeltaPQ = (delta > 0.0) ? (delta * saturate(p4 * 32.0)) : delta;
         return saturate(origColor + delta * blackGuard);
     }
     else
     {
         float blackGuard = (delta > 0.0) ? saturate(p4 * 50.0) : 1.0;
+        appliedDeltaPQ = delta * blackGuard;
         float yOld = NeuralFastPQToLinear(p4);
-        float yNew = NeuralFastPQToLinear(saturate(p4 + delta * blackGuard));
+        float yNew = NeuralFastPQToLinear(saturate(p4 + appliedDeltaPQ));
         float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
         return origColor * ratio;
     }
@@ -4543,12 +4520,11 @@ float4 PS_MainPass(
     float4 mainMeta : TEXCOORD2,
     nointerpolation float sharpenIntensity : TEXCOORD3) : SV_Target
 {
-    float3 rawColor = tex2Dlod(SamplerBackBufferPoint, float4(texcoord, 0.0, 0.0)).rgb;
-    float3 color = rawColor;
+    float3 color = tex2Dlod(SamplerBackBufferPoint, float4(texcoord, 0.0, 0.0)).rgb;
     int inputMode = ResolveEffectiveAPLInputMode();
     bool shaderActive = (inputMode < APL_MODE_SDR);
     bool boostActive = EnableEOTFBoost && shaderActive;
-    bool sharpenApplied = false;
+    float sharpenDeltaPQ = 0.0;
     float3 finalColor = color;
 
     if (shaderActive)
@@ -4556,16 +4532,13 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-        {
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity);
-            sharpenApplied = true;
-        }
+            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ);
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, rawColor, sharpenApplied, boostParams, mainMeta.z, mainMeta.w, pixelCoord);
+            finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord);
         }
         else
         {
