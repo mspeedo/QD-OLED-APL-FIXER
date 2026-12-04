@@ -1927,7 +1927,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)
         return 0.0;
 
     const float3 dWeights = float3(0.23819074, 0.54110764, 0.22070162);
-    float ratio = dot(rec2020, dWeights) / neutral;
+    float invNeutral = 1.0 / neutral;
+    float ratio = dot(rec2020, dWeights) * invNeutral;
     if (ratio <= 0.0)
         return 1.0;
 
@@ -1940,7 +1941,7 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)
 
         // Inverse distance to the first intersection with the RGB cube.
         // This stays bounded even when the color is nearly gray.
-        float invBoundary = max((neutral - low) / neutral,
+        float invBoundary = max(1.0 - low * invNeutral,
                                 (high - neutral) / (channelLimit - neutral));
         float roomNumerator = 1.0 - invBoundary;
         float roomDenominator = invBoundary + (ratio - 1.0);
@@ -2063,7 +2064,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
 
         if (originalLumaNits <= 1e-6)
         {
-            result = HDRSaturationBuffer(color);
+            result = (HDRSaturationPercent != 100) ? HDRSaturationLinearRGB(color, false) : color;
         }
         else
         {
@@ -2079,7 +2080,8 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
                 colorScale = SoftLimitBoostScale(colorScale, maxHuePreservingScale, COLOR_PRESERVING_BOOST_KNEE);
             }
 
-            result = HDRSaturationBuffer(linearColor * colorScale);
+            float3 boostedLinear = linearColor * colorScale;
+            result = (HDRSaturationPercent != 100) ? HDRSaturationLinearRGB(boostedLinear, false) : boostedLinear;
         }
     }
 
@@ -4512,6 +4514,7 @@ float4 PS_MainPass(
 #endif
     }
 
+    [branch]
     if (ShowOSD)
     {
         float rawInputAPL = 0.0;
