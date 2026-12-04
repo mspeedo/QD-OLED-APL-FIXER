@@ -4057,16 +4057,15 @@ float RunNeuralSharpenHDRFast(
     L1 = NeuralPReLU4(L1, float4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
 
     // Layer 2: 4 -> 4 (4 float4 FMAs, 1 float4 register)
-    float4 L2 = float4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
-    L2 += L1.x * float4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
-    L2 += L1.y * float4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
-    L2 += L1.z * float4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
-    L2 += L1.w * float4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
-    L2 = NeuralPReLU4(L2, float4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
-
-    // Layer 3: 4 -> 1 (1 float4 mul + sum)
-    float4 outAcc = L2 * float4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
-    return -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+    // The second hidden unit has exactly zero outgoing weight; omit it explicitly.
+    float3 L2 = float3(0.022662878, -0.181786254, -0.045692250);
+    L2 += L1.x * float3(1.139981031, -0.564447761, -1.033549786);
+    L2 += L1.y * float3(-0.515334785, -0.996764004, -0.367121935);
+    L2 += L1.z * float3(-1.506982327, 0.409282655, 0.643486917);
+    L2 += L1.w * float3(-0.588584960, 1.063309431, 1.027972460);
+    L2 = (L2 >= 0.0.xxx) ? L2 : L2 * float3(-0.000004693, -0.000035866, 0.000001998);
+    float3 outAcc = L2 * float3(-0.601517379, -0.350183696, 0.326832771);
+    return -0.000004762 + outAcc.x + (outAcc.y + outAcc.z);
 }
 
 // Four-cell directional edge classifier in a diagonal basis.
