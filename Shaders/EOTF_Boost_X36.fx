@@ -4026,6 +4026,14 @@ float NeuralFastLinearToPQ(float linearVal)
     return saturate(num / den);
 }
 
+float4 NeuralFastLinearToPQ4(float4 linearVal)
+{
+    float4 u = sqrt(sqrt(saturate(linearVal)));
+    float4 num = u * (-0.937040 + u * (60.908867 + u * 3.589653));
+    float4 den = 1.0 + u * (20.243761 + u * 42.309906);
+    return saturate(num / den);
+}
+
 // 0-pow, 0-sqrt ST.2084 PQ [0, 1] -> Linear [0, 1] rational fit via u^4 (used only in scRGB mode).
 float NeuralFastPQToLinear(float pq)
 {
@@ -4115,16 +4123,22 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     }
     else
     {
-        float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-        p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
-        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        float3 luma709Scaled = float3(0.2126, 0.7152, 0.0722) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001);
+        float4 lumaA = float4(
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb, luma709Scaled));
+        float4 lumaB = float4(
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb, luma709Scaled),
+            dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb, luma709Scaled));
+        p4 = NeuralFastLinearToPQ(dot(origColor, luma709Scaled));
+        float4 pqA = NeuralFastLinearToPQ4(lumaA);
+        float4 pqB = NeuralFastLinearToPQ4(lumaB);
+        p0 = pqA.x; p1 = pqA.y; p2 = pqA.z; p3 = pqA.w;
+        p5 = pqB.x; p6 = pqB.y; p7 = pqB.z; p8 = pqB.w;
     }
 
     float maxCross = max(max(p1, p7), max(p3, p5));
