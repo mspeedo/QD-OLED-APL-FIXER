@@ -419,6 +419,9 @@ struct WindowState
     int lightingMode = 1;
     bool titleDirty = false;
     bool bridgeReset = false;
+    // Phase-indexed profiling is temporary, bounded and pointer-free.
+    uint32_t bridgePhaseEpoch=0;
+    ULONGLONG bridgePhaseDeadline=0;
     bool needsResize = false;
     UINT pendingWidth = 0;
     UINT pendingHeight = 0;
@@ -3850,7 +3853,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     static inspection_zoom::Mouse zoom;
-    if(st && !st->benchMode && zoom.handle(hwnd,msg,wParam,lParam))return 0;
+    if(st && !st->benchMode && !st->bridgePhaseEpoch && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
     {
     // Fixed, pointer-free commands from the locally authorized benchmark bridge.
@@ -3873,6 +3876,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0x37000000 | (st->streamline?1:0) | (st->dlss?2:0) |
                 (st->fgActive?4:0) | (st->inspectionActive?8:0) | (st->renderedFrame?16:0) |
                 ((st->fgMultiplier & 15u)<<8);
+        if(wParam==19&&lParam==0)return 0x38000000; // phase protocol v1
+        if(wParam==18&&lParam==0){
+            st->bridgePhaseEpoch=0;st->bridgePhaseDeadline=0;
+            SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
+            return 1;
+        }
+        if(wParam==17&&lParam>0&&static_cast<uint64_t>(lParam)<=0x7fffffffu){
+            inspection_zoom::View view;
+            if(st->benchMode||st->bridgePhaseEpoch||st->fullscreenPending||st->needsResize||
+                st->gpuProfile||st->hdrStats||inspection_zoom::ReadView(view)||IsIconic(hwnd))return 0;
+            st->bridgePhaseEpoch=static_cast<uint32_t>(lParam);
+            st->bridgePhaseDeadline=GetTickCount64()+240000;
+            st->bridgeReset=true;
+            return 1;
+        }
+        if(st->bridgePhaseEpoch)return 0; // no scene mutations during a window
         if (wParam == 1 && lParam == 0) { st->bridgeReset = true; return 1; }
         // Only automated benchmarks have fixed scene settings. Streamline
         // supports live controls, except disabling DLSS's temporal path.
@@ -3939,6 +3958,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;
         }
         if (st && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
+        if(st&&st->bridgePhaseEpoch)return 0; // preserve the agreed workload
         if (st && !st->benchMode)
         {
             if (wParam == VK_F11 && !(lParam & (1L<<30))) {
@@ -4451,6 +4471,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
     inspection_zoom::Start(!cfg.benchMode);
+    SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
@@ -5185,6 +5206,14 @@ static int RunBenchmark(int argc, char **argv)
             DispatchMessageW(&msg);
         }
         if (!running) break;
+        if(winState.bridgePhaseEpoch && (GetTickCount64()>=winState.bridgePhaseDeadline ||
+            IsIconic(hwnd) || (winState.needsResize &&
+            (winState.pendingWidth!=winState.outputWidth||winState.pendingHeight!=winState.outputHeight)))){
+            // A resized/minimized or expired window must never masquerade
+            // as a complete phase-matched workload.
+            winState.bridgePhaseEpoch=0;winState.bridgePhaseDeadline=0;
+            SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
+        }
         if (winState.bridgeReset)
         {
             frameCount = 0;
@@ -5468,7 +5497,7 @@ static int RunBenchmark(int argc, char **argv)
         prevFrameTime = curQpc;
         if (!winState.paused)
         {
-            if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
+            if (cfg.benchMode || winState.bridgePhaseEpoch) animTimeSec = static_cast<double>(frameCount) * benchDt;
             else if(cfg.fixedSceneStep)animTimeSec += frameCount?benchDt:0.0;
             else animTimeSec += realDt;
         }
@@ -6247,6 +6276,14 @@ static int RunBenchmark(int argc, char **argv)
             streamline.marker(sl::PCLMarker::ePresentStart);
         }
 #endif
+        // In-process host submission index consumed by the leased X36
+        // profiler inside ReShade callbacks. No file I/O or GPU readback.
+        if(winState.bridgePhaseEpoch){
+            char phase[80]={};
+            std::snprintf(phase,sizeof(phase),"%u %llu",winState.bridgePhaseEpoch,
+                static_cast<unsigned long long>(frameCount));
+            SetEnvironmentVariableA("X36_BENCH_PHASE",phase);
+        }
         swapChain1->Present(0, presentFlags);
 #ifdef BENCH_STREAMLINE
         if(useSL){
@@ -6292,6 +6329,7 @@ static int RunBenchmark(int argc, char **argv)
     if(useSL){streamline.stop();bench12::activeStreamline=nullptr;}
 #endif
 #endif
+    SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
     if (cfg.fpsLimit > 0) timeEndPeriod(1);
     if(statsWindow)DestroyWindow(statsWindow);
     if(gpuWindow)DestroyWindow(gpuWindow);

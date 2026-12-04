@@ -414,3 +414,17 @@ current-to-previous projection and the depth MRT uses the actual hit
 depth. Hardware sky depth, cloud shader settings, radiance and non-SL
 rendering remain unchanged. Animated fabric shading itself is not a
 rigid motion signal. Hardware temporal-quality validation is pending.
+
+Phase-matched X36 bridge comparisons: matching profiler/bridge versions
+automatically reset the scene and temporal history per A-B-A window and
+temporarily use frame-indexed scene time (1/requested FPS, 1/120 uncapped).
+The bridge arms the profiler before requesting reset, and profiles the same
+host-frame interval after a fixed frame-count warmup. Scene controls are
+locked during each active interval; Escape/close remain available. Resize,
+minimize or a 240-second host timeout cancels phase indexing. Close overlays,
+turn off H/G diagnostics, reset zoom to 1x and leave settings unchanged.
+Ordinary interactive animation resumes after each window. Timing rows include
+host epoch/frame; the bridge rejects missing frames or unequal submission
+multiplicity. This does not reset private X36 effect resources; use adequate
+warmup. FG-generated callback attribution is host-submission based, not
+independently verified generated-frame identity.
