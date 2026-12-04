@@ -387,6 +387,7 @@ struct HostConfig
     bool flushL2 = false;
     bool enableBalloons = true;
     bool enableArtifactStress = false;
+    bool rawArtifactStress = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
@@ -435,7 +436,7 @@ struct alignas(16) FrameCB
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
     float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons
-    float temporalParams[4]; // x=previous animation time
+    float temporalParams[4]; // x=previous animation time, y=stable stress sampling, zw=projection jitter
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -1715,24 +1716,63 @@ bool EvalArtifactStressNits(float3 origin, float3 rd, out float3 result)
     return true;
 }
 
+// Cancel the projection's Halton offset when sampling the stationary test
+// target. The sky/scene itself retains its normal temporal sampling.
+float3 StressRay(float2 ndc)
+{
+    float4 w=mul(float4(ndc+g_TemporalParams.zw,1,1),g_InvViewProj);
+    return normalize(w.xyz/w.w-g_CamPos.xyz);
+}
+float4 StableStressCoverage(float2 ndc)
+{
+    float3 ray=StressRay(ndc);
+    // Cheap conservative reject: the rig occupies a small part of the sky.
+    // The projected pixel footprint gives an expanded test at low resolution.
+    float2 p=(g_CamPos.xyz+(78.0-g_CamPos.z)/max(ray.z,0.001)*ray).xy-float2(18,39);
+    float2 margin=abs(ddx(p))+abs(ddy(p))+0.01;
+    if(ray.z<=0.001 || any(abs(p)>float2(6.6,3.4)+margin))return 0.0.xxxx;
+    float4 accum=0.0.xxxx;
+    // Fixed 4x4 subpixel grid, integrated in linear HDR, not PQ.
+    // Unlike a single jittered sample, narrow wires/glints retain coverage
+    // without on/off changes every Halton phase.
+    [loop] for(int y=0;y<4;++y)
+    {
+        [loop] for(int x=0;x<4;++x)
+        {
+            float2 o=(float2(x,y)+0.5)/4.0-0.5;
+            float3 r=StressRay(ndc+o*float2(2,-2)*g_ScreenParams.zw);
+            float3 n;
+            if(EvalArtifactStressNits(g_CamPos.xyz,r,n))accum+=float4(n,1.0);
+        }
+    }
+    return accum*(1.0/16.0);
+}
 BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
 {
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
     float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
+    float4 stress=0.0.xxxx;
     [branch] if (g_JitterParams.z > 0.5)
     {
-        float3 stress;
-        if (EvalArtifactStressNits(g_CamPos.xyz,rd,stress)) return BENCH_SKYWATER_OUTPUT(float4(stress,1.0),wp4.xyz/wp4.w,1.0);
+        [branch] if(g_TemporalParams.y>0.5)
+            stress=StableStressCoverage(ndc);
+        else
+        {
+            float3 raw;
+            if(EvalArtifactStressNits(g_CamPos.xyz,rd,raw))stress=float4(raw,1.0);
+        }
+        if(stress.a>=1.0) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb,1.0),wp4.xyz/wp4.w,1.0);
     }
     [branch] if (g_TestParams.z > 0.5)
     {
         float3 balloons;
-        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(balloons,1.0),wp4.xyz/wp4.w,1.0);
+        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
     }
     const int cloudSteps = 48;
     const int lightSteps = 8;
-    return BENCH_SKYWATER_OUTPUT(float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0),wp4.xyz/wp4.w,1.0);
+    float3 sky=EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps);
+    return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+sky*(1.0-stress.a), 1.0),wp4.xyz/wp4.w,1.0);
 }
 
 // ============================================================================
@@ -2318,14 +2358,20 @@ float3 ReferenceNits(float2 uv, float2 pixel, float peak)
 
 float4 PSPresent(FullscreenPSIn i) : SV_Target
 {
-    float3 nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-    if (g_HorizonNits.w > 0.5)
-        nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * ((g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.32 : 0.40);
-
     int modeId = int(g_SunColorNits.w + 0.5);
-    if (g_TestParams.x > 0.5)
+    float3 nits;
+    [branch] if (g_TestParams.x > 0.5)
+    {
+        // Pixel-exact reference chart; never consume temporal scene inputs.
         nits = ReferenceNits(i.uv,i.pos.xy,modeId==0?100.0:g_ExtraParams.w);
-    else if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
+    }
+    else
+    {
+        nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
+        if (g_HorizonNits.w > 0.5)
+            nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * ((g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.32 : 0.40);
+        if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
+    }
     if (modeId == 2)      return float4(LinearToPQ(nits / 10000.0), 1.0);
     else if (modeId == 1) return float4(BT2020To709(nits) / 80.0, 1.0);
     else                  return float4(LinearToSRGB(ACESFilm(max(BT2020To709(nits),0.0.xxx) / 200.0)), 1.0);
@@ -3762,7 +3808,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == VK_SPACE && !(lParam & (1L << 30))) { st->paused = !st->paused; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'J' && !(lParam & (1L << 30))) { st->enableArtifactStress = !st->enableArtifactStress; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == 'P') { st->patterns = !st->patterns; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'P' && !(lParam & (1L << 30))) { st->patterns = !st->patterns; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
             if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
@@ -3816,6 +3862,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-balloons") == 0) cfg.enableBalloons = false;
         else if (std::strcmp(argv[i], "--artifact-stress") == 0) cfg.enableArtifactStress = true;
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
+        else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -4517,6 +4564,58 @@ static int RunBenchmark(int argc, char **argv)
             test(vsFs.Get(),ps,nullptr,1,out,nullptr,nullptr);
         test(vsFs.Get(),psPresent.Get(),nullptr,1,hdr,nullptr,nullptr);
         context->clearBindings();context->graphics.clear();
+        // Exercise the real HDR chart across frame allocator rotation,
+        // varying temporal constants and both logical backbuffer targets.
+        // Compare actual PQ pixels instead of only compiling the PSO.
+        {
+            constexpr UINT width=64,height=64;
+            D3D11_TEXTURE2D_DESC td={};td.Width=width;td.Height=height;td.MipLevels=td.ArraySize=1;
+            td.Format=DXGI_FORMAT_R10G10B10A2_UNORM;td.SampleDesc.Count=1;td.BindFlags=D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> buffers[2],readback;ComPtr<ID3D11RenderTargetView> views[2];
+            for(int i=0;i<2;++i){
+                bench12::check(device->CreateTexture2D(&td,nullptr,&buffers[i]),"chart buffer");
+                bench12::check(device->CreateRenderTargetView(buffers[i].Get(),nullptr,&views[i]),"chart RTV");
+            }
+            td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            bench12::check(device->CreateTexture2D(&td,nullptr,&readback),"chart readback");
+            D3D11_BUFFER_DESC cbd={};cbd.ByteWidth=sizeof(FrameCB);cbd.Usage=D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            ComPtr<ID3D11Buffer> constants;bench12::check(device->CreateBuffer(&cbd,nullptr,&constants),"chart constants");
+            ID3D11Buffer* cbs[]={constants.Get()};
+            context->VSSetConstantBuffers(0,1,cbs);context->PSSetConstantBuffers(0,1,cbs);
+            context->VSSetShader(vsFs.Get(),nullptr,0);context->PSSetShader(psPresent.Get(),nullptr,0);
+            context->IASetInputLayout(nullptr);context->OMSetDepthStencilState(nullptr,0);
+            context->OMSetBlendState(nullptr,nullptr,~0u);
+            D3D11_RASTERIZER_DESC rd={};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
+            ComPtr<ID3D11RasterizerState> raster;bench12::check(device->CreateRasterizerState(&rd,&raster),"chart raster");
+            context->RSSetState(raster.Get());D3D11_VIEWPORT vp={0,0,float(width),float(height),0,1};
+            context->RSSetViewports(1,&vp);
+            std::vector<uint32_t> expected(width*height);
+            for(unsigned frame=0;frame<8;++frame){
+                FrameCB c={};c.sunColorNits[3]=2;c.extraParams[3]=1300;c.testParams[0]=1;
+                c.camPos[3]=float(frame);c.extraParams[1]=float(frame);
+                c.jitterParams[0]=float(frame)*0.0001f;c.horizonNits[3]=float(frame&1);
+                D3D11_MAPPED_SUBRESOURCE map={};
+                bench12::check(context->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map),"chart CB map");
+                std::memcpy(map.pData,&c,sizeof(c));context->Unmap(constants.Get(),0);
+                ID3D11RenderTargetView* target[]={views[frame&1].Get()};
+                context->OMSetRenderTargets(1,target,nullptr);context->Draw(3,0);
+                context->OMSetRenderTargets(0,nullptr,nullptr);context->CopyResource(readback.Get(),buffers[frame&1].Get());
+                bench12::check(context->Map(readback.Get(),0,D3D11_MAP_READ,0,&map),"chart pixel map");
+                bool ok=true;
+                for(UINT y=0;y<height;++y){
+                    auto* row=static_cast<const unsigned char*>(map.pData)+size_t(y)*map.RowPitch;
+                    if(frame==0)std::memcpy(expected.data()+y*width,row,width*4);
+                    else ok=ok&&std::memcmp(expected.data()+y*width,row,width*4)==0;
+                }
+                context->Unmap(readback.Get(),0);
+                if(!ok)throw std::runtime_error("HDR chart changed with temporal state or buffer index");
+            }
+            if(std::all_of(expected.begin(),expected.end(),[&](uint32_t x){return x==expected[0];}))
+                throw std::runtime_error("HDR chart test rendered a uniform image");
+            context->core->idle();context->clearBindings();context->graphics.clear();
+            std::printf("[Motion PSO test] HDR reference chart is pixel-identical across 8 frames.\n");
+        }
         std::printf("[Motion PSO test] All 20 landscape pipelines passed on WARP.\n");
         return 0;
     }
@@ -5232,6 +5331,13 @@ static int RunBenchmark(int argc, char **argv)
         fcb.lightViewProjNear = lightVPNear;
         fcb.lightViewProjFar  = lightVPFar;
         fcb.temporalParams[0]=float(resetTaaHistory?animTimeSec:prevAnimTimeSec);
+        // Keep the stationary interactive stress rig's coverage independent
+        // of the Halton phase. Preserve raw jitter for reference/benchmark
+        // sampling, moving-camera tests, and explicit raw mode.
+        fcb.temporalParams[1]=(winState.enableArtifactStress && winState.cameraMode==1 &&
+            winState.enableTaa && !cfg.rawArtifactStress && !cfg.referenceTest && !cfg.benchMode)?1.0f:0.0f;
+        fcb.temporalParams[2]=jitX;
+        fcb.temporalParams[3]=jitY;
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
         fcb.sunDir[0] = sunDir.x; fcb.sunDir[1] = sunDir.y; fcb.sunDir[2] = sunDir.z; fcb.sunDir[3] = static_cast<float>(winState.lightingMode);
         fcb.sunColorNits[0] = sunCol.x; fcb.sunColorNits[1] = sunCol.y; fcb.sunColorNits[2] = sunCol.z; fcb.sunColorNits[3] = static_cast<float>(modeId);
