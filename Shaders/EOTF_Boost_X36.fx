@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.1
+    EOTF Boost v9.9.2
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -4185,31 +4185,21 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
 
     // Perceptual anti-halo protection:
-    // 1) Evaluates the cheap chroma-masked luminance gate FIRST so vivid mid-bright
-    //    pixels skip NeuralAntiHaloEdgeMask completely (0.36-0.52 PQ for grays/skies,
-    //    0.54-0.70 PQ for vivid colors; constant 0.16 span -> division-free * 6.25).
-    // 2) Branchless bright positive-overshoot limiter (0.45-0.65 PQ -> up to 85% cap)
-    //    tames overbright backlit foliage while keeping in-bounds & dark contrast intact.
+    // Evaluates the cheap chroma-masked luminance gate FIRST so vivid mid-bright
+    // pixels skip NeuralAntiHaloEdgeMask completely (0.36-0.52 PQ for grays/skies,
+    // 0.54-0.70 PQ for vivid colors; constant 0.16 span -> division-free * 6.25).
     [branch]
-    if (delta != 0.0 && ((hi > 0.36 && range3x3 > 0.008) || hi > 0.45))
+    if (hi > 0.36 && range3x3 > 0.008 && delta != 0.0)
     {
-        if (range3x3 > 0.008)
+        float chromaMask = smoothstep(0.10, 0.32, NeuralPerceptualPQSat(origColor, inputMode));
+        float tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
+        if (tLum > 0.0)
         {
-            float chromaMask = smoothstep(0.10, 0.32, NeuralPerceptualPQSat(origColor, inputMode));
-            float tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
-            if (tLum > 0.0)
-            {
-                float lumGate = tLum * tLum * (3.0 - 2.0 * tLum);
-                float haloVis = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3) * lumGate;
-                float bounded = clamp(delta, lo - p4, hi - p4);
-                delta = lerp(delta, bounded, haloVis) * (1.0 - haloVis);
-            }
+            float lumGate = tLum * tLum * (3.0 - 2.0 * tLum);
+            float haloVis = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3) * lumGate;
+            float bounded = clamp(delta, lo - p4, hi - p4);
+            delta = lerp(delta, bounded, haloVis) * (1.0 - haloVis);
         }
-
-        float tBright = saturate((hi - 0.45) * 5.0);
-        float brightGate = tBright * tBright * (3.0 - 2.0 * tBright);
-        float posOvershoot = max(0.0, delta - max(0.0, hi - p4));
-        delta -= posOvershoot * (0.85 * brightGate);
     }
 
     [branch]
