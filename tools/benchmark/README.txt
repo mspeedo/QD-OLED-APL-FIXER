@@ -340,16 +340,20 @@ preset in interactive ReShade before launching the benchmark.
 ARTIFACT STRESS TEST
   J: toggle the artifact stress rig (default OFF); in reference mode rebuilds both cached images.
   --artifact-stress: enable at startup, including benchmark/reference mode; --no-artifact-stress explicitly disables it.
-  Static-camera interactive mode with temporal AA uses fixed 4x4 linear-HDR
-  coverage of the stress rig to prevent Halton-phase flashing of subpixel
-  wires/glints. The surrounding scene remains temporally sampled.
-  --raw-artifact-stress restores the original single-sample jitter behavior;
-  moving camera, TAA OFF, reference and automated benchmark modes retain
-  their original raw sampling. This is a stress-target-only change.
+  The rig defaults to the original single-ray sampling on every rendered
+  frame, including static-camera TAA and DLSS/FG workloads. It follows the
+  current scene projection jitter, so subpixel wires/glints can change
+  coverage and flicker; this is intentional for temporal sharpening tests.
+  --raw-artifact-stress explicitly selects the default.
+  --stable-artifact-stress optionally uses fixed 4x4 linear-HDR coverage
+  in static interactive mode with temporal AA, for visual inspection only.
+  Reference, automated benchmark, moving camera and TAA-off modes always
+  retain raw sampling. The P reference chart remains stable and separate.
   The upper-central sky contains an open dark wire lattice and a dark plate
   with isolated HDR glints of several subpixel sizes. They are world anchored
-  and rendered before TAA/SSAA and HDR encoding. Static mode gives a stable
-  reference; panning tests shimmer. TAA toggle reveals raw sampling.
+  and rendered before TAA/SSAA or DLSS and HDR encoding. Static mode keeps
+  the camera fixed but preserves temporal subpixel sampling; panning adds
+  motion-induced shimmer. TAA off disables projection jitter.
   Compare both shaders with identical scene, TAA, peak and frame rate.
   Disable the rig for timing comparisons to older benchmark builds.
 

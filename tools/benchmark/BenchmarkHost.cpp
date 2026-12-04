@@ -387,7 +387,7 @@ struct HostConfig
     bool flushL2 = false;
     bool enableBalloons = true;
     bool enableArtifactStress = false;
-    bool rawArtifactStress = false;
+    bool stableArtifactStress = false; // opt-in inspection only; raw jitter is the test default
     bool legacyCloudMotion = false;
     bool legacyCloudShader = false;
     bool captureNativeFrame = false;
@@ -4006,7 +4006,8 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-balloons") == 0) cfg.enableBalloons = false;
         else if (std::strcmp(argv[i], "--artifact-stress") == 0) cfg.enableArtifactStress = true;
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
-        else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
+        else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.stableArtifactStress = false;
+        else if (std::strcmp(argv[i], "--stable-artifact-stress") == 0) cfg.stableArtifactStress = true;
         else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
         // The combined sky pass is permanent. Accept old flags for compatibility.
         else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0 ||
@@ -5568,8 +5569,11 @@ static int RunBenchmark(int argc, char **argv)
         // Keep the stationary interactive stress rig's coverage independent
         // of the Halton phase. Preserve raw jitter for reference/benchmark
         // sampling, moving-camera tests, and explicit raw mode.
-        fcb.temporalParams[1]=(winState.enableArtifactStress && winState.cameraMode==1 &&
-            winState.enableTaa && !cfg.rawArtifactStress && !cfg.referenceTest && !cfg.benchMode)?1.0f:0.0f;
+        // Default to the original single jittered ray every rendered frame.
+        // Fixed supersampling would hide the very aliasing/fireflies the rig
+        // is meant to expose. Only opt-in interactive inspection uses it.
+        fcb.temporalParams[1]=(cfg.stableArtifactStress && winState.enableArtifactStress && winState.cameraMode==1 &&
+            winState.enableTaa && !cfg.referenceTest && !cfg.benchMode)?1.0f:0.0f;
         fcb.temporalParams[2]=jitX;
         fcb.temporalParams[3]=jitY;
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
