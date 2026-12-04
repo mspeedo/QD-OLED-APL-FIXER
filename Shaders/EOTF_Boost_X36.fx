@@ -1829,21 +1829,22 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 // Compute boosted luminance with edge-aware local highlight detail recovery
 // gated strictly by the analytical BT.2390 roll-off compression (1 - slope).
-float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boostParams, float boostedKneeNits, int2 pixelCoord)
+float ComputeBoostScaleWithHighlightDetail(float inputLumaNits, float4 boostParams, float boostedKneeNits, int2 pixelCoord)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
-    float fullyBoostedNits = safeInputLumaNits * max(boostParams.r, 0.0);
+    float directScale = max(boostParams.r, 0.0);
+    float fullyBoostedNits = safeInputLumaNits * directScale;
     float pqRange = boostParams.g;
 
     if (pqRange <= 0.0 || fullyBoostedNits <= boostedKneeNits)
-        return fullyBoostedNits;
+        return directScale;
 
     float fullyBoostedPQ = NitsToPQ(fullyBoostedNits);
     float kneeStart = saturate(boostParams.b);
     float e1 = saturate((fullyBoostedPQ - PQ_BLACK) / pqRange);
 
     if (e1 < kneeStart)
-        return fullyBoostedNits;
+        return directScale;
 
     float shoulderSpan = max(1.0 - kneeStart, 1e-6);
     float compressionSpan = max(boostParams.a, 1e-6);
@@ -1858,11 +1859,11 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
     if (!IsHighlightDetailActive(boostParams))
-        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits) / safeInputLumaNits;
 
     float origPQ = NitsToPQ(safeInputLumaNits);
     if (rolledOffPQ <= origPQ)
-        return safeInputLumaNits;
+        return 1.0;
 
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
@@ -1875,7 +1876,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos
         rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY * compression * detailPQ, origPQ, ceilingPQ);
     }
 
-    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits) / safeInputLumaNits;
 }
 
 float Max3(float3 v)
@@ -2036,8 +2037,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
             }
             else
             {
-                float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord);
-                float colorScale = boostedLumaNits / originalLumaNits;
+                float colorScale = ComputeBoostScaleWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord);
 
                 if (EnableColorPreservingBoostMode)
                 {
@@ -2067,8 +2067,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
         }
         else
         {
-            float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord);
-            float colorScale = boostedLumaNits / originalLumaNits;
+            float colorScale = ComputeBoostScaleWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord);
 
             if (EnableColorPreservingBoostMode)
             {
