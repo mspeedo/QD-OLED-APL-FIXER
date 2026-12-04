@@ -4170,11 +4170,21 @@ float NeuralTiledScalar(int inputMode, float sharpenIntensity,
     }
 }
 
-#define NS_TILE_X 16
-#define NS_TILE_Y 16
+#define NS_TILE_X 32
+#define NS_TILE_Y 8
 #define NS_TILE_PITCH (NS_TILE_X + 2)
 #define NS_TILE_COUNT ((NS_TILE_X + 2) * (NS_TILE_Y + 2))
 groupshared float NS_TileLuma[NS_TILE_COUNT];
+
+float NS_TiledLumaAt(int2 p, int inputMode, float scrgbScale)
+{
+    p = clamp(p, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    float3 color = tex2Dfetch(SamplerBackBufferPoint, p).rgb;
+    [branch]
+    if (inputMode == APL_MODE_PQ)
+        return GetLuma2020(saturate(color));
+    return NeuralFastLinearToPQ(max(GetLuma709(color), 0.0) * scrgbScale);
+}
 
 [shader("compute")]
 void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
@@ -4192,20 +4202,30 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
     int2 basePixel = int2(gid.xy) * int2(NS_TILE_X, NS_TILE_Y);
     uint lane = tid.y * NS_TILE_X + tid.x;
     float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-    // Cooperative load of center and one-pixel clamped halo.
-    [unroll]
-    for (uint j = 0u; j < (NS_TILE_COUNT + NS_TILE_X * NS_TILE_Y - 1) / (NS_TILE_X * NS_TILE_Y); ++j)
+    // Coalesced interior load: one contiguous row per 32-lane warp at 32x8.
+    int2 pixel0 = basePixel + int2(tid.xy);
+    uint k0 = (tid.y + 1) * NS_TILE_PITCH + tid.x + 1;
+    NS_TileLuma[k0] = NS_TiledLumaAt(pixel0, inputMode, scrgbScale);
+    // Border lanes load the four edges and corners.
+    if (tid.y == 0u)
+        NS_TileLuma[k0 - NS_TILE_PITCH] = NS_TiledLumaAt(pixel0 + int2(0,-1), inputMode, scrgbScale);
+    if (tid.y == NS_TILE_Y - 1)
+        NS_TileLuma[k0 + NS_TILE_PITCH] = NS_TiledLumaAt(pixel0 + int2(0,1), inputMode, scrgbScale);
+    if (tid.x == 0u)
     {
-        uint i = lane + j * (NS_TILE_X * NS_TILE_Y);
-        if (i < NS_TILE_COUNT)
-        {
-            int2 p = clamp(basePixel + int2(i % NS_TILE_PITCH, i / NS_TILE_PITCH) - 1,
-                           int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            float3 color = tex2Dfetch(SamplerBackBufferPoint, p).rgb;
-            NS_TileLuma[i] = inputMode == APL_MODE_PQ
-                ? GetLuma2020(saturate(color))
-                : NeuralFastLinearToPQ(max(GetLuma709(color), 0.0) * scrgbScale);
-        }
+        NS_TileLuma[k0 - 1] = NS_TiledLumaAt(pixel0 + int2(-1,0), inputMode, scrgbScale);
+        if (tid.y == 0u)
+            NS_TileLuma[k0 - NS_TILE_PITCH - 1] = NS_TiledLumaAt(pixel0 + int2(-1,-1), inputMode, scrgbScale);
+        if (tid.y == NS_TILE_Y - 1)
+            NS_TileLuma[k0 + NS_TILE_PITCH - 1] = NS_TiledLumaAt(pixel0 + int2(-1,1), inputMode, scrgbScale);
+    }
+    if (tid.x == NS_TILE_X - 1)
+    {
+        NS_TileLuma[k0 + 1] = NS_TiledLumaAt(pixel0 + int2(1,0), inputMode, scrgbScale);
+        if (tid.y == 0u)
+            NS_TileLuma[k0 - NS_TILE_PITCH + 1] = NS_TiledLumaAt(pixel0 + int2(1,-1), inputMode, scrgbScale);
+        if (tid.y == NS_TILE_Y - 1)
+            NS_TileLuma[k0 + NS_TILE_PITCH + 1] = NS_TiledLumaAt(pixel0 + int2(1,1), inputMode, scrgbScale);
     }
     barrier();
 
