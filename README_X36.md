@@ -1,10 +1,12 @@
-# EOTF Boost v9.9.2 for the MSI MPG 341CQR QD-OLED X36
+# EOTF Boost v9.9.3 for the MSI MPG 341CQR QD-OLED X36
 
 This ReShade shader compensates for the X36’s APL-dependent HDR dimming. It estimates average picture level (APL) with a rolling full-frame histogram and uses the monitor’s measured brightness response to set the boost. Highlight roll-off fades the added gain to zero at the target luminance (1300 nits by default), optional edge-aware bilateral highlight detail recovery preserves local highlight contrast inside the compressed roll-off shoulder, and optional fused HDR Fast neural sharpening enhances fine detail with FrameGen-safe camera-pan motion boost and perceptual anti-halo protection.
 
 By default the shader measures one histogram phase every effect frame. At a capped measurement rate, it continues smoothing the boost in log-gain (stops) space toward the latest solved APL on every effect frame.
 
 Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto**, which detects HDR10 PQ and scRGB from ReShade’s buffer color space and bypasses the shader in SDR or unknown color spaces. You can also select **PQ Decoded Normalized** or **scRGB Normalized** manually. [Download the X36 shader](Shaders/EOTF_Boost_X36.fx).
+
+Version 9.9.3 integrates the tested 256-thread performance candidate into the 9.9.2 perceptual anti-halo branch. The APL histogram reduction, response solver and neural motion tracking share one dispatch with independent workgroups. The horizontal highlight filter uses 128-thread groups, roll-off constants are computed in the fullscreen vertex shader, and PQ frame LUT setup is skipped outside PQ mode. The normal HDR pipeline uses six passes instead of eight (excluding optional diagnostic passes). The 9.9.2 anti-halo and pre-sharpen highlight-detail guide are retained. The combined revision requires its own GPU validation.
 
 ## Boost and color
 
@@ -23,7 +25,7 @@ Enable `EOTF_Boost_1D_APL_LUT` in ReShade. **APL Input Mode** defaults to **Auto
 | Drop Smoothing Scale | 0.65 | Scales **Boost Smoothing Time (s)** when boost is decreasing (bright-to-dark transitions). `1.0` gives symmetric rise and fall; lower values release boost faster to prevent dark-scene flash when OLED ABL releases. |
 | Enable HDR Neural Sharpening | Off | Applies lightweight 2D HDR-trained neural sharpening (**HDR Fast**, `9->4->4->1`, 56 FMAs) fused directly into the main pass before EOTF boost, with OLED pure-black, aliasing, firefly and perceptual anti-halo protection. Sharpening is bypassed when off. |
 | Sharpening Intensity | 1.0 | Base stationary HDR neural sharpening strength (`0.0–2.0`). Set to `0.0` with **Sharpening Motion Boost** > 0 for pan-only sharpening. |
-| Sharpening Motion Boost | 0.50 | Extra HDR neural sharpening added during camera pans using a FrameGen-safe wall-clock motion pass (`0.0–2.0`). Set to `0.0` to disable motion tracking completely. |
+| Sharpening Motion Boost | 0.50 | Extra HDR neural sharpening added during camera pans using FrameGen-safe wall-clock motion tracking integrated into the APL response pass (`0.0–2.0`). Set to `0.0` to disable motion tracking completely. |
 | Preserve Color by Reducing Boost | Off | Reduces brightness gain near a channel limit so saturated highlights can retain their RGB ratios. |
 | HDR Saturation (%) | 100% | Adjusts color after boost and before the LUT while preserving signal luminance. 0% gives grayscale, 100% bypasses the adjustment, and increases up to 150% taper near channel limits. |
 | scRGB Signal Reference (nits) | 80 | Sets the luminance represented by a linear scRGB value of 1.0 for APL, boost and saturation. The optional calibration LUT uses the standard 80-nit scRGB conversion. |
