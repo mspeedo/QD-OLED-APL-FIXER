@@ -117,10 +117,15 @@ public:
     template<class T> Microsoft::WRL::ComPtr<T> proxy(T* native){
         Microsoft::WRL::ComPtr<T> r;
         if(!active()){r=native;return r;}
-        native->AddRef();void* ptr=native;
-        sl::Result status=upgradeFn(&ptr);
-        if(status!=sl::Result::eOk){native->Release();result(status,"slUpgradeInterface");}
-        r.Attach(static_cast<T*>(ptr));return r;
+        // SDK v2.14.16 constructs device/factory proxies with their own
+        // native AddRef. Retain one reference to the returned proxy, or
+        // AddRef normally if no proxy was needed. Do not leak a native ref.
+        void* ptr=native;
+        result(upgradeFn(&ptr),"slUpgradeInterface");
+        if(!ptr)throw std::runtime_error("Null Streamline interface");
+        if(ptr==native)r=native;
+        else r.Attach(static_cast<T*>(ptr));
+        return r;
     }
     void configure(uint32_t& rw,uint32_t& rh){
         if(!active())return;

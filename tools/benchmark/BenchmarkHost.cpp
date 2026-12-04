@@ -4301,6 +4301,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<IDXGISwapChain1> swapChain1;
     if (FAILED(factory2->CreateSwapChainForHwnd(device.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1))) return 4;
 #endif
+    std::fprintf(stderr,"[BenchmarkHost] Swapchain ready. Configuring HDR output.\n");
     factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     ComPtr<IDXGISwapChain3> swapChain3;
@@ -4316,6 +4317,7 @@ static int RunBenchmark(int argc, char **argv)
     }
     else if (cfg.referenceTest) return 60;
 
+    std::fprintf(stderr,"[BenchmarkHost] Compiling landscape graphics shaders.\n");
     // --- Compile graphics shaders ---
     ComPtr<ID3DBlob> bVsFlowerSh,bVsFlower,bPsFlower;
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;

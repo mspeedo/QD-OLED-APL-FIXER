@@ -66,7 +66,13 @@ struct CpuHeap {
 };
 struct Core{
     static constexpr UINT DescriptorCount=262144;
-    ComPtr<ID3D12Device> device;ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Device> device;
+#ifdef BENCH_STREAMLINE
+    // SL's queue proxy keeps a non-owning pointer to its creating device
+    // proxy. Destroy the queue before the proxy (reverse member order).
+    ComPtr<ID3D12Device> streamDevice;
+#endif
+    ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12Fence> fence;HANDLE event=nullptr;UINT64 serial=0;
     std::array<Frame,3> frames;UINT index=0,descriptorStride=0;bool open=false;
     CpuHeap srv,rtv,dsv;UINT nullSRV=0,nullUAV=0;
@@ -102,9 +108,11 @@ struct Core{
         D3D12_COMMAND_QUEUE_DESC q={};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
 #ifdef BENCH_STREAMLINE
         if(activeStreamline&&activeStreamline->active()){
+            std::fprintf(stderr,"[Streamline] Registering native D3D12 device.\n");
             activeStreamline->registerDevice(device.Get());
-            auto proxy=activeStreamline->proxy(device.Get());
-            check(proxy->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"Streamline direct queue");
+            streamDevice=activeStreamline->proxy(device.Get());
+            check(streamDevice->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"Streamline direct queue");
+            std::fprintf(stderr,"[Streamline] Device proxy and direct queue initialized.\n");
         }else
 #endif
         check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"direct queue");queue->SetName(L"Benchmark scene and presentation");
@@ -376,15 +384,27 @@ struct Context:Ref{
     }
 };
 struct Swapchain:Ref{
-    ComPtr<IDXGISwapChain3> native;ComPtr<Context> context;std::array<ComPtr<Texture>,2> buffers;DXGI_SWAP_CHAIN_DESC1 desc={};
+    // Keep the factory proxy alive until after the swapchain is released.
+#ifdef BENCH_STREAMLINE
+    ComPtr<IDXGIFactory2> streamFactory;
+#endif
+    ComPtr<Context> context;ComPtr<IDXGISwapChain3> native;std::array<ComPtr<Texture>,2> buffers;DXGI_SWAP_CHAIN_DESC1 desc={};
     ~Swapchain(){try{if(context){context->clearBindings();context->core->idle();}}catch(...){}}
     HRESULT init(IDXGIFactory2* f,Context* c,HWND wnd,const DXGI_SWAP_CHAIN_DESC1& d){
         context=c;desc=d;ComPtr<IDXGISwapChain1> sc;
 #ifdef BENCH_STREAMLINE
-        ComPtr<IDXGIFactory2> proxy;
-        if(activeStreamline&&activeStreamline->active()){proxy=activeStreamline->proxy(f);f=proxy.Get();}
+        if(activeStreamline&&activeStreamline->active()){
+            std::fprintf(stderr,"[Streamline] Upgrading DXGI factory.\n");
+            streamFactory=activeStreamline->proxy(f);f=streamFactory.Get();
+            std::fprintf(stderr,"[Streamline] Creating swapchain through factory proxy.\n");
+        }
 #endif
-        HRESULT hr=f->CreateSwapChainForHwnd(c->core->queue.Get(),wnd,&d,nullptr,nullptr,&sc);if(FAILED(hr))return hr;hr=sc.As(&native);if(FAILED(hr))return hr;return rebuild();
+        HRESULT hr=f->CreateSwapChainForHwnd(c->core->queue.Get(),wnd,&d,nullptr,nullptr,&sc);
+        if(FAILED(hr)){std::fprintf(stderr,"[D3D12] CreateSwapChainForHwnd: 0x%08lX\n",(unsigned long)hr);return hr;}
+        std::fprintf(stderr,"[D3D12] Swapchain created. Querying IDXGISwapChain3.\n");
+        hr=sc.As(&native);if(FAILED(hr))return hr;
+        std::fprintf(stderr,"[D3D12] Acquiring swapchain back buffers.\n");
+        return rebuild();
     }
     HRESULT rebuild(){
         native->GetDesc1(&desc);if(desc.BufferCount!=2)return E_FAIL;
