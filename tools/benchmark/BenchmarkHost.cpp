@@ -409,6 +409,7 @@ struct WindowState
     int cameraMode = 1;
     int lightingMode = 1;
     bool titleDirty = false;
+    bool bridgeReset = false;
     bool needsResize = false;
     UINT pendingWidth = 0;
     UINT pendingHeight = 0;
@@ -3684,6 +3685,45 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     if(st && !st->benchMode && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
     {
+    // Fixed, pointer-free commands from the locally authorized benchmark bridge.
+    // 0: protocol/version and state; 1: scene reset; 2..12: explicit settings.
+    case WM_APP + 0x36:
+        if (!st || st->referenceTest) return 0;
+        if (wParam == 0)
+            return 0x36000000 | (st->paused ? 1 : 0) | (st->enableTaa ? 2 : 0)
+                | (st->enableAo ? 4 : 0) | (st->enableBloom ? 8 : 0)
+                | (st->enableBalloons ? 16 : 0) | (st->enableArtifactStress ? 32 : 0)
+                | (st->patterns ? 64 : 0) | (st->gpuProfile ? 128 : 0)
+                | (st->hdrStats ? 256 : 0) | (st->isFullscreen ? 512 : 0)
+                | (st->cameraMode << 10) | (st->lightingMode << 11)
+                | (st->benchMode ? 8192 : 0) | (st->bridgeReset ? 16384 : 0);
+        if (wParam == 1 && lParam == 0) { st->bridgeReset = true; return 1; }
+        // Streamline/automated benchmark uses fixed scene settings. Reconfigure
+        // through a process restart instead of changing its temporal workload.
+        if (st->benchMode) return 0;
+        if (wParam == 12) {
+            if (lParam < 0 || lParam > 2) return 0;
+            st->lightingMode = int(lParam);
+        } else {
+            if (lParam != 0 && lParam != 1) return 0;
+            const bool v = lParam != 0;
+            switch (wParam) {
+            case 2: st->paused = v; break;
+            case 3: st->enableTaa = v; break;
+            case 4: st->enableAo = v; break;
+            case 5: st->enableBloom = v; break;
+            case 6: st->enableBalloons = v; break;
+            case 7: st->enableArtifactStress = v; break;
+            case 8: st->patterns = v; break;
+            case 9: st->gpuProfile = v; break;
+            case 10: st->hdrStats = v; break;
+            case 11: st->cameraMode = int(lParam); break;
+            case 13: if (st->isFullscreen != v) ToggleBorderlessFullscreen(hwnd, *st); break;
+            default: return 0;
+            }
+        }
+        st->freezeDirty = true; st->titleDirty = true;
+        return 1;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_SIZE:
         if (st && wParam != SIZE_MINIMIZED)
@@ -4773,6 +4813,19 @@ static int RunBenchmark(int argc, char **argv)
             DispatchMessageW(&msg);
         }
         if (!running) break;
+        if (winState.bridgeReset)
+        {
+            frameCount = 0;
+            animTimeSec = prevAnimTimeSec = 0.0;
+            QueryPerformanceCounter(&prevFrameTime);
+            taaWriteIdx = 0;
+            resetTaaHistory = true;
+            shadowsValid = false;
+            frozenFrameValid = false;
+            freezeFailed = false;
+            winState.freezeDirty = true;
+            winState.bridgeReset = false;
+        }
 #ifdef BENCH_STREAMLINE
         if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);resetTaaHistory=true;Sleep(20);continue;}
 #endif
