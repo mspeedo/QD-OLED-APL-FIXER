@@ -399,6 +399,8 @@ struct WindowState
 {
     bool benchMode = false;
     bool streamline = false, dlss = false;
+    bool fgActive = false, inspectionActive = false, renderedFrame = false;
+    UINT renderWidth=0,renderHeight=0,outputWidth=0,outputHeight=0,fgMultiplier=1;
     bool fullscreenPending = false, fullscreenTarget = false;
     bool referenceTest = false;
     bool referenceReady = false;
@@ -1540,9 +1542,16 @@ float3 BalloonSilverPrint(float3 p,float pixelLocal,float az)
                 float3(0.12,0.15,0.19),strong*0.82);
 }
 
-bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
+bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result
+#ifdef BENCH_MOTION
+    ,out float3 currentWorld,out float3 previousWorld
+#endif
+)
 {
     result=0.0.xxx;
+#ifdef BENCH_MOTION
+    currentWorld=previousWorld=0.0.xxx;
+#endif
     const float3 centers[3]={float3(-63,48,118),float3(-25,58,118),
                              float3(38,51,115)};
     const float sizes[3]={4.2,2.8,3.8};
@@ -1600,6 +1609,22 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)
 
     float3 V=-rd, L=g_SunDir.xyz;
     float3 hit=origin+rd*nearestWorld;
+#ifdef BENCH_MOTION
+    // p is the winning intersection in normalized envelope/basket/cable
+    // local space. Apply the same balloon's prior rigid transform to it.
+    // Inverse of the current ray-space rotation: Rz(+tilt)*p*size + center.
+    currentWorld=hit;
+    float prevTime=g_TemporalParams.x;
+    float prevPhase=float(id)*1.71;
+    float3 prevCenter=centers[id]+float3(-5.0*sin(prevTime*0.045+prevPhase),
+        0.75*sin(prevTime*0.34+prevPhase),-2.8*sin(prevTime*0.045+prevPhase+0.3));
+    float prevTilt=0.025*sin(prevTime*0.65+prevPhase);
+    float pc=cos(prevTilt),ps=sin(prevTilt);
+    previousWorld=prevCenter+size*float3(pc*p.x-ps*p.y,ps*p.x+pc*p.y,p.z);
+    // Exact zero object motion on pause/history reset; avoid reconstruction
+    // roundoff when the pose has not changed.
+    if(prevTime==tScene)previousWorld=currentWorld;
+#endif
     float pixelLocal=max(nearestWorld*1.10*g_ScreenParams.w/size,0.001);
     float3 albedo=float3(0.22,0.10,0.035);
     float rough=0.68;
@@ -1813,7 +1838,22 @@ BENCH_SKYWATER_TYPE SkyCore(FullscreenPSIn i,bool includeBalloons)
     [branch] if (includeBalloons && g_TestParams.z > 0.5)
     {
         float3 balloons;
+#ifdef BENCH_MOTION
+        float3 balloonWorld,balloonPrev;
+        if(EvalBalloonsNits(g_CamPos.xyz,rd,balloons,balloonWorld,balloonPrev)){
+            SkyWaterMRT o=BenchSkyWater(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
+            float4 clip=mul(float4(balloonWorld,1),g_ViewProjNoJit);
+            // The analytic object is opaque and closer than the sky. A
+            // partially covered foreground stress pixel retains its share
+            // of the prior far-plane behavior, as in the cloud path.
+            float weight=1.0-stress.a;
+            o.motion=lerp(o.motion,BenchMotion(balloonWorld,balloonPrev),weight);
+            o.depth=lerp(1.0,saturate(clip.z/max(clip.w,1e-5)),weight);
+            return o;
+        }
+#else
         if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
+#endif
     }
     const int cloudSteps = 48;
     const int lightSteps = 8;
@@ -3825,6 +3865,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 | (st->hdrStats ? 256 : 0) | (st->isFullscreen ? 512 : 0)
                 | (st->cameraMode << 10) | (st->lightingMode << 11)
                 | (st->benchMode ? 8192 : 0) | (st->bridgeReset ? 16384 : 0);
+        // Optional telemetry queries (no pointers, no arbitrary data).
+        // Zero dimensions until a target has been created; old hosts return 0.
+        if (wParam == 14 && lParam == 0) return (st->renderWidth & 0xffffu) | (st->renderHeight << 16);
+        if (wParam == 15 && lParam == 0) return (st->outputWidth & 0xffffu) | (st->outputHeight << 16);
+        if (wParam == 16 && lParam == 0)
+            return 0x37000000 | (st->streamline?1:0) | (st->dlss?2:0) |
+                (st->fgActive?4:0) | (st->inspectionActive?8:0) | (st->renderedFrame?16:0) |
+                ((st->fgMultiplier & 15u)<<8);
         if (wParam == 1 && lParam == 0) { st->bridgeReset = true; return 1; }
         // Only automated benchmarks have fixed scene settings. Streamline
         // supports live controls, except disabling DLSS's temporal path.
@@ -4430,6 +4478,7 @@ static int RunBenchmark(int argc, char **argv)
     winState.benchMode    = cfg.benchMode;
     winState.streamline  = useSL;
     winState.dlss        = useSR;
+    winState.fgMultiplier=cfg.framegen;
     winState.referenceTest = cfg.referenceTest;
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
@@ -4961,6 +5010,8 @@ static int RunBenchmark(int argc, char **argv)
         return true;
     };
     if (!createTargets(curW, curH)) return 6;
+    winState.renderWidth=curW;winState.renderHeight=curH;
+    winState.outputWidth=useSL?displayW:curW;winState.outputHeight=useSL?displayH:curH;
 
     // Reference mode uses two FP32 accumulation surfaces and two immutable
     // native-format snapshots. No additional GPU resources in normal mode.
@@ -5147,7 +5198,7 @@ static int RunBenchmark(int argc, char **argv)
             winState.bridgeReset = false;
         }
 #ifdef BENCH_STREAMLINE
-        if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);resetTaaHistory=true;Sleep(20);continue;}
+        if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);winState.fgActive=false;resetTaaHistory=true;Sleep(20);continue;}
         if(useSL&&winState.fullscreenPending){
             winState.fullscreenPending=false;
             if(winState.fullscreenTarget!=winState.isFullscreen){
@@ -5345,6 +5396,9 @@ static int RunBenchmark(int argc, char **argv)
                         exitCode = 6;
                         break;
                     }
+                    winState.renderWidth=curW;winState.renderHeight=curH;
+                    winState.outputWidth=useSL?displayW:curW;winState.outputHeight=useSL?displayH:curH;
+                    winState.renderedFrame=false;
                 }
                 else
                 {
@@ -6191,8 +6245,14 @@ static int RunBenchmark(int argc, char **argv)
 #endif
         swapChain1->Present(0, presentFlags);
 #ifdef BENCH_STREAMLINE
-        if(useSL){streamline.marker(sl::PCLMarker::ePresentEnd);streamline.afterPresent(animTimeSec,winState.paused,inspectionActive);}
+        if(useSL){
+            streamline.marker(sl::PCLMarker::ePresentEnd);
+            streamline.afterPresent(animTimeSec,winState.paused,inspectionActive);
+            winState.fgActive=streamline.fgActive();
+        }
 #endif
+        winState.inspectionActive=inspectionActive;
+        winState.renderedFrame=true;
 
         prevViewProjNoJit = vpNoJit;
         prevAnimTimeSec=animTimeSec;

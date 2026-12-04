@@ -24,7 +24,7 @@ Renders a real-time native-DPI D3D11 or native D3D12 rasterized 3D HDR Alpine Va
   - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
   - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
   - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.56-0.90 m near, 0.68-1.02 m mid, 0.78-1.16 m far), with smooth spatial transitions. Bloom diameter is unchanged. Flowers grow in irregular colonies of 1-3 stems with coherent species/color patches, varied heights and natural lean. All instances are rendered at the original high quality.
-  - Three distant animated hot-air balloons below the cloud layer, separated in altitude, depth and azimuth, with two colored envelopes and a silver satin envelope with an antialiased alpine emblem, concentric rings, fine engraving-like lines and mixed-contrast printed artwork, fabric gores, horizontal sewn seams, subtle ripstop weave, patterned bands, baskets and suspension cables. Cloud-filtered direct light, sky/cloud ambient radiance, soft cloth specular and restrained backlighting; no change to global lighting, bloom or peak mapping. Deterministic gentle wind drift, bob and sway follow the scene clock. Toggle with I or --no-balloons. Analytic world-space geometry in the sky pass; no extra draw calls/textures, no balloon terrain shadows or water reflections. The existing camera-only TAA reprojection does not include individual balloon motion vectors.
+  - Three distant animated hot-air balloons below the cloud layer, separated in altitude, depth and azimuth, with two colored envelopes and a silver satin envelope with an antialiased alpine emblem, concentric rings, fine engraving-like lines and mixed-contrast printed artwork, fabric gores, horizontal sewn seams, subtle ripstop weave, patterned bands, baskets and suspension cables. Cloud-filtered direct light, sky/cloud ambient radiance, soft cloth specular and restrained backlighting; no change to global lighting, bloom or peak mapping. Deterministic gentle wind drift, bob and sway follow the scene clock. Toggle with I or --no-balloons. Analytic world-space geometry in the sky pass; no extra draw calls/textures, no balloon terrain shadows or water reflections. Conventional TAA retains its camera-only reprojection; Streamline receives individual per-surface balloon motion and depth.
   - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
@@ -401,3 +401,12 @@ Automated --bench retains its original deterministic clock. Space
 still freezes/resumes the scene. The clock correction removes slowdown
 from missed render caps; if scene time advances but the sky does not,
 the remaining problem is in rendering/reconstruction, not the clock.
+
+Streamline analytic balloon motion: each visible balloon hit (envelope,
+throat, basket, cables) is transformed from its existing object-local
+intersection into the previous pose of the same balloon, including
+translation, bob and angular sway. The motion MRT uses unjittered
+current-to-previous projection and the depth MRT uses the actual hit
+depth. Hardware sky depth, cloud shader settings, radiance and non-SL
+rendering remain unchanged. Animated fabric shading itself is not a
+rigid motion signal. Hardware temporal-quality validation is pending.
