@@ -388,6 +388,7 @@ struct HostConfig
     bool enableBalloons = true;
     bool enableArtifactStress = false;
     bool rawArtifactStress = false;
+    bool legacyCloudMotion = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
@@ -437,7 +438,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
-    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons
+    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons; w=SSAA weight or legacy cloud motion in SL
     float temporalParams[4]; // x=previous animation time, y=stable stress sampling, zw=projection jitter
 };
 
@@ -701,6 +702,7 @@ float3 EvalNightLights(float3 wp, float3 n, float3 albedo)
 static const float CLOUD_BASE = 62.0;
 static const float CLOUD_TOP = 100.0;
 static const float CLOUD_EXTINCTION = 0.16;
+static const float2 CLOUD_WIND = float2(0.65,0.24);
 
 float4 CloudHash4(float4 n)
 {
@@ -733,7 +735,7 @@ float CloudDensity(float3 p, bool detailed)
         opening=smoothstep(10.0,25.0,length(p.xz-solarAxis));
         [branch] if(opening<=0.0) return 0.0;
     }
-    float2 wind = float2(0.65, 0.24) * g_CamPos.w;
+    float2 wind = CLOUD_WIND * g_CamPos.w;
     float2 advected = p.xz + wind;
     float weather = Noise2D(advected * 0.009 + float2(13.1, 8.7));
     float cover = lerp(0.41, 0.56, weather);
@@ -777,8 +779,11 @@ float CloudPhaseHG(float mu, float g)
     return (1.0 - g * g) / (d * sqrt(d)); // normalized relative to isotropic
 }
 
-float3 EvalSkyNits(float3 origin, float3 rd, int cloudSteps, int lightSteps)
+float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int lightSteps, out float2 cloudInfo)
 {
+    // x: representative ray distance, y: visible cloud opacity.
+    // These are derived from the same extinction samples used for color.
+    cloudInfo=0.0.xx;
     float elev = saturate(rd.y);
     bool isDay = (g_SunDir.w > 0.5 && g_SunDir.w < 1.5);
     bool isNight = (g_SunDir.w > 1.5);
@@ -823,6 +828,7 @@ float3 EvalSkyNits(float3 origin, float3 rd, int cloudSteps, int lightSteps)
             float dt = (t1 - t0) / float(cloudSteps);
             float trans = 1.0;
             float3 cLight = 0.0.xxx;
+            float cloudMoment=0.0;
             // A restrained forward lobe creates silver linings while an
             // isotropic component keeps the cloud body luminous in daylight.
             float phase = 0.68 + 0.24 * CloudPhaseHG(sunCos, 0.55)
@@ -846,14 +852,24 @@ float3 EvalSkyNits(float3 origin, float3 rd, int cloudSteps, int lightSteps)
                     float3 lit = (ambient + g_SunColorNits.rgb * (bright * phase * sunT + multi)) * (isDay ? 0.82 : 1.0);
                     float a = 1.0 - exp(-dens * dt * CLOUD_EXTINCTION);
                     cLight += trans * lit * a;
+                    cloudMoment += trans*a*(t0+(float(i)+0.5)*dt);
                     trans *= (1.0 - a);
                     if (trans < 0.012) break;
                 }
             }
-            sky = lerp(sky, sky * trans + cLight, smoothstep(0.035, 0.13, rd.y));
+            float horizonWeight=smoothstep(0.035,0.13,rd.y);
+            float opacity=1.0-trans;
+            cloudInfo=float2(cloudMoment/max(opacity,1e-6),opacity*horizonWeight);
+            sky = lerp(sky, sky * trans + cLight, horizonWeight);
         }
     }
     return max(sky, 0.0.xxx);
+}
+// Other callers only need radiance; FXC can eliminate the unused moment.
+float3 EvalSkyNits(float3 origin,float3 rd,int cloudSteps,int lightSteps)
+{
+    float2 unused;
+    return EvalSkyNitsWithCloudInfo(origin,rd,cloudSteps,lightSteps,unused);
 }
 )HLSL";
 
@@ -1773,8 +1789,32 @@ BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
     }
     const int cloudSteps = 48;
     const int lightSteps = 8;
+#ifdef BENCH_MOTION
+    float2 cloudInfo;
+    float3 sky=EvalSkyNitsWithCloudInfo(g_CamPos.xyz,rd,cloudSteps,lightSteps,cloudInfo);
+    SkyWaterMRT o=BenchSkyWater(float4(stress.rgb+sky*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
+    // Cloud density is sampled at world.xz + wind*time. A density feature
+    // therefore moves in the opposite direction to the sampling offset.
+    // Reproject its previous world position, not a stationary far-plane point.
+    // Hardware sky depth remains unchanged; only the SL depth MRT is updated.
+    [branch] if(g_TestParams.w<0.5 && cloudInfo.y>1e-5)
+    {
+        float3 currentWorld=g_CamPos.xyz+rd*cloudInfo.x;
+        float dt=g_CamPos.w-g_TemporalParams.x;
+        float2 delta=CLOUD_WIND*dt;
+        float3 previousWorld=currentWorld+float3(delta.x,0,delta.y);
+        float4 clip=mul(float4(currentWorld,1),g_ViewProjNoJit);
+        // Transparent edges have mixed clear-sky/cloud radiance. Fade the
+        // motion/depth contribution rather than switching abruptly.
+        float coverage=smoothstep(0.02,0.65,cloudInfo.y)*(1.0-stress.a);
+        o.motion=lerp(o.motion,BenchMotion(currentWorld,previousWorld),coverage);
+        o.depth=lerp(1.0,saturate(clip.z/max(clip.w,1e-5)),coverage);
+    }
+    return o;
+#else
     float3 sky=EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps);
     return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+sky*(1.0-stress.a), 1.0),wp4.xyz/wp4.w,1.0);
+#endif
 }
 
 // ============================================================================
@@ -3883,6 +3923,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--artifact-stress") == 0) cfg.enableArtifactStress = true;
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
         else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
+        else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -5421,6 +5462,7 @@ static int RunBenchmark(int argc, char **argv)
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
         fcb.testParams[2] = winState.enableBalloons ? 1.0f : 0.0f;
         if (refAccumulating) fcb.testParams[3]=1.0f/float(cfg.ssaaSamples);
+        else if(useSL&&cfg.legacyCloudMotion)fcb.testParams[3]=1.0f;
 #ifdef BENCH_STREAMLINE
         if(useSL){
             auto mat=[](const Mat4& m){sl::float4x4 out;for(unsigned i=0;i<4;i++)out[i]=sl::float4(m.m[i][0],m.m[i][1],m.m[i][2],m.m[i][3]);return out;};

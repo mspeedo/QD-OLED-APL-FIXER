@@ -346,3 +346,12 @@ ARTIFACT STRESS TEST (experimental branch)
   Disable the rig for timing comparisons to older benchmark builds.
 
 HDR screenshot replay: see REFERENCE_TEST.md for --image / --image-folder, JXR and HDRRAW1, native format, K capture and --bench timing. Artifact stress defaults OFF; J toggles it in normal and reference modes, or --artifact-stress enables it at startup. Reference-mode J regenerates both cached inputs and begins a new capture session (no writes until K). Reference mode creates output only on first K.
+
+Streamline cloud motion: DLSS/FG use representative cloud depth derived from
+the existing optical extinction integral and wind-aware current-to-previous
+motion. Clear sky remains at the far plane. Cloud radiance and the ordinary
+non-Streamline scene are unchanged. For A/B diagnosis, pass
+--legacy-cloud-motion to restore far-plane-only sky motion (DLSS/FG only).
+Compare with the same output dimensions, scene time and AA settings; to
+separate D3D12 rasterization from temporal reconstruction, run native D3D12
+with both DLSS and FG off first.
