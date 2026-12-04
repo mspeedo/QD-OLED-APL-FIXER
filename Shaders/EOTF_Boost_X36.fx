@@ -3435,10 +3435,232 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist
     return finalParams.r;
 }
 
-[shader("compute")]
-// Pass 4: evaluate response, solve APL, smooth state, write boost parameters, and build 1024-entry PQ frame LUT.
-void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThreadID)
+#if HDR_PIPELINE_COMPILED
+// 0-pow ST.2084 Linear [0, 1] -> PQ [0, 1] rational fit on u = L^0.25 (used only in scRGB mode).
+float NeuralFastLinearToPQ(float linearVal)
 {
+    float u = sqrt(sqrt(saturate(linearVal)));
+    float num = u * (-0.937040 + u * (60.908867 + u * 3.589653));
+    float den = 1.0 + u * (20.243761 + u * 42.309906);
+    return saturate(num / den);
+}
+
+groupshared int   gs_NSMotionAction;
+groupshared int   gs_NSMotionMode;
+groupshared float gs_NSMotionDtMs;
+groupshared float gs_NSMotionStepMs;
+groupshared float gs_NSMotionPrevMean;
+groupshared float gs_NSMotionCurrMean;
+groupshared float gs_NSMotionCurr[256];
+groupshared float gs_NSMotionDiff[256];
+groupshared float gs_NSMotionMove[256];
+groupshared float gs_NSMotionColSum[16];
+groupshared float gs_NSMotionColDiff[16];
+groupshared float gs_NSMotionColMove[16];
+
+// Single 256-thread group measuring camera-pan motion for HDR Neural Sharpening,
+// executed in parallel on groupID.x == 1 alongside the APL solver group.
+void RunNeuralSharpenMotionGroup(uint lane)
+{
+    uint2 gtid = uint2(lane & 15u, lane >> 4u);
+
+    if (lane == 0u)
+    {
+        int action = 0;
+        float dtMs = 16.666667;
+        float stepMs = 8.333333;
+        float prevMean = 0.0;
+        int inputMode = ResolveEffectiveAPLInputMode();
+        bool active = EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001) && (inputMode < APL_MODE_SDR);
+        gs_NSMotionMode = inputMode;
+
+        if (!active)
+        {
+            if (tex2Dfetch(StorageNeuralMotionClock, int2(0, 0)) != 0)
+            {
+                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 0);
+                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
+            }
+        }
+        else
+        {
+            int initialized = tex2Dfetch(StorageNeuralMotionClock, int2(0, 0));
+            uint nowMs = MeasurementClockMs;
+            if (initialized == 0)
+            {
+                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 1);
+                tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
+                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
+                tex2Dstore(StorageNeuralMotionState, int2(3, 0), 8.333333);
+                action = 2;
+            }
+            else
+            {
+                uint lastMs = uint(tex2Dfetch(StorageNeuralMotionClock, int2(1, 0)));
+                int execs = tex2Dfetch(StorageNeuralMotionClock, int2(2, 0)) + 1;
+                uint deltaMs = nowMs - lastMs;
+
+                if (deltaMs >= 12u)
+                {
+                    tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
+                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
+                    dtMs = float(min(deltaMs, 250u));
+
+                    float measuredStep = clamp(dtMs / float(max(execs, 1)), 1.0, 50.0);
+                    float prevEst = tex2Dfetch(StorageNeuralMotionState, int2(3, 0));
+                    stepMs = (prevEst > 0.5) ? lerp(prevEst, measuredStep, 0.25) : measuredStep;
+                    tex2Dstore(StorageNeuralMotionState, int2(3, 0), stepMs);
+
+                    prevMean = tex2Dfetch(StorageNeuralMotionState, int2(1, 0));
+                    action = 3;
+                }
+                else
+                {
+                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), min(execs, 64));
+                    float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
+                    float target     = tex2Dfetch(StorageNeuralMotionState, int2(2, 0));
+                    float estStep    = clamp(tex2Dfetch(StorageNeuralMotionState, int2(3, 0)), 1.0, 50.0);
+                    float tauMs      = (target > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+                    float alpha      = 1.0 - exp(-estStep / tauMs);
+                    tex2Dstore(StorageNeuralMotionState, int2(0, 0), lerp(prevSmooth, target, alpha));
+                }
+            }
+        }
+
+        gs_NSMotionAction = action;
+        gs_NSMotionDtMs = dtMs;
+        gs_NSMotionStepMs = stepMs;
+        gs_NSMotionPrevMean = prevMean;
+    }
+    barrier();
+
+    float curr = 0.0;
+    float prev = 0.0;
+    if (gs_NSMotionAction != 0)
+    {
+        float2 gridUV = float2(0.10, 0.10) + (float2(gtid) + 0.5) * (0.80 / 16.0);
+        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
+        if (gs_NSMotionMode == APL_MODE_PQ)
+            curr = GetLuma2020(saturate(sampleRGB));
+        else
+            curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
+        prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid));
+        tex2Dstore(StorageNeuralMotionPrev, int2(gtid), curr);
+    }
+    gs_NSMotionCurr[lane] = curr;
+    barrier();
+
+    if (lane < 16u)
+    {
+        float s = 0.0;
+        if (gs_NSMotionAction != 0)
+        {
+            uint baseIdx = lane * 16u;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                s += gs_NSMotionCurr[baseIdx + k];
+        }
+        gs_NSMotionColSum[lane] = s;
+    }
+    barrier();
+
+    if (lane == 0u)
+    {
+        float meanCurr = 0.0;
+        if (gs_NSMotionAction != 0)
+        {
+            float total = 0.0;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                total += gs_NSMotionColSum[k];
+            meanCurr = total * (1.0 / 256.0);
+            if (gs_NSMotionAction == 2)
+                tex2Dstore(StorageNeuralMotionState, int2(1, 0), meanCurr);
+        }
+        gs_NSMotionCurrMean = meanCurr;
+    }
+    barrier();
+
+    float diffVal = 0.0;
+    float moveVal = 0.0;
+    if (gs_NSMotionAction == 3)
+    {
+        float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
+        float rawDiff = abs(curr - prev);
+        float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
+        float d = min(rawDiff, zmDiff) * rateScale;
+        diffVal = min(d, 0.25);
+        moveVal = (d > 0.008) ? 1.0 : 0.0;
+    }
+    gs_NSMotionDiff[lane] = diffVal;
+    gs_NSMotionMove[lane] = moveVal;
+    barrier();
+
+    if (lane < 16u)
+    {
+        float sd = 0.0;
+        float sm = 0.0;
+        if (gs_NSMotionAction == 3)
+        {
+            uint baseIdx = lane * 16u;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+            {
+                sd += gs_NSMotionDiff[baseIdx + k];
+                sm += gs_NSMotionMove[baseIdx + k];
+            }
+        }
+        gs_NSMotionColDiff[lane] = sd;
+        gs_NSMotionColMove[lane] = sm;
+    }
+    barrier();
+
+    if ((lane == 0u) && (gs_NSMotionAction == 3))
+    {
+        float sumDiff = 0.0;
+        float sumMove = 0.0;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+        {
+            sumDiff += gs_NSMotionColDiff[k];
+            sumMove += gs_NSMotionColMove[k];
+        }
+
+        float meanDiff = sumDiff * (1.0 / 256.0);
+        float coverage = sumMove * (1.0 / 256.0);
+
+        float coverageGate = saturate((coverage - 0.25) * (1.0 / 0.35));
+        float magSignal    = saturate((meanDiff * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.006) * (1.0 / 0.030));
+        float panTarget    = (gs_NSMotionDtMs > 200.0) ? 0.0 : (coverageGate * magSignal);
+
+        float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
+        float tauMs      = (panTarget > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float alpha      = 1.0 - exp(-gs_NSMotionStepMs / tauMs);
+        float newSmooth  = lerp(prevSmooth, panTarget, alpha);
+
+        tex2Dstore(StorageNeuralMotionState, int2(0, 0), newSmooth);
+        tex2Dstore(StorageNeuralMotionState, int2(1, 0), gs_NSMotionCurrMean);
+        tex2Dstore(StorageNeuralMotionState, int2(2, 0), panTarget);
+    }
+}
+#endif
+
+[shader("compute")]
+// Pass 3: group 0 reduces persistent row histograms, solves APL, and builds the PQ frame LUT;
+// group 1 runs neural sharpen camera-pan motion estimation in parallel on a second SM.
+void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
+{
+#if HDR_PIPELINE_COMPILED
+    if (groupID.x != 0u)
+    {
+        RunNeuralSharpenMotionGroup(threadID.x);
+        return;
+    }
+#endif
     bool aplActive = NeedsAPLProcessing();
     int localIndex = int(threadID.x);
     if (!aplActive)
@@ -4015,15 +4237,6 @@ float4 NeuralPReLU4(float4 v, float4 a)
     return (v >= 0.0.xxxx) ? v : (v * a);
 }
 
-// 0-pow ST.2084 Linear [0, 1] -> PQ [0, 1] rational fit on u = L^0.25 (used only in scRGB mode).
-float NeuralFastLinearToPQ(float linearVal)
-{
-    float u = sqrt(sqrt(saturate(linearVal)));
-    float num = u * (-0.937040 + u * (60.908867 + u * 3.589653));
-    float den = 1.0 + u * (20.243761 + u * 42.309906);
-    return saturate(num / den);
-}
-
 // 0-pow, 0-sqrt ST.2084 PQ [0, 1] -> Linear [0, 1] rational fit via u^4 (used only in scRGB mode).
 float NeuralFastPQToLinear(float pq)
 {
@@ -4182,210 +4395,6 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float yNew = NeuralFastPQToLinear(saturate(p4 + delta * blackGuard));
         float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
         return origColor * ratio;
-    }
-}
-
-groupshared int   gs_NSMotionAction;
-groupshared int   gs_NSMotionMode;
-groupshared float gs_NSMotionDtMs;
-groupshared float gs_NSMotionStepMs;
-groupshared float gs_NSMotionPrevMean;
-groupshared float gs_NSMotionCurrMean;
-groupshared float gs_NSMotionCurr[256];
-groupshared float gs_NSMotionDiff[256];
-groupshared float gs_NSMotionMove[256];
-groupshared float gs_NSMotionColSum[16];
-groupshared float gs_NSMotionColDiff[16];
-groupshared float gs_NSMotionColMove[16];
-
-// Single 1x1x1 threadgroup (256 threads) measuring camera-pan motion for HDR Neural Sharpening (~0.002-0.005 ms).
-// Reuses MeasurementClockMs (wall-clock timer) so FrameGen generated frames glide smoothly without false drops.
-// All 6 barriers sit unconditionally at top level (zero pre-barrier returns -> 100% FXC X3663-safe).
-void CS_NeuralSharpenMotion(uint3 gtid : SV_GroupThreadID)
-{
-    uint lane = gtid.y * 16u + gtid.x;
-
-    if (lane == 0u)
-    {
-        int action = 0;
-        float dtMs = 16.666667;
-        float stepMs = 8.333333;
-        float prevMean = 0.0;
-        int inputMode = ResolveEffectiveAPLInputMode();
-        bool active = EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001) && (inputMode < APL_MODE_SDR);
-        gs_NSMotionMode = inputMode;
-
-        if (!active)
-        {
-            if (tex2Dfetch(StorageNeuralMotionClock, int2(0, 0)) != 0)
-            {
-                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 0);
-                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
-                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
-            }
-        }
-        else
-        {
-            int initialized = tex2Dfetch(StorageNeuralMotionClock, int2(0, 0));
-            uint nowMs = MeasurementClockMs;
-            if (initialized == 0)
-            {
-                tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 1);
-                tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
-                tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
-                tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(3, 0), 8.333333);
-                action = 2;
-            }
-            else
-            {
-                uint lastMs = uint(tex2Dfetch(StorageNeuralMotionClock, int2(1, 0)));
-                int execs = tex2Dfetch(StorageNeuralMotionClock, int2(2, 0)) + 1;
-                uint deltaMs = nowMs - lastMs;
-
-                if (deltaMs >= 12u)
-                {
-                    tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
-                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
-                    dtMs = float(min(deltaMs, 250u));
-
-                    float measuredStep = clamp(dtMs / float(max(execs, 1)), 1.0, 50.0);
-                    float prevEst = tex2Dfetch(StorageNeuralMotionState, int2(3, 0));
-                    stepMs = (prevEst > 0.5) ? lerp(prevEst, measuredStep, 0.25) : measuredStep;
-                    tex2Dstore(StorageNeuralMotionState, int2(3, 0), stepMs);
-
-                    prevMean = tex2Dfetch(StorageNeuralMotionState, int2(1, 0));
-                    action = 3;
-                }
-                else
-                {
-                    tex2Dstore(StorageNeuralMotionClock, int2(2, 0), min(execs, 64));
-                    float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
-                    float target     = tex2Dfetch(StorageNeuralMotionState, int2(2, 0));
-                    float estStep    = clamp(tex2Dfetch(StorageNeuralMotionState, int2(3, 0)), 1.0, 50.0);
-                    float tauMs      = (target > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-                    float alpha      = 1.0 - exp(-estStep / tauMs);
-                    tex2Dstore(StorageNeuralMotionState, int2(0, 0), lerp(prevSmooth, target, alpha));
-                }
-            }
-        }
-
-        gs_NSMotionAction = action;
-        gs_NSMotionDtMs = dtMs;
-        gs_NSMotionStepMs = stepMs;
-        gs_NSMotionPrevMean = prevMean;
-    }
-    barrier();
-
-    float curr = 0.0;
-    float prev = 0.0;
-    if (gs_NSMotionAction != 0)
-    {
-        float2 gridUV = float2(0.10, 0.10) + (float2(gtid.xy) + 0.5) * (0.80 / 16.0);
-        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
-        if (gs_NSMotionMode == APL_MODE_PQ)
-            curr = GetLuma2020(saturate(sampleRGB));
-        else
-            curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
-        prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid.xy));
-        tex2Dstore(StorageNeuralMotionPrev, int2(gtid.xy), curr);
-    }
-    gs_NSMotionCurr[lane] = curr;
-    barrier();
-
-    if (lane < 16u)
-    {
-        float s = 0.0;
-        if (gs_NSMotionAction != 0)
-        {
-            uint baseIdx = lane * 16u;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-                s += gs_NSMotionCurr[baseIdx + k];
-        }
-        gs_NSMotionColSum[lane] = s;
-    }
-    barrier();
-
-    if (lane == 0u)
-    {
-        float meanCurr = 0.0;
-        if (gs_NSMotionAction != 0)
-        {
-            float total = 0.0;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-                total += gs_NSMotionColSum[k];
-            meanCurr = total * (1.0 / 256.0);
-            if (gs_NSMotionAction == 2)
-                tex2Dstore(StorageNeuralMotionState, int2(1, 0), meanCurr);
-        }
-        gs_NSMotionCurrMean = meanCurr;
-    }
-    barrier();
-
-    float diffVal = 0.0;
-    float moveVal = 0.0;
-    if (gs_NSMotionAction == 3)
-    {
-        float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
-        float rawDiff = abs(curr - prev);
-        float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
-        float d = min(rawDiff, zmDiff) * rateScale;
-        diffVal = min(d, 0.25);
-        moveVal = (d > 0.008) ? 1.0 : 0.0;
-    }
-    gs_NSMotionDiff[lane] = diffVal;
-    gs_NSMotionMove[lane] = moveVal;
-    barrier();
-
-    if (lane < 16u)
-    {
-        float sd = 0.0;
-        float sm = 0.0;
-        if (gs_NSMotionAction == 3)
-        {
-            uint baseIdx = lane * 16u;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-            {
-                sd += gs_NSMotionDiff[baseIdx + k];
-                sm += gs_NSMotionMove[baseIdx + k];
-            }
-        }
-        gs_NSMotionColDiff[lane] = sd;
-        gs_NSMotionColMove[lane] = sm;
-    }
-    barrier();
-
-    if ((lane == 0u) && (gs_NSMotionAction == 3))
-    {
-        float sumDiff = 0.0;
-        float sumMove = 0.0;
-        [unroll]
-        for (uint k = 0u; k < 16u; ++k)
-        {
-            sumDiff += gs_NSMotionColDiff[k];
-            sumMove += gs_NSMotionColMove[k];
-        }
-
-        float meanDiff = sumDiff * (1.0 / 256.0);
-        float coverage = sumMove * (1.0 / 256.0);
-
-        float coverageGate = saturate((coverage - 0.25) * (1.0 / 0.35));
-        float magSignal    = saturate((meanDiff * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.006) * (1.0 / 0.030));
-        float panTarget    = (gs_NSMotionDtMs > 200.0) ? 0.0 : (coverageGate * magSignal);
-
-        float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
-        float tauMs      = (panTarget > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-        float alpha      = 1.0 - exp(-gs_NSMotionStepMs / tauMs);
-        float newSmooth  = lerp(prevSmooth, panTarget, alpha);
-
-        tex2Dstore(StorageNeuralMotionState, int2(0, 0), newSmooth);
-        tex2Dstore(StorageNeuralMotionState, int2(1, 0), gs_NSMotionCurrMean);
-        tex2Dstore(StorageNeuralMotionState, int2(2, 0), panTarget);
     }
 }
 #endif
@@ -4878,7 +4887,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass APL_Response_Solve_Smooth_And_Boost_Params
     {
         ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<256, 1, 1>;
-        DispatchSizeX = 1;
+        DispatchSizeX = 2;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
@@ -4930,15 +4939,6 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_HL_BilateralV<16, 16, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-    pass Neural_Sharpen_Motion
-    {
-        ComputeShader = CS_NeuralSharpenMotion<16, 16, 1>;
-        DispatchSizeX = 1;
-        DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
