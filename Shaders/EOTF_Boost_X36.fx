@@ -3808,7 +3808,6 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
 }
 
 groupshared float HL_TileRow[256 + APL_HL_HALO * 2];
-groupshared uint HL_RowHasBright;
 groupshared float HL_SourceKneePQ_H;
 
 [shader("compute")]
@@ -3845,21 +3844,14 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     {
         int hy = groupBaseY + rowOffset;
 
-        if (lx == 0)
-            HL_RowHasBright = 0u;
-        barrier();
-
         float centerPQ = 0.0;
         if (hy < APL_HL_HEIGHT)
         {
             centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
             HL_TileRow[sIdx] = centerPQ;
-            if (hx < APL_HL_WIDTH && centerPQ >= hThresh)
-                atomicOr(HL_RowHasBright, 1u);
         }
-        barrier();
-
-        if (hy < APL_HL_HEIGHT && HL_RowHasBright != 0u && lx < maxOff)
+        // Load both halos alongside the center: no per-row atomic or intermediate barriers.
+        if (hy < APL_HL_HEIGHT && lx < maxOff)
         {
             HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
             HL_TileRow[APL_HL_HALO + 256 + lx] = HL_ExtractPQAt(groupBaseX + 256 + lx, hy, isPQ);
@@ -3896,6 +3888,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
             tex2Dstore(StorageHLPQ_B, int2(hx, hy), outPQ);
         }
+        // Finish shared row reads before any lane overwrites the next row.
+        barrier();
     }
 }
 
