@@ -4147,6 +4147,12 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float fireflySignal   = saturate((spikeIntensity - 0.075) * 8.0);
     float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal);
 
+    // The existing residual multiplier is exactly zero in these neighborhoods.
+    // Preserve the PQ output clamp and the scRGB identity result.
+    [branch]
+    if (flatMask == 0.0 || suppressionMask == 0.0)
+        return (inputMode == APL_MODE_PQ) ? saturate(origColor) : origColor;
+
     // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
     float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
     float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
