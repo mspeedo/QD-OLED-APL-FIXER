@@ -428,3 +428,12 @@ host epoch/frame; the bridge rejects missing frames or unequal submission
 multiplicity. This does not reset private X36 effect resources; use adequate
 warmup. FG-generated callback attribution is host-submission based, not
 independently verified generated-frame identity.
+
+Direct fullscreen startup (interactive landscape host): pass --fullscreen
+to create the borderless window and initial swapchain at primary-monitor
+native dimensions. --width/--height specify the normal window size used
+when leaving fullscreen with F11; --windowed explicitly selects the normal
+startup mode (the standalone default). No startup window resize or
+Streamline FG suspension is needed. The bridge passes --fullscreen by
+default. Existing --bench, reference-test and capture modes keep their
+original explicit resolution behavior.

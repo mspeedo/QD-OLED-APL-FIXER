@@ -393,6 +393,7 @@ struct HostConfig
     bool captureNativeFrame = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
     bool fixedSceneStep = false;
+    bool fullscreen = false;
 };
 
 struct WindowState
@@ -3842,7 +3843,7 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
     else
     {
         const DWORD restored=st.streamline?(WS_OVERLAPPEDWINDOW&~(WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX)):WS_OVERLAPPEDWINDOW;
-        SetWindowLongW(hwnd, GWL_STYLE, style | restored);
+        SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | restored);
         SetWindowPlacement(hwnd, &st.savedPlacement);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         st.isFullscreen = false;
@@ -4040,6 +4041,8 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
         else if (std::strcmp(argv[i], "--fixed-scene-step") == 0) cfg.fixedSceneStep = true;
+        else if (std::strcmp(argv[i], "--fullscreen") == 0) cfg.fullscreen = true;
+        else if (std::strcmp(argv[i], "--windowed") == 0) cfg.fullscreen = false;
         else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
         else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
         else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
@@ -4428,6 +4431,19 @@ static int RunBenchmark(int argc, char **argv)
     }
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
+    const int windowedWidth=cfg.width,windowedHeight=cfg.height;
+    MONITORINFO startupMonitor={sizeof(MONITORINFO)};
+    if(cfg.fullscreen){
+        if(cfg.benchMode||cfg.referenceTest||cfg.captureNativeFrame||checkMotionPipelines)
+            throw std::runtime_error("--fullscreen is for the interactive landscape host");
+        // Resolve native output dimensions before Streamline initialization,
+        // render-target allocation or any swapchain creation.
+        const POINT primaryPoint={0,0};
+        if(!GetMonitorInfoW(MonitorFromPoint(primaryPoint,MONITOR_DEFAULTTOPRIMARY),&startupMonitor))
+            throw std::runtime_error("Cannot determine fullscreen monitor bounds");
+        cfg.width=startupMonitor.rcMonitor.right-startupMonitor.rcMonitor.left;
+        cfg.height=startupMonitor.rcMonitor.bottom-startupMonitor.rcMonitor.top;
+    }
 #ifdef BENCH_NATIVE_D3D12
     // Keep the hardware-validated sky variant as the D3D12 default.
     const bool safeClouds=!cfg.legacyCloudShader;
@@ -4482,13 +4498,18 @@ static int RunBenchmark(int argc, char **argv)
 
     // Streamline windows support F11 and explicit native-size transitions.
     // Avoid interactive drag-resizing while FG owns presentation.
-    DWORD winStyle = (cfg.benchMode || cfg.referenceTest) ? (WS_POPUP | WS_VISIBLE) :
-        (useSL ? (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX)) | WS_VISIBLE : WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    const DWORD windowedStyle=useSL?(WS_OVERLAPPEDWINDOW&~(WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX)):WS_OVERLAPPEDWINDOW;
+    DWORD winStyle = (cfg.benchMode || cfg.referenceTest || cfg.fullscreen) ? (WS_POPUP | WS_VISIBLE) :
+        (windowedStyle | WS_VISIBLE);
     RECT rect = { 0, 0, cfg.width, cfg.height };
     AdjustWindowRect(&rect, winStyle, FALSE);
     int winW = rect.right - rect.left, winH = rect.bottom - rect.top;
     int posX = cfg.benchMode ? 0 : std::max(0, (GetSystemMetrics(SM_CXSCREEN) - winW) / 2);
     int posY = cfg.benchMode ? 0 : std::max(0, (GetSystemMetrics(SM_CYSCREEN) - winH) / 2);
+    if(cfg.fullscreen){
+        posX=startupMonitor.rcMonitor.left;posY=startupMonitor.rcMonitor.top;
+        winW=cfg.width;winH=cfg.height;
+    }
 
     HWND hwnd = checkMotionPipelines?nullptr:CreateWindowExW(
         0, wc.lpszClassName,
@@ -4502,6 +4523,21 @@ static int RunBenchmark(int argc, char **argv)
     winState.dlss        = useSR;
     winState.fgMultiplier=cfg.framegen;
     winState.referenceTest = cfg.referenceTest;
+    winState.isFullscreen=cfg.fullscreen;
+    winState.fullscreenTarget=cfg.fullscreen;
+    if(cfg.fullscreen){
+        // F11 can return directly to a sensible normal window even though
+        // no windowed swapchain or window placement existed at startup.
+        RECT normal={0,0,windowedWidth,windowedHeight};
+        AdjustWindowRect(&normal,windowedStyle,FALSE);
+        const LONG workW=startupMonitor.rcWork.right-startupMonitor.rcWork.left;
+        const LONG workH=startupMonitor.rcWork.bottom-startupMonitor.rcWork.top;
+        const LONG w=std::min(workW,normal.right-normal.left);
+        const LONG h=std::min(workH,normal.bottom-normal.top);
+        const LONG x=(workW-w)/2,y=(workH-h)/2;
+        winState.savedPlacement.showCmd=SW_SHOWNORMAL;
+        winState.savedPlacement.rcNormalPosition={x,y,x+w,y+h};
+    }
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
     winState.enableTaa    = cfg.enableTaa;

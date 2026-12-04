@@ -48,3 +48,9 @@ Individual balloon motion uses the exact analytic local hit and the same balloon
 Artifact stress (J) defaults to a single current-frame jittered ray, not fixed 4x4 supersampling, to retain subpixel aliasing and temporal fireflies for shader evaluation. `--stable-artifact-stress` is optional inspection-only stabilization; `--raw-artifact-stress` explicitly selects the default. The separate P reference chart remains stable. In FG mode, generated frames are synthesized by Streamline, not independently ray-marched by the host.
 
 Phase synchronization v1 (matching X36 bridge/profiler): window messages 17 (positive epoch, reset and temporary deterministic clock), 18 (end), 19 (capability) extend the existing pointer-free channel. During active windows the host publishes its epoch/frame immediately before Present in an in-process environment variable. The profiler measures a fixed frame interval; bridge checks the full ordered host-frame sequence across A-B-A. Interactive time is restored after the window, not globally tied to FPS. Phase locks scene controls and cancels on resize/minimize/timeout. No private effect-state reset or independent FG-frame identity is claimed.
+
+Interactive --fullscreen resolves the primary monitor's native dimensions
+before Streamline initialization and swapchain creation. Window state and
+the saved F11 restore placement are initialized directly. This avoids
+the previous bridge-initiated startup fullscreen resize. The standalone
+default remains windowed; bridge launches default to fullscreen.
