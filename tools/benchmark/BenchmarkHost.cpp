@@ -394,6 +394,8 @@ struct HostConfig
 struct WindowState
 {
     bool benchMode = false;
+    bool streamline = false, dlss = false;
+    bool fullscreenPending = false, fullscreenTarget = false;
     bool referenceTest = false;
     bool referenceReady = false;
     bool referenceCaptureRequested = false;
@@ -3688,6 +3690,13 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
         SetWindowTextW(hwnd, title);
         return;
     }
+    if(st.streamline){
+        wchar_t title[384];
+        std::swprintf(title,384,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:Fullscreen",
+            st.dlss?L"DLSS (T locked)":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),CameraLabel(st.cameraMode),LightingLabel(st.lightingMode),
+            st.enableAo?L"ON":L"OFF",st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF",st.enableArtifactStress?L"ON":L"OFF",st.patterns?L"ON":L"OFF",st.hdrStats?L"ON":L"OFF",st.gpuProfile?L"ON":L"OFF",st.paused?L"Frozen":L"Live");
+        SetWindowTextW(hwnd,title);return;
+    }
     wchar_t buf[384];
     std::swprintf(
         buf, 384,
@@ -3717,7 +3726,8 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
     }
     else
     {
-        SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        const DWORD restored=st.streamline?(WS_OVERLAPPEDWINDOW&~(WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX)):WS_OVERLAPPEDWINDOW;
+        SetWindowLongW(hwnd, GWL_STYLE, style | restored);
         SetWindowPlacement(hwnd, &st.savedPlacement);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         st.isFullscreen = false;
@@ -3728,7 +3738,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     static inspection_zoom::Mouse zoom;
-    if(st && !st->benchMode && zoom.handle(hwnd,msg,wParam,lParam))return 0;
+    if(st && !st->benchMode && !st->streamline && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
     {
     // Fixed, pointer-free commands from the locally authorized benchmark bridge.
@@ -3755,7 +3765,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const bool v = lParam != 0;
             switch (wParam) {
             case 2: st->paused = v; break;
-            case 3: st->enableTaa = v; break;
+            case 3: if(st->dlss&&!v)return 0; st->enableTaa = v; break;
             case 4: st->enableAo = v; break;
             case 5: st->enableBloom = v; break;
             case 6: st->enableBalloons = v; break;
@@ -3764,7 +3774,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             case 9: st->gpuProfile = v; break;
             case 10: st->hdrStats = v; break;
             case 11: st->cameraMode = int(lParam); break;
-            case 13: if (st->isFullscreen != v) ToggleBorderlessFullscreen(hwnd, *st); break;
+            case 13:
+                if(st->streamline){st->fullscreenTarget=v;st->fullscreenPending=true;}
+                else if (st->isFullscreen != v) ToggleBorderlessFullscreen(hwnd, *st);
+                break;
             default: return 0;
             }
         }
@@ -3801,10 +3814,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             break;
         }
-        if (st && st->benchMode && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
+        if (st && (st->benchMode||st->streamline) && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
         if (st && !st->benchMode)
         {
-            if (wParam == VK_F11)   { ToggleBorderlessFullscreen(hwnd, *st); return 0; }
+            if (wParam == VK_F11 && !(lParam & (1L<<30))) {
+                if(st->streamline){st->fullscreenTarget=!st->isFullscreen;st->fullscreenPending=true;}
+                else ToggleBorderlessFullscreen(hwnd, *st);
+                return 0;
+            }
             if (wParam == VK_SPACE && !(lParam & (1L << 30))) { st->paused = !st->paused; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'J' && !(lParam & (1L << 30))) { st->enableArtifactStress = !st->enableArtifactStress; st->freezeDirty = true; st->titleDirty = true; return 0; }
@@ -3815,7 +3832,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == '1')      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '2')      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '3')      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == 'T')      { st->enableTaa = !st->enableTaa; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'T' && !(lParam & (1L<<30))) {
+                if(st->dlss){std::printf("[BenchmarkHost] TAA is replaced by DLSS; restart with --dlss off to change AA.\n");return 0;}
+                st->enableTaa = !st->enableTaa; st->freezeDirty = true; st->titleDirty = true; return 0;
+            }
             if (wParam == 'A')      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->freezeDirty = true; st->titleDirty = true; return 0; }
         }
@@ -4252,8 +4272,8 @@ static int RunBenchmark(int argc, char **argv)
     bench12::Streamline streamline;
     struct SLGuard { ~SLGuard(){bench12::activeStreamline=nullptr;} } slGuard;
     if(useSL){
-        if(cfg.referenceTest||cfg.benchMode||cfg.patterns||cfg.freezeAnimation||cfg.hdrStats)
-            throw std::runtime_error("DLSS/FG preview uses fixed-resolution interactive landscape, not reference/auto/pattern/freeze/HDR-stat modes");
+        if(cfg.referenceTest||cfg.benchMode)
+            throw std::runtime_error("DLSS/FG preview is interactive, not reference or automated sweep mode");
         if(cfg.mode!="pq"&&cfg.mode!="scrgb")throw std::runtime_error("DLSS preview requires HDR");
         if(useFG&&cfg.mode!="pq")throw std::runtime_error("DLSS-G requires PQ HDR10 (scRGB unsupported)");
         streamline.start(cfg.dlss,cfg.framegen,cfg.width,cfg.height);
@@ -4289,7 +4309,10 @@ static int RunBenchmark(int argc, char **argv)
     wc.lpszClassName = L"QDOLEDShaderBenchHost";
     RegisterClassExW(&wc);
 
-    DWORD winStyle = (cfg.benchMode || cfg.referenceTest || useSL) ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    // Streamline windows support F11 and explicit native-size transitions.
+    // Avoid interactive drag-resizing while FG owns presentation.
+    DWORD winStyle = (cfg.benchMode || cfg.referenceTest) ? (WS_POPUP | WS_VISIBLE) :
+        (useSL ? (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX)) | WS_VISIBLE : WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     RECT rect = { 0, 0, cfg.width, cfg.height };
     AdjustWindowRect(&rect, winStyle, FALSE);
     int winW = rect.right - rect.left, winH = rect.bottom - rect.top;
@@ -4303,7 +4326,9 @@ static int RunBenchmark(int argc, char **argv)
     if (!hwnd && !checkMotionPipelines) return 1;
 
     WindowState winState;
-    winState.benchMode    = cfg.benchMode || useSL; // fixed output and no runtime scene toggles in temporal preview
+    winState.benchMode    = cfg.benchMode;
+    winState.streamline  = useSL;
+    winState.dlss        = useSR;
     winState.referenceTest = cfg.referenceTest;
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
@@ -4745,7 +4770,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3D11DepthStencilView> depthDsv, depthDsvRO;
 
     UINT curW = static_cast<UINT>(cfg.width), curH = static_cast<UINT>(cfg.height);
-    const UINT displayW=curW,displayH=curH;
+    UINT displayW=curW,displayH=curH;
 #ifdef BENCH_STREAMLINE
     if(useSL){
         streamline.configure(curW,curH);
@@ -4807,6 +4832,8 @@ static int RunBenchmark(int argc, char **argv)
         if (!createTarget(ow/4,oh/4,DXGI_FORMAT_R16G16B16A16_FLOAT,bloomTex[0],bloomRtv[0],bloomSrv[0]))return false;
         if (!createTarget(ow/4,oh/4,DXGI_FORMAT_R16G16B16A16_FLOAT,bloomTex[1],bloomRtv[1],bloomSrv[1]))return false;
         if(useSL){
+            motionRtv.Reset();motionSrv.Reset();motionTex.Reset();
+            slDepthRtv.Reset();slDepthSrv.Reset();slDepthTex.Reset();
             if(!createTarget(w,h,DXGI_FORMAT_R16G16_FLOAT,motionTex,motionRtv,motionSrv))return false;
             if(!createTarget(w,h,DXGI_FORMAT_R32_FLOAT,slDepthTex,slDepthRtv,slDepthSrv))return false;
         }
@@ -4989,6 +5016,12 @@ static int RunBenchmark(int argc, char **argv)
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             if (msg.message == WM_QUIT) { running = false; exitCode = cfg.benchMode ? 10 : 0; break; }
+#ifdef BENCH_STREAMLINE
+            if(useSL&&(msg.message==WM_SYSCOMMAND||msg.message==WM_NCLBUTTONDOWN)){
+                streamline.enableFG(false);
+                resetTaaHistory=true;
+            }
+#endif
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -5008,6 +5041,19 @@ static int RunBenchmark(int argc, char **argv)
         }
 #ifdef BENCH_STREAMLINE
         if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);resetTaaHistory=true;Sleep(20);continue;}
+        if(useSL&&winState.fullscreenPending){
+            winState.fullscreenPending=false;
+            if(winState.fullscreenTarget!=winState.isFullscreen){
+                streamline.enableFG(false);
+                context->core->idle();
+                ToggleBorderlessFullscreen(hwnd,winState);
+                RECT client={};GetClientRect(hwnd,&client);
+                winState.pendingWidth=UINT(client.right-client.left);
+                winState.pendingHeight=UINT(client.bottom-client.top);
+                winState.needsResize=true;
+                resetTaaHistory=true;
+            }
+        }
 #endif
 
 #ifdef BENCH_NATIVE_D3D12
@@ -5152,14 +5198,17 @@ static int RunBenchmark(int argc, char **argv)
             if (winState.cameraMode   != lastCameraMode)   { lastCameraMode   = winState.cameraMode;   resetTaaHistory = true; }
         }
 
-        if (!useSL && !cfg.benchMode && !cfg.referenceTest && winState.needsResize && !IsIconic(hwnd))
+        if (!cfg.benchMode && !cfg.referenceTest && winState.needsResize && !IsIconic(hwnd))
         {
             winState.needsResize = false;
             // WM_SIZE is also sent on restore, even for an unchanged client
             // size. Do not recreate the swap chain, TAA history or frozen
             // image unless the actual render dimensions have changed.
-            if (winState.pendingWidth != curW || winState.pendingHeight != curH)
+            if (winState.pendingWidth != (useSL?displayW:curW) || winState.pendingHeight != (useSL?displayH:curH))
             {
+#ifdef BENCH_STREAMLINE
+                if(useSL){streamline.enableFG(false);context->core->idle();}
+#endif
                 context->OMSetRenderTargets(0, nullptr, nullptr);
                 ID3D11ShaderResourceView *nullSrvs[15] = {};
                 context->PSSetShaderResources(0, 15, nullSrvs);
@@ -5171,7 +5220,19 @@ static int RunBenchmark(int argc, char **argv)
                     frozenFrameValid = false;
                     frozenFrame.Reset();
                     if (swapChain3) swapChain3->SetColorSpace1(colorSpace);
-                    if (!createTargets(winState.pendingWidth, winState.pendingHeight))
+                    UINT rw=winState.pendingWidth,rh=winState.pendingHeight;
+#ifdef BENCH_STREAMLINE
+                    if(useSL){
+                        displayW=rw;displayH=rh;
+                        streamline.resize(displayW,displayH,rw,rh);
+                        // No root-signature rebuild: the same DLSS quality
+                        // mode uses the original mip bias, and cached PSOs
+                        // must retain the root signature they were built for.
+                        taaWriteIdx=0;shadowsValid=false;
+                        std::printf("[BenchmarkHost] Resized output %ux%u, internal %ux%u.\n",displayW,displayH,rw,rh);
+                    }
+#endif
+                    if (!createTargets(rw,rh))
                     {
                         std::fprintf(stderr, "[BenchmarkHost] Failed to recreate render targets after resize.\n");
                         exitCode = 6;
@@ -5183,6 +5244,7 @@ static int RunBenchmark(int argc, char **argv)
                     // A failed resize must not discard the old snapshot or
                     // leave the renderer without a back-buffer RTV.
                     std::fprintf(stderr, "[BenchmarkHost] ResizeBuffers failed (0x%08lX).\n", static_cast<unsigned long>(hr));
+                    if(useSL){exitCode=6;break;}
                     ComPtr<ID3D11Texture2D> bb;
                     if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(bb))) ||
                         FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv)))
@@ -5198,6 +5260,7 @@ static int RunBenchmark(int argc, char **argv)
         // the cached image. Scene controls and resize create a new snapshot.
         if (!cfg.benchMode && !cfg.referenceTest && (winState.freezeDirty || !winState.paused))
         {
+            if(useSL&&winState.freezeDirty)resetTaaHistory=true;
             frozenFrameValid = false;
             freezeFailed = false;
             winState.freezeDirty = false;
@@ -5234,7 +5297,8 @@ static int RunBenchmark(int argc, char **argv)
         prevFrameTime = curQpc;
         if (!winState.paused)
         {
-            if (cfg.benchMode || useSL) animTimeSec = static_cast<double>(frameCount) * benchDt;
+            if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
+            else if(useSL)animTimeSec += frameCount?benchDt:0.0;
             else animTimeSec += realDt;
         }
         if (lastTaaEnabled != winState.enableTaa)
@@ -5907,7 +5971,7 @@ static int RunBenchmark(int argc, char **argv)
                 ComPtr<ID3D11Texture2D> back;
                 if(SUCCEEDED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(back))))
                 {
-                    if(!statsStaging || statsWidth!=curW || statsHeight!=curH)
+                    if(!statsStaging || statsWidth!=(useSL?displayW:curW) || statsHeight!=(useSL?displayH:curH))
                     {
                         statsStaging.Reset();
                         D3D11_TEXTURE2D_DESC desc={};back->GetDesc(&desc);
@@ -5963,7 +6027,7 @@ static int RunBenchmark(int argc, char **argv)
         UINT presentFlags = ((cfg.benchMode||useSL) && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
 #ifdef BENCH_STREAMLINE
         if(useSL){
-            streamline.enableFG(useFG&&!resetTaaHistory);
+            streamline.enableFG(useFG&&!resetTaaHistory&&!winState.paused&&!winState.patterns);
             streamline.marker(sl::PCLMarker::eRenderSubmitEnd);
             streamline.marker(sl::PCLMarker::ePresentStart);
         }

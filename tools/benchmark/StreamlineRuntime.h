@@ -152,6 +152,12 @@ public:
             result(fgOptionsFn(viewport,fgOptions),"slDLSSGSetOptions(off)");
         }
     }
+    void resize(uint32_t w,uint32_t h,uint32_t& rw,uint32_t& rh){
+        if(!active())return;
+        if(fgOn)throw std::runtime_error("Disable FG before resizing");
+        outputW=w;outputH=h;rw=w;rh=h;
+        configure(rw,rh);
+    }
     void enableFG(bool enable){
         if(!fg()||enable==fgOn)return;
         fgOptions.mode=enable?sl::DLSSGMode::eOn:sl::DLSSGMode::eOff;

@@ -98,7 +98,7 @@ The same scripts can be run from CMD, with optional positional overrides:
 Width and height default to 0, which uses the normal interactive sizing:
 92% of the primary screen width and 90% of its height (minimum 1280x720).
 Explicit width/height override this; 0 in either field selects that automatic
-dimension. DLSS/FG preview remains fixed-resolution after startup.
+dimension. F11 switches to native monitor resolution and back; DLSS/FG is reconfigured.
 
 Examples:
   run_d3d12.bat balanced 2 60 pan 3440 1440 1300 daylight pq
@@ -127,11 +127,14 @@ Frame Generation:
   requested/active status; requested options alone do not prove activation.
 
 Limitations:
-  DLSS/FG is a fixed-resolution interactive preview, not the automated
-  --bench sweep. Do not combine with --bench, --reference-test, --patterns,
-  --freeze-animation or --hdr-stats. Runtime scene hotkeys are disabled;
-  choose camera/lighting and other startup flags on launch. DLSS forces
-  temporal rendering. Use Escape or close the window to exit.
+  DLSS/FG is an interactive preview, not the automated --bench sweep.
+  Do not combine with --bench or --reference-test. Title and scene hotkeys
+  are available, including F11 native borderless fullscreen, C, 1/2/3,
+  A, B, I, J, P, H, G and Space. FG is suspended on fullscreen transitions,
+  during pause and while showing the P chart. T cannot disable DLSS;
+  restart with --dlss off to change AA. Drag-resizing/maximize/minimize
+  buttons and inspection zoom remain disabled in Streamline mode.
+  Use Escape or close the window to exit.
   For profiling, compare equivalent workloads using X36 Live Bridge with
   benchmark mode and compare jobs, or the interactive profiler workflow.
   GPU/driver feature activation, ReShade interposer order and shader behavior
