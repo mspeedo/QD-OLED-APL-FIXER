@@ -4113,16 +4113,16 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     }
     else
     {
-        float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-        p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
-        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        float3 luma709Scaled = float3(0.2126, 0.7152, 0.0722) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001);
+        p4 = NeuralFastLinearToPQ(max(dot(origColor, luma709Scaled), 0.0));
+        p0 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p1 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p2 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p3 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p5 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p6 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p7 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
+        p8 = NeuralFastLinearToPQ(max(dot(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb, luma709Scaled), 0.0));
     }
 
     float maxCross = max(max(p1, p7), max(p3, p5));
@@ -4140,34 +4140,56 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float spikeIntensity  = max(max(0.0, p4 - maxCross), max(0.0, minCross - p4));
     float fireflySignal   = saturate((spikeIntensity - 0.075) * 8.0);
     float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal);
+    float gainScale = 0.22 * flatMask * suppressionMask * sharpenIntensity;
 
-    // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
-    float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
-    float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
-    float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
-    float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
-
-    float rawResidual = RunNeuralSharpenHDRFast(
-        p4,
-        avgCrossDiff,    avgDiagDiff,
-        maxCross - p4,   minCross - p4,
-        maxDiag  - p4,   minDiag  - p4,
-        anisoHV,         anisoDiag);
-
-    float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
-
-    // Directional anti-halo protection uses the nine luminance samples and extrema.
-    // Skip classification wherever the mask or residual is zero.
-    // Local maximum (not center) protects both sides of bright silhouettes.
-    // Brightness gate in PQ: zero at 0.45, full weight from 0.65.
+    // Evaluate directional anti-halo protection before neural layers so p0..p8
+    // do not remain live in registers across L1/L2/L3 execution.
+    float haloAmount = 0.0;
     [branch]
-    if (range3x3 > 0.008 && hi > 0.45 && delta != 0.0)
+    if (range3x3 > 0.008 && hi > 0.45 && suppressionMask > 0.0)
     {
-        float haloAmount = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
-        haloAmount *= smoothstep(0.45, 0.65, hi);
-        float bounded = clamp(delta, lo - p4, hi - p4);
-        delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
+        haloAmount = NeuralAntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3)
+                   * smoothstep(0.45, 0.65, hi);
     }
+    float loBound = lo - p4;
+    float hiBound = hi - p4;
+
+    // Layer 1: consume D4-invariant features immediately by neighborhood group
+    // so all neighbor samples die before Layer 2 begins.
+    float4 L1 = float4(-0.010301339, -0.040906064, -0.000712357, 0.063982598);
+    L1 += p4 * float4(-0.057368997, -0.469800442, -0.090089984, 0.139405906);
+
+    float sumV = p1 + p7;
+    float sumH = p3 + p5;
+    L1 += (0.25 * (sumV + sumH) - p4) * float4(-3.294997454, 1.936365843, 0.043172859, -3.357214451);
+    L1 += (maxCross - p4)             * float4(-2.677897692, 1.607025027, 1.721893311, -0.681576014);
+    L1 += (minCross - p4)             * float4(0.580526888, 0.944480002, 1.072556257, 0.150558069);
+    L1 += (0.5 * abs(sumV - sumH))    * float4(-0.812833071, 1.458263159, 0.951420069, 3.205245495);
+
+    float sumD1 = p0 + p8;
+    float sumD2 = p2 + p6;
+    L1 += (0.25 * (sumD1 + sumD2) - p4) * float4(-1.922303915, 1.538952827, 1.354675651, -2.099529743);
+    L1 += (maxDiag - p4)                * float4(-0.778412998, 1.281428695, 1.165456057, 0.843372107);
+    L1 += (minDiag - p4)                * float4(0.751845956, -0.029736774, 0.859414458, -2.032013416);
+    L1 += (0.5 * abs(sumD1 - sumD2))    * float4(-2.359085083, -0.338601142, 0.224765837, 4.947263718);
+    // All four Layer 1 PReLU slopes are negative, so max(L1, L1 * a) is exact.
+    L1 = max(L1, L1 * float4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
+
+    // Layer 2: 4 -> 4
+    float4 L2 = float4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
+    L2 += L1.x * float4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
+    L2 += L1.y * float4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
+    L2 += L1.z * float4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
+    L2 += L1.w * float4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
+    L2 = NeuralPReLU4(L2, float4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
+
+    // Layer 3: 4 -> 1
+    float4 outAcc = L2 * float4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
+    float rawResidual = -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+
+    float delta = clamp(rawResidual, -0.5, 0.5) * gainScale;
+    float bounded = clamp(delta, loBound, hiBound);
+    delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
 
     [branch]
     if (inputMode == APL_MODE_PQ)
