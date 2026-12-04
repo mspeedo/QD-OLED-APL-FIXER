@@ -389,7 +389,8 @@ struct HostConfig
     bool enableArtifactStress = false;
     bool rawArtifactStress = false;
     bool legacyCloudMotion = false;
-    bool legacySkyPass = false;
+    bool splitSkyPass = false;
+    bool legacyCloudShader = false;
     bool captureNativeFrame = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
@@ -708,10 +709,19 @@ static const float2 CLOUD_WIND = float2(0.65,0.24);
 
 float4 CloudHash4(float4 n)
 {
+#ifdef BENCH_SAFE_CLOUDS
+    // Keep the original lattice hash and preserve each rounding boundary.
+    // Fractional hashes are particularly sensitive to reassociation.
+    precise float4 a=frac(n*0.1031);
+    precise float4 b=a*(a+33.33);
+    precise float4 c=b*(b+b);
+    return frac(c);
+#else
     n = frac(n * 0.1031);
     n *= n + 33.33;
     n *= n + n;
     return frac(n);
+#endif
 }
 
 float CloudNoise3D(float3 p)
@@ -769,8 +779,13 @@ float CloudSunTransmittance(float3 p, int lightSteps)
     for (int j = 0; j < lightSteps; ++j)
     {
         float3 sp = p + g_SunDir.xyz * ((float(j) + 0.5) * ds);
+#ifdef BENCH_SAFE_CLOUDS
+        // Same termination threshold, without a divergent loop exit.
+        if(opticalDepth<=7.0)opticalDepth+=CloudDensity(sp,false)*ds*CLOUD_EXTINCTION;
+#else
         opticalDepth += CloudDensity(sp, false) * ds * CLOUD_EXTINCTION;
         if (opticalDepth > 7.0) break;
+#endif
     }
     return exp(-opticalDepth);
 }
@@ -841,7 +856,11 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
             {
                 float3 cp = origin + rd * (t0 + (float(i) + 0.5) * dt);
                 float dens = CloudDensity(cp, true);
+#ifdef BENCH_SAFE_CLOUDS
+                if (dens > 0.002 && trans>=0.012)
+#else
                 if (dens > 0.002)
+#endif
                 {
                     float sunT = CloudSunTransmittance(cp, lightSteps);
                     // Broad multiple-scattering approximation keeps shaded
@@ -856,7 +875,9 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
                     cLight += trans * lit * a;
                     cloudMoment += trans*a*(t0+(float(i)+0.5)*dt);
                     trans *= (1.0 - a);
+#ifndef BENCH_SAFE_CLOUDS
                     if (trans < 0.012) break;
+#endif
                 }
             }
             float horizonWeight=smoothstep(0.035,0.13,rd.y);
@@ -3953,7 +3974,9 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
         else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
         else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
-        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0) cfg.legacySkyPass = true;
+        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0) cfg.splitSkyPass = false;
+        else if (std::strcmp(argv[i], "--split-sky-pass") == 0) cfg.splitSkyPass = true;
+        else if (std::strcmp(argv[i], "--legacy-cloud-shader") == 0) cfg.legacyCloudShader = true;
         else if (std::strcmp(argv[i], "--capture-native-frame") == 0) cfg.captureNativeFrame = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
@@ -4023,10 +4046,10 @@ static bool FileExists(const std::string &path)
     return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
-static bool CompileShader(const char *src, const char *name, const char *entry, const char *target, ComPtr<ID3DBlob> &outBlob)
+static bool CompileShader(const char *src, const char *name, const char *entry, const char *target, ComPtr<ID3DBlob> &outBlob, UINT flags=D3DCOMPILE_OPTIMIZATION_LEVEL3)
 {
     ComPtr<ID3DBlob> errBlob;
-    HRESULT hr = D3DCompile(src, std::strlen(src), name, nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &outBlob, &errBlob);
+    HRESULT hr = D3DCompile(src, std::strlen(src), name, nullptr, nullptr, entry, target, flags, 0, &outBlob, &errBlob);
     if (FAILED(hr))
     {
         std::fprintf(stderr, "[BenchmarkHost] ERROR: D3DCompile(%s:%s) failed (0x%08lX):\n%s\n",
@@ -4326,6 +4349,12 @@ static int RunBenchmark(int argc, char **argv)
                 ComPtr<ID3DBlob> blob;
                 if (!CompileShader(e.src, e.name, e.fn, e.prof, blob)) return 99;
             }
+            const std::string safeSky="#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL;
+            for(const char* entry:{"PSSky","PSSkyCloudOnly","PSBalloonsOnly"}){
+                ComPtr<ID3DBlob> blob;
+                if(!CompileShader(safeSky.c_str(),"SafeSky.hlsl",entry,"ps_5_0",blob,
+                    D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS))return 99;
+            }
             std::printf("[BenchmarkHost] --check-shaders OK: all %zu SM5.0 HLSL shaders compiled cleanly!\n",
                         sizeof(entries) / sizeof(entries[0]));
             return 0;
@@ -4347,9 +4376,11 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
 #ifdef BENCH_NATIVE_D3D12
-    const bool splitSky=!cfg.legacySkyPass;
+    const bool splitSky=cfg.splitSkyPass;
+    const bool safeClouds=!cfg.legacyCloudShader;
 #else
     const bool splitSky=false;
+    const bool safeClouds=false;
 #endif
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
     std::printf("[BenchmarkHost] Output size: %dx%d (camera: %s).\n",cfg.width,cfg.height,cfg.camera.c_str());
@@ -4518,10 +4549,13 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSNearGrassMain",      "ps_5_0", bPsNearGrass)) return 32;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSSky",                "ps_5_0", bPsSky))       return 35;
+    const std::string skyHLSL=safeClouds?"#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL:sceneHLSL;
+    const UINT skyFlags=safeClouds?(D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS):D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    std::printf("[BenchmarkHost] Sky shader: %s (%s pass).\n",safeClouds?"strict FP / masked cloud loops":"original",splitSky?"split":"combined");
+    if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
     if(splitSky||checkMotionPipelines){
-        if(!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSSkyCloudOnly","ps_5_0",bPsSkyCloud)||
-           !CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSBalloonsOnly","ps_5_0",bPsBalloons))return 35;
+        if(!CompileShader(skyHLSL.c_str(),"Scene.hlsl","PSSkyCloudOnly","ps_5_0",bPsSkyCloud,skyFlags)||
+           !CompileShader(skyHLSL.c_str(),"Scene.hlsl","PSBalloonsOnly","ps_5_0",bPsBalloons,skyFlags))return 35;
     }
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
@@ -5970,7 +6004,7 @@ static int RunBenchmark(int argc, char **argv)
             context->OMSetRenderTargets(0,nullptr,nullptr);
             ComPtr<ID3D11Texture2D> back;
 #ifdef BENCH_NATIVE_D3D12
-            const char* path=splitSky?"native-d3d12-split.hdrraw":"native-d3d12-combined.hdrraw";
+            const char* path=safeClouds?(splitSky?"native-d3d12-safe-split.hdrraw":"native-d3d12-safe.hdrraw"):(splitSky?"native-d3d12-legacy-split.hdrraw":"native-d3d12-legacy.hdrraw");
 #else
             const char* path="native-d3d11.hdrraw";
 #endif

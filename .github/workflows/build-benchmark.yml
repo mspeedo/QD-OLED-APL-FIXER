@@ -86,6 +86,7 @@ jobs:
           Copy-Item tools\benchmark\bench_config.txt dist\
           Copy-Item tools\benchmark\run_bench.bat dist\
           Copy-Item tools\benchmark\run_d3d12.bat dist\
+          Copy-Item tools\benchmark\capture_cloud_comparison.bat dist\
           Copy-Item tools\benchmark\run_dlss.bat dist\
           Copy-Item tools\benchmark\run_dlss_fg.bat dist\
           Copy-Item tools\benchmark\install_streamline.bat dist\

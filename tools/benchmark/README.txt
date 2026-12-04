@@ -356,19 +356,21 @@ Compare with the same output dimensions, scene time and AA settings; to
 separate D3D12 rasterization from temporal reconstruction, run native D3D12
 with both DLSS and FG off first.
 
-Native D3D12 sky isolation: the volumetric sky and analytic balloons are
-rendered in two depth-tested passes by default. This retains the original
-cloud density, lighting, ray steps and balloon shading, but separates their
-large divergent shaders. --legacy-sky-pass selects the combined D3D12 pass
-for A/B testing. D3D11 retains the combined pass.
+Native D3D12 cloud troubleshooting: the combined sky/balloon pass is again
+the default; splitting it did not resolve the reported artifacts.
+D3D12 now uses a conservative sky pixel shader (strict floating-point,
+FXC optimization level 1, original lattice hash with explicit rounding
+boundaries, masked cloud ray loops rather than divergent breaks). The
+original sample positions, thresholds, cloud density and lighting are
+retained. D3D11 retains the original shader. --legacy-cloud-shader uses
+the original optimized sky variant on D3D12. --split-sky-pass optionally
+enables the previous two-pass experiment. Other shaders keep their
+original compilation options. This experiment is not yet hardware-validated.
 
-For deterministic pixel comparison, close ReShade or use the pre-ReShade
-capture flag (renders once and exits, PQ, static camera at time zero,
-TAA/bloom/AO off, DLSS/FG off):
-  BenchmarkHost.exe --capture-native-frame --width 3440 --height 1440
-  BenchmarkHost12.exe --capture-native-frame --width 3440 --height 1440
-  BenchmarkHost12.exe --capture-native-frame --width 3440 --height 1440 --legacy-sky-pass
-Outputs native-d3d11.hdrraw, native-d3d12-split.hdrraw and
-native-d3d12-combined.hdrraw in the current working directory respectively.
-Files use the existing PQ HDRRAW1 format. Repeat with --no-balloons if
-needed; rename existing captures before repeating to avoid overwriting them.
+Double-click capture_cloud_comparison.bat to create three deterministic PQ
+captures (D3D11, D3D12 original and D3D12 conservative). The capture flag
+renders once and exits before Present/ReShade, static camera at time zero,
+TAA/bloom/AO/DLSS/FG off. Outputs native-d3d11.hdrraw,
+native-d3d12-legacy.hdrraw and native-d3d12-safe.hdrraw in the working
+directory. Each is a native PQ HDRRAW1 file. Rename existing captures
+before repeating to preserve them.
