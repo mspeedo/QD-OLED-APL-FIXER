@@ -1795,16 +1795,25 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
-    float2 fh = float2(pixelCoord) * 0.5;
-    float2 p0 = clamp(floor(fh), 0.0.xx, float2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
-    float2 f = saturate(fh - p0);
-
-    // GatherRed order: .x=(p0.x, p0.y+1), .y=(p0.x+1, p0.y+1), .z=(p0.x+1, p0.y), .w=(p0.x, p0.y).
-    float2 gatherUV = (p0 + 1.0) / float2(APL_HL_WIDTH, APL_HL_HEIGHT);
+    // Full-resolution integer pixel coordinates map exactly to half-grid
+    // integer or half-integer coordinates, including the clamped border.
+    int2 p0 = pixelCoord / 2;
+    float2 f = float2(pixelCoord & int2(1, 1)) * 0.5;
+    float2 gatherUV = (float2(p0) + 1.0) / float2(APL_HL_WIDTH, APL_HL_HEIGHT);
     float4 s = tex2DgatherR(SamplerHLPQ_A, gatherUV);
-
     float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
     float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
+
+    // All pixels in an even scanline use only the top two samples.
+    // Preserve the original weight cutoff even when just one tap contributes.
+    [branch]
+    if ((pixelCoord.y & 1) == 0)
+    {
+        float2 d = s.wz - origPQ.xx;
+        float2 w = float2(1.0 - f.x, f.x) * exp2(-(d * d) * inv2R2Log2);
+        float sumW = w.x + w.y;
+        return (sumW > 1e-6) ? ((s.w * w.x + s.z * w.y) / sumW) : origPQ;
+    }
     float4 d = s - origPQ.xxxx;
     float4 bw = float4(
         (1.0 - f.x) * f.y,
