@@ -3822,7 +3822,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
     int lx = int(threadID.x);
     int groupBaseX = int(groupID.x) * 128;
-    int groupBaseY = int(groupID.y) * 4;
+    int groupBaseY = int(groupID.y) * 2;
     int hx = groupBaseX + lx;
 
     bool isPQ = (ResolveEffectiveAPLInputMode() == APL_MODE_PQ);
@@ -3840,7 +3840,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
     [loop]
-    for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
+    for (int rowOffset = 0; rowOffset < 2; ++rowOffset)
     {
         int hy = groupBaseY + rowOffset;
 
@@ -4913,7 +4913,7 @@ technique EOTF_Boost_1D_APL_LUT
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
+        DispatchSizeY = (APL_HL_HEIGHT + 1) / 2;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
