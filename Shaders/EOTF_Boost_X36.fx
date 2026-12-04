@@ -3090,7 +3090,7 @@ void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID
     }
 
 
-    if (aplActive && localIndex < 129)
+    if (aplActive && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && localIndex < 129)
     {
         float pqCode = float(localIndex) * (1.0 / 128.0);
         tex2Dstore(StorageAPLFastPQNits, int2(localIndex, 0), PQToLinearScalar(pqCode) * 10000.0);
@@ -3560,20 +3560,66 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     {
         if (!colorHistogram)
         {
-            // 64 active bins: stripe rows across 4 threads per bin to utilize all 256 lanes.
+            // 64 active bins: stripe rows across 4 threads per bin and batch 4 rows per iteration
+            // with unconditional paired Count+Offset10 loads to overlap L2 latency without c > 0 stalls.
             int bin = localIndex & (APL_FFH_LUMA_BINS - 1);
             int stripe = localIndex >> 6;
+            int binX = bin & 15;
+            int binY = bin >> 4;
             [loop]
-            for (int rowIndex = stripe; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 4)
+            for (int rowBase = stripe; rowBase < APL_FFH_TILE_COUNT_Y; rowBase += 16)
             {
-                if (APL_RowInclude[rowIndex] != 0u)
+                int r0 = rowBase;
+                int r1 = rowBase + 4;
+                int r2 = rowBase + 8;
+                int r3 = rowBase + 12;
+                bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r0] != 0u);
+                bool v1 = (r1 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r1] != 0u);
+                bool v2 = (r2 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r2] != 0u);
+                bool v3 = (r3 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r3] != 0u);
+
+                if (v0 && v1 && v2 && v3)
                 {
-                    int2 sourceCoord = APL_RowHistogramCoord(rowIndex, bin);
-                    int c = tex2Dfetch(SamplerAPLRowHistCount, sourceCoord);
-                    if (c > 0)
+                    int2 c0 = int2(binX, r0 * APL_FFH_BLOCK_H + binY);
+                    int2 c1 = int2(binX, r1 * APL_FFH_BLOCK_H + binY);
+                    int2 c2 = int2(binX, r2 * APL_FFH_BLOCK_H + binY);
+                    int2 c3 = int2(binX, r3 * APL_FFH_BLOCK_H + binY);
+                    int n0 = tex2Dfetch(SamplerAPLRowHistCount, c0);
+                    int o0 = tex2Dfetch(SamplerAPLRowHistOffset10, c0);
+                    int n1 = tex2Dfetch(SamplerAPLRowHistCount, c1);
+                    int o1 = tex2Dfetch(SamplerAPLRowHistOffset10, c1);
+                    int n2 = tex2Dfetch(SamplerAPLRowHistCount, c2);
+                    int o2 = tex2Dfetch(SamplerAPLRowHistOffset10, c2);
+                    int n3 = tex2Dfetch(SamplerAPLRowHistCount, c3);
+                    int o3 = tex2Dfetch(SamplerAPLRowHistOffset10, c3);
+                    pixelCountI += (n0 + n1) + (n2 + n3);
+                    offsetSum10 += (float(o0) + float(o1)) + (float(o2) + float(o3));
+                }
+                else
+                {
+                    if (v0)
                     {
-                        pixelCountI += c;
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, sourceCoord));
+                        int2 c0 = int2(binX, r0 * APL_FFH_BLOCK_H + binY);
+                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c0);
+                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c0));
+                    }
+                    if (v1)
+                    {
+                        int2 c1 = int2(binX, r1 * APL_FFH_BLOCK_H + binY);
+                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c1);
+                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c1));
+                    }
+                    if (v2)
+                    {
+                        int2 c2 = int2(binX, r2 * APL_FFH_BLOCK_H + binY);
+                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c2);
+                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c2));
+                    }
+                    if (v3)
+                    {
+                        int2 c3 = int2(binX, r3 * APL_FFH_BLOCK_H + binY);
+                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c3);
+                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c3));
                     }
                 }
             }
@@ -3583,19 +3629,17 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         else
         {
             // 256 active bins: each thread reduces one bin across all valid rows.
+            int binX = localIndex & 15;
+            int binY = localIndex >> 4;
             [loop]
             for (int rowIndex = 0; rowIndex < APL_FFH_TILE_COUNT_Y; ++rowIndex)
             {
                 if (APL_RowInclude[rowIndex] != 0u)
                 {
-                    int2 sourceCoord = APL_RowHistogramCoord(rowIndex, localIndex);
-                    int c = tex2Dfetch(SamplerAPLRowHistCount, sourceCoord);
-                    if (c > 0)
-                    {
-                        pixelCountI += c;
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, sourceCoord));
-                        maxSumNits += float(tex2Dfetch(SamplerAPLRowHistMaxNits, sourceCoord));
-                    }
+                    int2 sourceCoord = int2(binX, rowIndex * APL_FFH_BLOCK_H + binY);
+                    pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, sourceCoord);
+                    offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, sourceCoord));
+                    maxSumNits += float(tex2Dfetch(SamplerAPLRowHistMaxNits, sourceCoord));
                 }
             }
         }
