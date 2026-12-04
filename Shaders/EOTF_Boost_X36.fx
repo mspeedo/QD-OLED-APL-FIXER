@@ -3030,8 +3030,9 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
         return;
 
     bool hasPrevious = (tex2Dfetch(SamplerAPLState, int2(2, 0)).r > 0.0);
-    if (!APL_IsMeasurementDuePure(hasPrevious))
-        return;
+    // Texture-derived predicates are varying to FXC even when all lanes read
+    // the same texel. Keep both group barriers unconditional.
+    bool measurementDue = APL_IsMeasurementDuePure(hasPrevious);
 
     int rollingPhase = APL_DecodeStoredRollingPhase(tex2Dfetch(SamplerAPLState, int2(6, 0)).r);
 
@@ -3051,7 +3052,7 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 
     int physicalRow = APL_GetPhysicalRowFromDispatchSlot(int(groupID.y), rollingPhase);
     bool validPhysicalRow = physicalRow < APL_FFH_TILE_COUNT_Y;
-    bool decodeThisGroup = aplActive && validPhysicalRow;
+    bool decodeThisGroup = aplActive && validPhysicalRow && measurementDue;
 
     if (decodeThisGroup)
     {
