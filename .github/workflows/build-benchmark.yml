@@ -38,6 +38,14 @@ jobs:
           cl /nologo /O2 /EHsc /W3 /std:c++17 /Fe:dist\BenchmarkHost.exe tools\benchmark\BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
 
+          copy /Y dist\BenchmarkHost.exe dist\BenchmarkHost11.exe
+          cl /nologo /O2 /EHsc /W3 /std:c++17 /DBENCH_NATIVE_D3D12 /Fe:dist\BenchmarkHost12.exe tools\benchmark\BenchmarkHost.cpp d3d12.lib d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
+          if errorlevel 1 exit /b 1
+          dist\BenchmarkHost12.exe --check-native12
+          if errorlevel 1 exit /b 1
+          dist\BenchmarkHost12.exe --check-shaders
+          if errorlevel 1 exit /b 1
+
           cl /nologo /O2 /EHsc /W3 /std:c++17 /LD /I _deps\reshade\include /Fe:dist\ShaderBench.addon64 tools\benchmark\ShaderBenchAddon.cpp user32.lib
           if errorlevel 1 exit /b 1
 
@@ -74,6 +82,7 @@ jobs:
           Copy-Item tools\benchmark\run_bench.bat dist\
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\
+          Copy-Item tools\benchmark\D3D12_MIGRATION.md dist\
           Copy-Item tools\benchmark\analyze_reference.py dist\
           Copy-Item tools\benchmark\requirements-reference.txt dist\
           Copy-Item tools\benchmark\run_reference.bat dist\

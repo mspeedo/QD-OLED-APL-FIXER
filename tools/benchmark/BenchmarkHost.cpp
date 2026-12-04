@@ -53,6 +53,34 @@ using Microsoft::WRL::ComPtr;
 #include "InspectionZoom.h"
 #include "HdrImageReplay.h"
 
+#ifdef BENCH_NATIVE_D3D12
+#include "NativeD3D12.h"
+#include "SceneGpuProfiler12.h"
+// The original scene description is shared; native objects and command
+// submission are implemented exclusively by the D3D12 backend.
+#define ID3D11Device bench12::Device
+#define ID3D11DeviceContext bench12::Context
+#define ID3D11Texture2D bench12::Texture
+#define ID3D11Buffer bench12::Buffer
+#define ID3D11VertexShader bench12::Shader
+#define ID3D11PixelShader bench12::Shader
+#define ID3D11ComputeShader bench12::Shader
+#define ID3D11ShaderResourceView bench12::View
+#define ID3D11RenderTargetView bench12::View
+#define ID3D11DepthStencilView bench12::View
+#define ID3D11UnorderedAccessView bench12::View
+#define ID3D11InputLayout bench12::Layout
+#define ID3D11RasterizerState bench12::Raster
+#define ID3D11DepthStencilState bench12::Depth
+#define ID3D11BlendState bench12::Blend
+#define ID3D11SamplerState bench12::Sampler
+#define SceneGpuProfiler bench12::SceneProfiler
+#define SaveReferenceNative bench12::saveNative
+#define BENCH_BUFFER_ARG(x) (x).ReleaseAndGetAddressOf()
+#else
+#define BENCH_BUFFER_ARG(x) IID_PPV_ARGS(&(x))
+#endif
+
 // ============================================================================
 // 1. COMPACT SELF-CONTAINED 3D MATH (D3D Left-Handed, Row-Vector, Row-Major)
 // ============================================================================
@@ -3967,13 +3995,26 @@ static void FormatHDRStats(const D3D11_MAPPED_SUBRESOURCE &map,UINT width,UINT h
         thresholds[0]*factor,thresholds[1]*factor,thresholds[2]*factor,thresholds[3]*factor,nearPeak*factor,rgbPeak*factor);
 }
 
-int main(int argc, char **argv)
+static int RunBenchmark(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-zoom")==0)return inspection_zoom::SelfTest();
     // Image replay bypasses the entire scene renderer and its post-processing.
     int replayResult=0;
+#ifndef BENCH_NATIVE_D3D12
     if (TryRunHdrReplay(replayResult)) return replayResult;
+#else
+    for(int i=1;i<argc;++i) {
+        if(std::strcmp(argv[i],"--check-native12")==0)return bench12::SelfTest();
+        if(std::strcmp(argv[i],"--image")==0||std::strcmp(argv[i],"--image-folder")==0||std::strcmp(argv[i],"--check-replay")==0){
+            std::fprintf(stderr,"Native D3D12 scene preview: image replay remains available in BenchmarkHost11.exe.\n");return 70;
+        }
+        if(std::strcmp(argv[i],"--dlss")==0||std::strcmp(argv[i],"--framegen")==0){
+            std::fprintf(stderr,"Streamline integration is not yet available in this build. No emulated DLSS or frame generation.\n");return 70;
+        }
+    }
+    SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
+#endif
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
@@ -4097,8 +4138,13 @@ int main(int argc, char **argv)
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
+#ifdef BENCH_NATIVE_D3D12
+    if(FAILED(bench12::Create(false,&device,&context)))return 2;
+    std::printf("[BenchmarkHost] Native D3D12 landscape backend.\n");
+#else
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &device, nullptr, &context)))
         return 2;
+#endif
 
     BOOL allowTearing = FALSE;
     ComPtr<IDXGIFactory5> factory5;
@@ -4119,12 +4165,22 @@ int main(int argc, char **argv)
     scDesc.Scaling = DXGI_SCALING_STRETCH; scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     scDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE; scDesc.Flags = scFlags;
 
+#ifdef BENCH_NATIVE_D3D12
+    auto swapChain1=bench12::adopt(new bench12::Swapchain);
+    if(FAILED(swapChain1->init(factory2.Get(),context.Get(),hwnd,scDesc)))return 4;
+#else
     ComPtr<IDXGISwapChain1> swapChain1;
     if (FAILED(factory2->CreateSwapChainForHwnd(device.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1))) return 4;
+#endif
     factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     ComPtr<IDXGISwapChain3> swapChain3;
+#ifdef BENCH_NATIVE_D3D12
+    swapChain3=swapChain1->native;
+    if(swapChain3)
+#else
     if (SUCCEEDED(swapChain1.As(&swapChain3)))
+#endif
     {
         HRESULT hr=swapChain3->SetColorSpace1(colorSpace);
         if (cfg.referenceTest && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
@@ -4415,7 +4471,7 @@ int main(int argc, char **argv)
             bloomRtv[k].Reset(); bloomSrv[k].Reset(); bloomTex[k].Reset();
         }
         ComPtr<ID3D11Texture2D> bb;
-        if (FAILED(swapChain1->GetBuffer(0, IID_PPV_ARGS(&bb)))) return false;
+        if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(bb)))) return false;
         if (FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv))) return false;
         if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, directTex,  directRtv,  directSrv))  return false;
         if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, ambientTex, ambientRtv, ambientSrv)) return false;
@@ -4605,6 +4661,17 @@ int main(int argc, char **argv)
         }
         if (!running) break;
 
+#ifdef BENCH_NATIVE_D3D12
+        // Flip-model swap chains rotate actual resources, unlike D3D11's
+        // logical buffer-zero RTV. Refresh the view before rendering each frame.
+        {
+            ComPtr<ID3D11Texture2D> active;
+            if(FAILED(swapChain1->GetBuffer(0,BENCH_BUFFER_ARG(active)))){exitCode=6;break;}
+            if(!bbRtv||bbRtv->resource.Get()!=active.Get()){
+                bbRtv.Reset();if(FAILED(device->CreateRenderTargetView(active.Get(),nullptr,&bbRtv))){exitCode=6;break;}
+            }
+        }
+#endif
         // J changes the actual rendered scene, not merely the cached display.
         // Never mix samples, TAA history or capture folders across stress states.
         if (cfg.referenceTest && winState.enableArtifactStress != lastArtifactStress)
@@ -4666,7 +4733,7 @@ int main(int argc, char **argv)
             else
             {
                 ComPtr<ID3D11Texture2D> back;
-                if (FAILED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back)))) { exitCode=64; break; }
+                if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(back)))) { exitCode=64; break; }
                 context->CopyResource(back.Get(),refCache[winState.referenceView].Get());
             }
             std::string capturePath;
@@ -4768,7 +4835,7 @@ int main(int argc, char **argv)
                     // leave the renderer without a back-buffer RTV.
                     std::fprintf(stderr, "[BenchmarkHost] ResizeBuffers failed (0x%08lX).\n", static_cast<unsigned long>(hr));
                     ComPtr<ID3D11Texture2D> bb;
-                    if (FAILED(swapChain1->GetBuffer(0, IID_PPV_ARGS(&bb))) ||
+                    if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(bb))) ||
                         FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv)))
                     {
                         exitCode = 6;
@@ -5332,7 +5399,7 @@ int main(int argc, char **argv)
                 const int k=saveRef ? 0 : 1;
                 ComPtr<ID3D11Texture2D> back;
                 context->OMSetRenderTargets(0,nullptr,nullptr);
-                if (FAILED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back)))) { exitCode=64; break; }
+                if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(back)))) { exitCode=64; break; }
                 context->CopyResource(refCache[k].Get(),back.Get());
                 if (saveRef)
                 {
@@ -5367,7 +5434,7 @@ int main(int argc, char **argv)
         if (!cfg.benchMode && !cfg.referenceTest && winState.paused && !freezeFailed && freezeTaaWarmup == 0)
         {
             ComPtr<ID3D11Texture2D> back;
-            HRESULT hr = swapChain1->GetBuffer(0, IID_PPV_ARGS(&back));
+            HRESULT hr = swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(back));
             if (SUCCEEDED(hr) && !frozenFrame)
             {
                 D3D11_TEXTURE2D_DESC desc = {};
@@ -5427,7 +5494,7 @@ int main(int argc, char **argv)
             {
                 lastStatsTick=tick;
                 ComPtr<ID3D11Texture2D> back;
-                if(SUCCEEDED(swapChain1->GetBuffer(0,IID_PPV_ARGS(&back))))
+                if(SUCCEEDED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(back))))
                 {
                     if(!statsStaging || statsWidth!=curW || statsHeight!=curH)
                     {
@@ -5506,9 +5573,17 @@ int main(int argc, char **argv)
         }
     }
 
+#ifdef BENCH_NATIVE_D3D12
+    context->core->idle();
+#endif
     if (cfg.fpsLimit > 0) timeEndPeriod(1);
     if(statsWindow)DestroyWindow(statsWindow);
     if(gpuWindow)DestroyWindow(gpuWindow);
     DestroyWindow(hwnd);
     return exitCode;
+}
+
+int main(int argc,char** argv){
+    try{return RunBenchmark(argc,argv);}
+    catch(const std::exception& e){std::fprintf(stderr,"BenchmarkHost: %s\n",e.what());return 1;}
 }
