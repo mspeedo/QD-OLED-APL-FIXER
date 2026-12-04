@@ -3037,17 +3037,18 @@ void APL_DecodePackedFullFrameSample(
 }
 
 groupshared int APL_SetupRollingPhase;
-groupshared int APL_TilePackedCountLuma[APL_FFH_MAX_BINS];
+// Four replicas for packed histogram atomics; reduce exactly before unpacking.
+groupshared int APL_TilePackedCountLuma[APL_FFH_MAX_BINS * 4];
 groupshared int APL_TileMaxNits[APL_FFH_MAX_BINS];
 groupshared int APL_TileExactMaxLumaQ4;
 
 
-void APL_AtomicAddMergedTileSample(int binIndex, int packedContribution, int maxNits2, int valid, bool needsMaxHistogram)
+void APL_AtomicAddMergedTileSample(int binIndex, int packedContribution, int maxNits2, int valid, bool needsMaxHistogram, uint bank)
 {
     if (valid == 0)
         return;
 
-    atomicAdd(APL_TilePackedCountLuma[binIndex], packedContribution);
+    atomicAdd(APL_TilePackedCountLuma[binIndex * 4 + bank], packedContribution);
     if (needsMaxHistogram)
         atomicAdd(APL_TileMaxNits[binIndex], maxNits2);
 }
@@ -3217,7 +3218,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 
     if (localIndex < activeBins)
     {
-        APL_TilePackedCountLuma[localIndex] = 0;
+        APL_TilePackedCountLuma[localIndex * 4 + 0] = 0;
+        APL_TilePackedCountLuma[localIndex * 4 + 1] = 0;
+        APL_TilePackedCountLuma[localIndex * 4 + 2] = 0;
+        APL_TilePackedCountLuma[localIndex * 4 + 3] = 0;
         APL_TileMaxNits[localIndex] = 0;
     }
     if (trackExactMax && localIndex == 0)
@@ -3252,10 +3256,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
         if (v3 != 0 && v1 != 0 && b3 == b1) { p1 += p3; m1 += m3; v3 = 0; }
         if (v3 != 0 && v2 != 0 && b3 == b2) { p2 += p3; m2 += m3; v3 = 0; }
 
-        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram, localIndex & 3u);
+        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram, localIndex & 3u);
+        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram, localIndex & 3u);
+        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram, localIndex & 3u);
     }
     barrier();
 
@@ -3264,7 +3268,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 
     if (decodeThisGroup && localIndex < activeBins)
     {
-        int packedValue = APL_TilePackedCountLuma[localIndex];
+        int packedValue = APL_TilePackedCountLuma[localIndex * 4 + 0]
+                        + APL_TilePackedCountLuma[localIndex * 4 + 1]
+                        + APL_TilePackedCountLuma[localIndex * 4 + 2]
+                        + APL_TilePackedCountLuma[localIndex * 4 + 3];
         int count = packedValue >> APL_FFH_PACK_COUNT_SHIFT;
         if (count > 0)
         {
