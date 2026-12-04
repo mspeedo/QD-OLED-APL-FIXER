@@ -878,6 +878,27 @@ storage2D<float> StoragePQFrameBoost
 };
 
 
+// Log-luminance PQ encode table. Built by an independent group in the fused solve pass.
+texture TexPQOutputEncode
+{
+    Width = 1024;
+    Height = 1;
+    Format = R32F;
+};
+sampler SamplerPQOutputEncode
+{
+    Texture = TexPQOutputEncode;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    MipFilter = POINT;
+};
+storage2D<float> StoragePQOutputEncode
+{
+    Texture = TexPQOutputEncode;
+};
+
 // Persistent row histograms. The count texture also stores the row maximum.
 texture TexAPLRowHistCount
 {
@@ -1227,6 +1248,18 @@ float3 PQFrameLUT_ToNits(float3 pq)
         tex2Dlod(SamplerPQFrameNits, float4(u.g, 0.5, 0.0, 0.0)).r,
         tex2Dlod(SamplerPQFrameNits, float4(u.b, 0.5, 0.0, 0.0)).r
     );
+}
+
+// Error-tested log-domain interpolation, with exact black and the full PQ range.
+float3 PQOutputEncode(float3 linearValue)
+{
+    float3 v = saturate(linearValue);
+    float3 u = (log2(max(v, 9.094947017729282e-13.xxx)) + 40.0) * (1023.0 / (40.0 * 1024.0)) + (0.5 / 1024.0);
+    float3 p = float3(
+        tex2Dlod(SamplerPQOutputEncode, float4(u.r, 0.5, 0.0, 0.0)).r,
+        tex2Dlod(SamplerPQOutputEncode, float4(u.g, 0.5, 0.0, 0.0)).r,
+        tex2Dlod(SamplerPQOutputEncode, float4(u.b, 0.5, 0.0, 0.0)).r);
+    return lerp(7.309559025783966e-07.xxx, p, saturate(v * 1099511627776.0));
 }
 
 float3 PQFrameLUT_Boosted(float3 pq)
@@ -1951,7 +1984,7 @@ float3 HDRSaturationBuffer(float3 color)
     if (all(adjusted == nits))
         return color;
 
-    return LinearToPQBT2100(adjusted / 10000.0);
+    return PQOutputEncode(adjusted / 10000.0);
 }
 
 float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta)
@@ -1996,7 +2029,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
                 if (HDRSaturationPercent != 100)
                     boostedColorNits = HDRSaturationLinearRGB(clamp(boostedColorNits, 0.0, 10000.0), true);
 
-                result = LinearToPQBT2100(saturate(max(boostedColorNits, 0.0) / 10000.0));
+                result = PQOutputEncode(saturate(max(boostedColorNits, 0.0) / 10000.0));
             }
         }
     }
@@ -3495,6 +3528,20 @@ void RunNeuralSharpenMotionGroup(uint lane)
 void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
 #if HDR_PIPELINE_COMPILED
+    if (groupID.x == 2u)
+    {
+        if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ && (EnableEOTFBoost || HDRSaturationPercent != 100))
+        {
+            [unroll]
+            for (int k = 0; k < 4; ++k)
+            {
+                int idx = int(threadID.x) + k * 256;
+                float linearValue = exp2(float(idx) * (40.0 / 1023.0) - 40.0);
+                tex2Dstore(StoragePQOutputEncode, int2(idx, 0), LinearToPQBT2100(linearValue));
+            }
+        }
+        return;
+    }
     if (groupID.x != 0u)
     {
         RunNeuralSharpenMotionGroup(threadID.x);
@@ -4844,7 +4891,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass APL_Response_Solve_Smooth_And_Boost_Params
     {
         ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<256, 1, 1>;
-        DispatchSizeX = 2;
+        DispatchSizeX = 3;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
