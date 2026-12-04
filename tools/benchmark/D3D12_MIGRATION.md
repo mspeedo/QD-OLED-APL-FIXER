@@ -13,9 +13,9 @@ powershell -NoProfile -File .\Install-Streamline.ps1
 This downloads the official SDK release, verifies SHA-256, and copies its production runtime to Streamline/. The executable additionally checks the interposer's NVIDIA signature. No runtime is loaded when DLSS and FG are off. If install selection fails, consult the official SDK archive rather than copying random game DLLs.
 
 ```cmd
-BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera static --fps 60
-BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera static --fps 60 --dlss quality
-BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera static --fps 60 --dlss quality --framegen 2
+BenchmarkHost12.exe --mode pq --camera static --fps 60
+BenchmarkHost12.exe --mode pq --camera static --fps 60 --dlss quality
+BenchmarkHost12.exe --mode pq --camera static --fps 60 --dlss quality --framegen 2
 ```
 
 The feature flags are opt-in. DLSS modes: off, dlaa, quality, balanced, performance, ultraperformance. FG takes the requested multiplier (1=off), subject to SDK capability, driver, hardware, OS and HDR format. Unsupported features fail explicitly; no imitation or forced unsupported multiplier. FG uses PQ HDR10; scRGB is not supported by this FG path. Enable Windows HDR and Hardware-accelerated GPU scheduling for FG. SDK queried internal rendering resolution, unjittered camera matrices, jitter and dense motion/depth MRTs feed DLSS. Animated vegetation previous positions are evaluated at the prior frame time; water uses surface depth and geometry motion; sky uses camera reprojection (clouds, balloons, specular/refraction animation are not fully represented). DLSS output precedes bloom and the original HDR conversion. Frame Generation operates at Streamline Present, with Reflex and PCL markers. No HUD-less/UI separation is necessary for the initial no-HUD scene; close ReShade overlay for FG tests.
@@ -26,3 +26,5 @@ SDK: https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16
 Manual hooking: https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideManualHooking.md
 
 The Windows workflow also checks the actual landscape motion-vector D3D12 pipeline states with WARP (`--check-motion-pipelines`). For hardware-specific failures, launch `BenchmarkHost12.exe --debug-d3d12` with the original options and Windows Graphics Tools installed; the console prints the failed shader pair, render formats and available debug messages. Debug mode is not suitable for timing comparisons.
+
+Launchers now use the host's monitor-relative interactive dimensions by default (width/height zero), with optional explicit overrides. Static daylight remains the default. DLSS skips the conventional TAA draw; post-processing binds the fullscreen vertex shader explicitly so bloom and final HDR output do not inherit the water geometry shader.

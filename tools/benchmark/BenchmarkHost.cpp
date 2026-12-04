@@ -4198,6 +4198,7 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
+    std::printf("[BenchmarkHost] Output size: %dx%d (camera: %s).\n",cfg.width,cfg.height,cfg.camera.c_str());
 #ifndef BENCH_STREAMLINE
     if(useSL)throw std::runtime_error("DLSS/FG require BenchmarkHost12.exe built with Streamline");
 #else
@@ -5581,6 +5582,10 @@ static int RunBenchmark(int argc, char **argv)
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
         context->IASetInputLayout(nullptr);
         context->PSSetShaderResources(0, 15, nullSrvs);
+        // All remaining raster passes use the fullscreen triangle. DLSS
+        // bypasses the TAA draw, so its vertex shader binding must not be
+        // conditional on that draw (the previous VS belongs to lake water).
+        context->VSSetShader(vsFs.Get(), nullptr, 0);
 
         int taaReadIdx = 1 - taaWriteIdx;
 #ifdef BENCH_STREAMLINE
@@ -5605,7 +5610,6 @@ static int RunBenchmark(int argc, char **argv)
         context->OMSetRenderTargets(1, taaOut, nullptr);
         ID3D11ShaderResourceView *taaIn[3] = { sceneSrv.Get(), taaSrv[taaReadIdx].Get(), depthSrv.Get() };
         context->PSSetShaderResources(0, 3, taaIn);
-        context->VSSetShader(vsFs.Get(), nullptr, 0);
         context->PSSetShader(psTaa.Get(), nullptr, 0);
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
@@ -5635,6 +5639,7 @@ static int RunBenchmark(int argc, char **argv)
             ID3D11ShaderResourceView *extIn[3] = { taaSrv[taaWriteIdx].Get(), nullptr, depthSrv.Get() };
             context->OMSetRenderTargets(1, b0, nullptr);
             context->PSSetShaderResources(0, 3, extIn);
+            context->VSSetShader(vsFs.Get(), nullptr, 0);
             context->PSSetShader(psBloomExt.Get(), nullptr, 0);
             context->Draw(3, 0);
             context->PSSetShaderResources(0, 3, nullSrvs);
@@ -5660,6 +5665,8 @@ static int RunBenchmark(int argc, char **argv)
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Bloom);
         // --- PASS 5: Final PQ / scRGB / ACES SDR Present ---
+        // Explicitly bind this pass too, including when bloom is disabled.
+        context->VSSetShader(vsFs.Get(), nullptr, 0);
         D3D11_VIEWPORT vpOutput={0,0,float(outW),float(outH),0,1};
         context->RSSetViewports(1, &vpOutput);
         ID3D11RenderTargetView *bbOut[1] = { bbRtv.Get() };

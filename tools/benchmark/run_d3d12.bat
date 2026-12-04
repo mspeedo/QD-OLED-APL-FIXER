@@ -6,8 +6,9 @@ set "DLSS=off"
 set "FG=1"
 set "FPS=60"
 set "CAMERA=static"
-set "WIDTH=3440"
-set "HEIGHT=1440"
+rem Zero uses the host's normal monitor-relative interactive window size.
+set "WIDTH=0"
+set "HEIGHT=0"
 set "PEAK=1300"
 set "LIGHTING=daylight"
 set "MODE=pq"
@@ -37,7 +38,8 @@ for %%F in (sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_g.dll sl.reflex.
     )
 )
 :launch
-echo Native D3D12 preview: %WIDTH%x%HEIGHT% ^| %MODE% ^| DLSS %DLSS% ^| FG %FG%x
+echo Native D3D12 preview: %MODE% ^| DLSS %DLSS% ^| FG %FG%x
+echo Output size: %WIDTH%x%HEIGHT% ^(0 = automatic interactive dimension^)
 echo Render FPS cap: %FPS% ^| peak %PEAK% nits ^| %CAMERA% ^| %LIGHTING%
 echo Press Escape or close the window to exit.
 if not exist "dxgi.dll" echo [INFO] No ReShade dxgi.dll: running host without shader instrumentation.

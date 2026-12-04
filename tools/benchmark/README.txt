@@ -82,9 +82,9 @@ One-time setup:
      locations. Close the ReShade overlay before measuring. Native preview
      can also be started without ReShade.
 
-Double-click examples (all use PQ HDR10, 3440x1440, 1300 nits, daylight,
-a static camera and a 60 rendered-FPS cap for comparison; pass pan explicitly
-for the moving figure-eight camera):
+Double-click examples (all use PQ HDR10, automatic interactive window size,
+1300 nits, daylight, a static camera and a 60 rendered-FPS cap for comparison;
+pass pan explicitly for the moving figure-eight camera):
   run_d3d12.bat     Native D3D12, no DLSS, no Frame Generation
   run_dlss.bat      DLSS Quality, no Frame Generation
   run_dlss_fg.bat   DLSS Quality + 2x Frame Generation
@@ -95,6 +95,11 @@ The same scripts can be run from CMD, with optional positional overrides:
   run_dlss.bat [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
   run_dlss_fg.bat [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
 
+Width and height default to 0, which uses the normal interactive sizing:
+92% of the primary screen width and 90% of its height (minimum 1280x720).
+Explicit width/height override this; 0 in either field selects that automatic
+dimension. DLSS/FG preview remains fixed-resolution after startup.
+
 Examples:
   run_d3d12.bat balanced 2 60 pan 3440 1440 1300 daylight pq
   run_d3d12.bat dlaa 2 60 static
@@ -103,9 +108,9 @@ Examples:
   run_dlss_fg.bat 60 static 3840 2160
 
 Equivalent direct commands:
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss off --framegen 1
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
+  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss off --framegen 1
+  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
+  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
 
 DLSS modes:
   off, dlaa, quality, balanced, performance, ultraperformance
