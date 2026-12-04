@@ -2891,7 +2891,13 @@ int APL_EncodeWithinBinOffset10(int lumaQ4, int lumaBin)
 
     uint positionQ4 = uint(clamp(lumaQ4, lowerQ4, upperQ4) - lowerQ4);
     uint numerator = positionQ4 * uint(APL_FFH_PACK_OFFSET_SCALE);
-    uint offset10 = (numerator + (rangeQ4 >> 1)) / rangeQ4;
+    // The numerator fits exactly in float32 and the quotient is <= 1023.
+    // Correct either rounding direction with integer arithmetic to preserve exact bins.
+    uint roundedNumerator = numerator + (rangeQ4 >> 1);
+    uint offset10 = uint(float(roundedNumerator) / float(rangeQ4));
+    uint product = offset10 * rangeQ4;
+    offset10 -= uint(product > roundedNumerator);
+    offset10 += uint(product <= roundedNumerator && roundedNumerator - product >= rangeQ4);
     return int(min(offset10, uint(APL_FFH_PACK_OFFSET_SCALE)));
 }
 
