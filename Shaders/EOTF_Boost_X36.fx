@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
-groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
+groupshared float HL_TileRow[64 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
 
 [shader("compute")]
@@ -3821,7 +3821,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         return;
 
     int lx = int(threadID.x);
-    int groupBaseX = int(groupID.x) * 128;
+    int groupBaseX = int(groupID.x) * 64;
     int groupBaseY = int(groupID.y) * 4;
     int hx = groupBaseX + lx;
 
@@ -3854,7 +3854,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         if (hy < APL_HL_HEIGHT && lx < maxOff)
         {
             HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
+            HL_TileRow[APL_HL_HALO + 64 + lx] = HL_ExtractPQAt(groupBaseX + 64 + lx, hy, isPQ);
         }
         barrier();
 
@@ -4911,8 +4911,8 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass HL_Extract_And_Bilateral_H
     {
-        ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
+        ComputeShader = CS_HL_ExtractAndBilateralH<64, 1, 1>;
+        DispatchSizeX = (APL_HL_WIDTH + 63) / 64;
         DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
