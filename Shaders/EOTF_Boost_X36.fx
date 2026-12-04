@@ -1070,6 +1070,26 @@ sampler SamplerBackBufferPoint
 };
 
 #if HDR_PIPELINE_COMPILED
+// Full-resolution scalar: PQ residual, or scRGB linear luminance ratio.
+texture TexNeuralTiledOutput
+{
+    Width = BUFFER_WIDTH;
+    Height = BUFFER_HEIGHT;
+    Format = R32F;
+};
+sampler SamplerNeuralTiledOutput
+{
+    Texture = TexNeuralTiledOutput;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+storage2D<float> StorageNeuralTiledOutput
+{
+    Texture = TexNeuralTiledOutput;
+};
 // 16x16 R32F previous-frame coarse luma snapshot for FrameGen-safe neural sharpen motion boost (1 KB VRAM).
 texture TexNeuralMotionPrev
 {
@@ -4088,43 +4108,9 @@ float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
            smoothstep(0.008, 0.016, localRange);
 }
 
-float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity)
+float NeuralTiledScalar(int inputMode, float sharpenIntensity,
+    float p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7, float p8)
 {
-    const float px = BUFFER_RCP_WIDTH;
-    const float py = BUFFER_RCP_HEIGHT;
-    float xL = uv.x - px;
-    float xR = uv.x + px;
-    float yT = uv.y - py;
-    float yB = uv.y + py;
-
-    float p0, p1, p2, p3, p4, p5, p6, p7, p8;
-    [branch]
-    if (inputMode == APL_MODE_PQ)
-    {
-        p4 = GetLuma2020(saturate(origColor));
-        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
-        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
-        p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb));
-        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb));
-        p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb));
-        p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
-        p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
-        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
-    }
-    else
-    {
-        float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-        p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
-        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-    }
-
     float maxCross = max(max(p1, p7), max(p3, p5));
     float minCross = min(min(p1, p7), min(p3, p5));
     float maxDiag  = max(max(p0, p2), max(p6, p8));
@@ -4172,8 +4158,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
-        float3 blackGuard = (delta > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
-        return saturate(origColor + delta * blackGuard);
+        return delta;
     }
     else
     {
@@ -4181,8 +4166,69 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float yOld = NeuralFastPQToLinear(p4);
         float yNew = NeuralFastPQToLinear(saturate(p4 + delta * blackGuard));
         float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
-        return origColor * ratio;
+        return ratio;
     }
+}
+
+#define NS_TILE_X 16
+#define NS_TILE_Y 16
+#define NS_TILE_PITCH (NS_TILE_X + 2)
+#define NS_TILE_COUNT ((NS_TILE_X + 2) * (NS_TILE_Y + 2))
+groupshared float NS_TileLuma[NS_TILE_COUNT];
+
+[shader("compute")]
+void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    int inputMode = ResolveEffectiveAPLInputMode();
+    if (!EnableNeuralSharpen || inputMode >= APL_MODE_SDR)
+        return;
+
+    float intensity = NeuralSharpenIntensity;
+    if (NeuralSharpenMotionBoost > 0.0001)
+        intensity += NeuralSharpenMotionBoost * saturate(tex2Dlod(SamplerNeuralMotionState, float4(0.125, 0.5, 0.0, 0.0)).r);
+    if (intensity <= 0.0001)
+        return;
+
+    int2 basePixel = int2(gid.xy) * int2(NS_TILE_X, NS_TILE_Y);
+    uint lane = tid.y * NS_TILE_X + tid.x;
+    float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
+    // Cooperative load of center and one-pixel clamped halo.
+    [unroll]
+    for (uint j = 0u; j < (NS_TILE_COUNT + NS_TILE_X * NS_TILE_Y - 1) / (NS_TILE_X * NS_TILE_Y); ++j)
+    {
+        uint i = lane + j * (NS_TILE_X * NS_TILE_Y);
+        if (i < NS_TILE_COUNT)
+        {
+            int2 p = clamp(basePixel + int2(i % NS_TILE_PITCH, i / NS_TILE_PITCH) - 1,
+                           int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+            float3 color = tex2Dfetch(SamplerBackBufferPoint, p).rgb;
+            NS_TileLuma[i] = inputMode == APL_MODE_PQ
+                ? GetLuma2020(saturate(color))
+                : NeuralFastLinearToPQ(max(GetLuma709(color), 0.0) * scrgbScale);
+        }
+    }
+    barrier();
+
+    int2 pixel = basePixel + int2(tid.xy);
+    if (pixel.x >= BUFFER_WIDTH || pixel.y >= BUFFER_HEIGHT)
+        return;
+    uint k = (tid.y + 1) * NS_TILE_PITCH + tid.x + 1;
+    float result = NeuralTiledScalar(inputMode, intensity,
+        NS_TileLuma[k - NS_TILE_PITCH - 1], NS_TileLuma[k - NS_TILE_PITCH], NS_TileLuma[k - NS_TILE_PITCH + 1],
+        NS_TileLuma[k - 1], NS_TileLuma[k], NS_TileLuma[k + 1],
+        NS_TileLuma[k + NS_TILE_PITCH - 1], NS_TileLuma[k + NS_TILE_PITCH], NS_TileLuma[k + NS_TILE_PITCH + 1]);
+    tex2Dstore(StorageNeuralTiledOutput, pixel, result);
+}
+
+float3 ApplyNeuralTiledOutput(float3 origColor, int2 pixel, int inputMode)
+{
+    float scalar = tex2Dfetch(SamplerNeuralTiledOutput, pixel);
+    if (inputMode == APL_MODE_PQ)
+    {
+        float3 blackGuard = (scalar > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
+        return saturate(origColor + scalar * blackGuard);
+    }
+    return origColor * scalar;
 }
 
 groupshared int   gs_NSMotionAction;
@@ -4493,7 +4539,7 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity);
+            color = ApplyNeuralTiledOutput(color, int2(vpos.xy), inputMode);
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
@@ -4939,6 +4985,15 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_NeuralSharpenMotion<16, 16, 1>;
         DispatchSizeX = 1;
         DispatchSizeY = 1;
+        DispatchSizeZ = 1;
+        GenerateMipMaps = false;
+    }
+
+    pass Neural_Sharpen_Tiled
+    {
+        ComputeShader = CS_NeuralSharpenTiled<NS_TILE_X, NS_TILE_Y, 1>;
+        DispatchSizeX = (BUFFER_WIDTH + NS_TILE_X - 1) / NS_TILE_X;
+        DispatchSizeY = (BUFFER_HEIGHT + NS_TILE_Y - 1) / NS_TILE_Y;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
