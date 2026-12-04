@@ -3996,7 +3996,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
-groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
+groupshared float HL_TileRow[4 * (128 + APL_HL_HALO * 2)];
 groupshared float HL_SourceKneePQ_H;
 
 [shader("compute")]
@@ -4020,35 +4020,38 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
     const float inv2S2Log2 = 0.05888551; // 0.5 * log2(e) / (3.5 * 3.5)
     float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
-    int sIdx = APL_HL_HALO + lx;
+    const int rowStride = 128 + APL_HL_HALO * 2;
 
     if (lx == 0)
         HL_SourceKneePQ_H = ComputeHighlightDetailSourceKneePQ(boostParams);
-    barrier();
 
-    float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
-
+    // All four shared rows are independent, so a single barrier suffices.
     [loop]
     for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
     {
         int hy = groupBaseY + rowOffset;
-
-        float centerPQ = 0.0;
+        int base = rowOffset * rowStride;
         if (hy < APL_HL_HEIGHT)
         {
-            centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
-            HL_TileRow[sIdx] = centerPQ;
+            HL_TileRow[base + APL_HL_HALO + lx] = HL_ExtractPQAt(hx, hy, isPQ);
+            if (lx < maxOff)
+            {
+                HL_TileRow[base + APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
+                HL_TileRow[base + APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
+            }
         }
-        // Load both halos alongside the center: no per-row atomic or intermediate barriers.
-        if (hy < APL_HL_HEIGHT && lx < maxOff)
-        {
-            HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
-        }
-        barrier();
+    }
+    barrier();
 
+    float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
+    [loop]
+    for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
+    {
+        int hy = groupBaseY + rowOffset;
+        int sIdx = rowOffset * rowStride + APL_HL_HALO + lx;
         if (hy < APL_HL_HEIGHT && hx < APL_HL_WIDTH)
         {
+            float centerPQ = HL_TileRow[sIdx];
             float outPQ = centerPQ;
             if (centerPQ >= hThresh)
             {
@@ -4077,8 +4080,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
             tex2Dstore(StorageHLPQ_B, int2(hx, hy), outPQ);
         }
-        // Finish shared row reads before any lane overwrites the next row.
-        barrier();
+        // Shared rows are read-only after the initial barrier.
     }
 }
 
