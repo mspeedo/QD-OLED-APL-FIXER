@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
-groupshared float HL_TileRow[256 + APL_HL_HALO * 2];
+groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared uint HL_RowHasBright;
 groupshared float HL_SourceKneePQ_H;
 
@@ -3822,8 +3822,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         return;
 
     int lx = int(threadID.x);
-    int groupBaseX = int(groupID.x) * 256;
-    int groupBaseY = int(groupID.y) * 8;
+    int groupBaseX = int(groupID.x) * 128;
+    int groupBaseY = int(groupID.y) * 4;
     int hx = groupBaseX + lx;
 
     bool isPQ = (ResolveEffectiveAPLInputMode() == APL_MODE_PQ);
@@ -3841,7 +3841,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
     [loop]
-    for (int rowOffset = 0; rowOffset < 8; ++rowOffset)
+    for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
     {
         int hy = groupBaseY + rowOffset;
 
@@ -3862,7 +3862,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         if (hy < APL_HL_HEIGHT && HL_RowHasBright != 0u && lx < maxOff)
         {
             HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 256 + lx] = HL_ExtractPQAt(groupBaseX + 256 + lx, hy, isPQ);
+            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
         }
         barrier();
 
@@ -4917,9 +4917,9 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass HL_Extract_And_Bilateral_H
     {
-        ComputeShader = CS_HL_ExtractAndBilateralH<256, 1, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 255) / 256;
-        DispatchSizeY = (APL_HL_HEIGHT + 7) / 8;
+        ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
+        DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
+        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
