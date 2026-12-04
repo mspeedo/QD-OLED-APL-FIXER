@@ -4156,21 +4156,42 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float spikeIntensity  = max(max(0.0, p4 - maxCross), max(0.0, minCross - p4));
     float fireflySignal   = saturate((spikeIntensity - 0.075) * 8.0);
     float suppressionMask = 1.0 - saturate(aliasingSignal + fireflySignal);
+    float gainScale       = 0.22 * flatMask * suppressionMask * sharpenIntensity;
 
-    // Exact D4-invariant 9-tap features reusing maxCross/minCross/maxDiag/minDiag.
-    float avgCrossDiff = 0.25 * ((p1 + p7) + (p3 + p5)) - p4;
-    float avgDiagDiff  = 0.25 * ((p0 + p8) + (p2 + p6)) - p4;
-    float anisoHV      = 0.5  * abs((p1 + p7) - (p3 + p5));
-    float anisoDiag    = 0.5  * abs((p0 + p8) - (p2 + p6));
+    // Stream D4-invariant features directly into Layer 1 so intermediate feature temps
+    // and cross/diag extrema die before Layer 2 and anti-halo evaluation.
+    float4 L1 = float4(-0.010301339, -0.040906064, -0.000712357, 0.063982598);
+    L1 += p4 * float4(-0.057368997, -0.469800442, -0.090089984, 0.139405906);
 
-    float rawResidual = RunNeuralSharpenHDRFast(
-        p4,
-        avgCrossDiff,    avgDiagDiff,
-        maxCross - p4,   minCross - p4,
-        maxDiag  - p4,   minDiag  - p4,
-        anisoHV,         anisoDiag);
+    float sumV = p1 + p7;
+    float sumH = p3 + p5;
+    L1 += (0.25 * (sumV + sumH) - p4) * float4(-3.294997454, 1.936365843, 0.043172859, -3.357214451);
+    L1 += (maxCross - p4)             * float4(-2.677897692, 1.607025027, 1.721893311, -0.681576014);
+    L1 += (minCross - p4)             * float4(0.580526888, 0.944480002, 1.072556257, 0.150558069);
+    L1 += (0.5 * abs(sumV - sumH))    * float4(-0.812833071, 1.458263159, 0.951420069, 3.205245495);
 
-    float delta = clamp(rawResidual, -0.5, 0.5) * 0.22 * flatMask * suppressionMask * sharpenIntensity;
+    float sumD1 = p0 + p8;
+    float sumD2 = p2 + p6;
+    L1 += (0.25 * (sumD1 + sumD2) - p4) * float4(-1.922303915, 1.538952827, 1.354675651, -2.099529743);
+    L1 += (maxDiag - p4)                * float4(-0.778412998, 1.281428695, 1.165456057, 0.843372107);
+    L1 += (minDiag - p4)                * float4(0.751845956, -0.029736774, 0.859414458, -2.032013416);
+    L1 += (0.5 * abs(sumD1 - sumD2))    * float4(-2.359085083, -0.338601142, 0.224765837, 4.947263718);
+    // All four Layer 1 PReLU slopes are negative, so max(L1, L1 * a) is exact.
+    L1 = max(L1, L1 * float4(-1.209046483, -0.546719849, -0.179252788, -0.478329062));
+
+    // Layer 2: 4 -> 4
+    float4 L2 = float4(0.022662878, 0.063986875, -0.181786254, -0.045692250);
+    L2 += L1.x * float4(1.139981031, -0.212123394, -0.564447761, -1.033549786);
+    L2 += L1.y * float4(-0.515334785, -0.643291175, -0.996764004, -0.367121935);
+    L2 += L1.z * float4(-1.506982327, -0.567550302, 0.409282655, 0.643486917);
+    L2 += L1.w * float4(-0.588584960, -0.869717538, 1.063309431, 1.027972460);
+    L2 = NeuralPReLU4(L2, float4(-0.000004693, 0.000000000, -0.000035866, 0.000001998));
+
+    // Layer 3: 4 -> 1
+    float4 outAcc = L2 * float4(-0.601517379, 0.000000000, -0.350183696, 0.326832771);
+    float rawResidual = -0.000004762 + (outAcc.x + outAcc.y) + (outAcc.z + outAcc.w);
+
+    float delta = clamp(rawResidual, -0.5, 0.5) * gainScale;
 
     // Directional anti-halo protection uses the nine luminance samples and extrema.
     // Skip classification wherever the mask or residual is zero.
