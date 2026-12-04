@@ -83,6 +83,10 @@ jobs:
           Copy-Item tools\benchmark\ReShade.ini dist\
           Copy-Item tools\benchmark\bench_config.txt dist\
           Copy-Item tools\benchmark\run_bench.bat dist\
+          Copy-Item tools\benchmark\run_d3d12.bat dist\
+          Copy-Item tools\benchmark\run_dlss.bat dist\
+          Copy-Item tools\benchmark\run_dlss_fg.bat dist\
+          Copy-Item tools\benchmark\install_streamline.bat dist\
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\
           Copy-Item tools\benchmark\D3D12_MIGRATION.md dist\

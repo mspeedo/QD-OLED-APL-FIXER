@@ -1,5 +1,7 @@
 # EOTF Boost for QD-OLED
 
+> **Shader benchmark branch:** See the [benchmark quick start and DLSS/Frame Generation instructions](tools/benchmark/README.txt) and [native D3D12 migration notes](tools/benchmark/D3D12_MIGRATION.md). The Windows artifact includes `run_d3d12.bat`, `run_dlss.bat`, `run_dlss_fg.bat` and `install_streamline.bat`.
+
 This shader is based on the original [QD-OLED-APL-FIXER](https://github.com/DespairArdor/QD-OLED-APL-FIXER) project by **DespairArdor**.
 
 This fork is VIBECODED.

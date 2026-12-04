@@ -4,6 +4,8 @@ The native renderer shares the original landscape geometry, textures, animation,
 
 ## Build and first run
 
+The packaged benchmark's `README.txt` contains the complete user-facing quick start. Double-click `install_streamline.bat` once, then `run_dlss.bat` or `run_dlss_fg.bat`. `run_d3d12.bat` launches the same scene without DLSS/FG by default and accepts positional overrides for all preview settings.
+
 The Windows workflow builds BenchmarkHost12.exe with Streamline v2.14.16 headers. SDK binaries are not redistributed. From the extracted benchmark directory run:
 ```powershell
 powershell -NoProfile -File .\Install-Streamline.ps1

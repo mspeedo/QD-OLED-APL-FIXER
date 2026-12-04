@@ -1,7 +1,9 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time native-DPI D3D11 rasterized 3D HDR Alpine Valley landscape:
+Renders a real-time native-DPI D3D11 or native D3D12 rasterized 3D HDR Alpine Valley landscape:
+  - BenchmarkHost12.exe: native D3D12 with optional NVIDIA Streamline DLSS and Frame Generation (see setup below)
+  - BenchmarkHost.exe / BenchmarkHost11.exe: legacy D3D11 renderer
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
   - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and embedded 3D boulders and sparse shelf scree
   - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
@@ -54,6 +56,84 @@ Quick Start
    testing & ReShade setup (120 FPS cap).
 4. Double-click `run_bench.bat` to run the automated benchmark in HDR10 PQ at
    3440x1440 @ 120 FPS with a static daylight camera by default.
+
+
+Native D3D12, NVIDIA DLSS and Frame Generation (experimental)
+-----------------------------------------------------------
+Use BenchmarkHost12.exe for the native Direct3D 12 renderer. BenchmarkHost.exe
+and BenchmarkHost11.exe are the legacy D3D11 renderer; neither supports DLSS/FG.
+The existing run_bench.bat automated shader sweep still uses D3D11.
+
+One-time setup:
+  1. Extract the complete Windows benchmark artifact to a local folder.
+  2. Install a current NVIDIA driver. Enable Windows HDR, and enable
+     Hardware-accelerated GPU scheduling (HAGS) for Frame Generation; restart
+     Windows if the setting requires it.
+  3. For DLSS/FG, double-click install_streamline.bat, or run this command from
+     the extracted folder in CMD:
+       powershell -NoProfile -File .\Install-Streamline.ps1
+     This fetches the pinned official NVIDIA Streamline SDK v2.14.16,
+     checks the archive SHA-256, and installs production DLLs under Streamline\.
+     No SDK runtime is redistributed in the benchmark ZIP. The installer does
+     not elevate privileges or change system settings. If local PowerShell
+     policy blocks the script, review your policy and the supplied script.
+  4. For X36 shader measurements, install ReShade 6.8 full add-on support
+     (dxgi.dll), the shader and the matching profiler add-on in the usual
+     locations. Close the ReShade overlay before measuring. Native preview
+     can also be started without ReShade.
+
+Double-click examples (all use PQ HDR10, 3440x1440, 1300 nits, daylight,
+a moving figure-eight camera and a 60 rendered-FPS cap for comparison):
+  run_d3d12.bat     Native D3D12, no DLSS, no Frame Generation
+  run_dlss.bat      DLSS Quality, no Frame Generation
+  run_dlss_fg.bat   DLSS Quality + 2x Frame Generation
+  install_streamline.bat  One-time official runtime installation
+
+The same scripts can be run from CMD, with optional positional overrides:
+  run_d3d12.bat [dlss] [fg] [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
+  run_dlss.bat [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
+  run_dlss_fg.bat [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
+
+Examples:
+  run_d3d12.bat balanced 2 60 pan 3440 1440 1300 daylight pq
+  run_d3d12.bat dlaa 2 60 static
+  run_d3d12.bat off 2 60 pan
+  run_d3d12.bat quality 2 0 pan
+  run_dlss_fg.bat 60 static 3840 2160
+
+Equivalent direct commands:
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss off --framegen 1
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
+
+DLSS modes:
+  off, dlaa, quality, balanced, performance, ultraperformance
+Frame Generation:
+  --framegen 1 = disabled; 2 = one generated frame per rendered frame.
+  Values 3 through 6 request higher multipliers, only if the SDK, hardware
+  and driver support them. The program checks the supported maximum and
+  rejects unsupported requests; it does not unlock unsupported modes.
+  FG requires PQ HDR10; DLSS without FG also supports scRGB.
+  --fps limits host/rendered FPS, not the SDK-presented FPS. At a 60 FPS
+  render cap and 2x FG, the target is approximately 120 presented FPS if
+  the workload, driver and display permit it. 0 removes the render cap.
+  Read the console's separate Rendered FPS, SDK presented FPS, and FG
+  requested/active status; requested options alone do not prove activation.
+
+Limitations:
+  DLSS/FG is a fixed-resolution interactive preview, not the automated
+  --bench sweep. Do not combine with --bench, --reference-test, --patterns,
+  --freeze-animation or --hdr-stats. Runtime scene hotkeys are disabled;
+  choose camera/lighting and other startup flags on launch. DLSS forces
+  temporal rendering. Use Escape or close the window to exit.
+  For profiling, compare equivalent workloads using X36 Live Bridge with
+  benchmark mode and compare jobs, or the interactive profiler workflow.
+  GPU/driver feature activation, ReShade interposer order and shader behavior
+  on generated frames still require physical RTX validation.
+  If launch fails, read the console and ReShade.log (when installed). Check
+  driver, Windows HDR/HAGS, Streamline DLLs and supported FG multiplier.
+  See D3D12_MIGRATION.md for implementation details and current limitations.
+
 
 Interactive Hotkeys (BenchmarkHost.exe without --bench)
 -------------------------------------------------------
