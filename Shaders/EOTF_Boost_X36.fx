@@ -1994,12 +1994,12 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)
     return neutral.xxx + rayScale * (color - neutral.xxx);
 }
 
-float3 HDRSaturationBuffer(float3 color)
+float3 HDRSaturationBuffer(float3 color, int inputMode)
 {
     if (HDRSaturationPercent == 100)
         return color;
 
-    if (ResolveEffectiveAPLInputMode() != APL_MODE_PQ)
+    if (inputMode != APL_MODE_PQ)
         return HDRSaturationLinearRGB(color, false);
 
     float3 nits = PQFrameLUT_ToNits(color);
@@ -2010,15 +2010,15 @@ float3 HDRSaturationBuffer(float3 color)
     return LinearToPQBT2100(adjusted / 10000.0);
 }
 
-float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord)
+float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, int inputMode)
 {
     float3 result = color;
 
     if (boostParams.r <= 1.000001 && boostParams.g <= 0.0)
     {
-        result = HDRSaturationBuffer(color);
+        result = HDRSaturationBuffer(color, inputMode);
     }
-    else if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
+    else if (inputMode == APL_MODE_PQ)
     {
         float3 satColor = saturate(color);
         if (HDRSaturationPercent == 100 && !EnableColorPreservingBoostMode && (boostParams.g <= 0.0 || Max3(satColor) <= sourceKneePQ))
@@ -2032,7 +2032,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
 
             if (originalLumaNits <= 1e-6)
             {
-                result = HDRSaturationBuffer(color);
+                result = HDRSaturationBuffer(color, inputMode);
             }
             else
             {
@@ -2063,7 +2063,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
 
         if (originalLumaNits <= 1e-6)
         {
-            result = HDRSaturationBuffer(color);
+            result = HDRSaturationBuffer(color, inputMode);
         }
         else
         {
@@ -2079,7 +2079,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
                 colorScale = SoftLimitBoostScale(colorScale, maxHuePreservingScale, COLOR_PRESERVING_BOOST_KNEE);
             }
 
-            result = HDRSaturationBuffer(linearColor * colorScale);
+            result = HDRSaturationBuffer(linearColor * colorScale, inputMode);
         }
     }
 
@@ -4483,22 +4483,45 @@ float4 PS_MainPass(
 
     if (shaderActive)
     {
-#if HDR_PIPELINE_COMPILED
         [branch]
-        if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity);
+        if (inputMode == APL_MODE_PQ)
+        {    
+#if HDR_PIPELINE_COMPILED
+            [branch]
+            if (sharpenIntensity > 0.0001)
+                color = ApplyNeuralSharpenHDRFast(color, texcoord, APL_MODE_PQ, sharpenIntensity);
 #endif
-
-        if (boostActive && mainMeta.y > 1e-6)
-        {
-            int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, boostParams, mainMeta.z, mainMeta.w, pixelCoord);
-        }
+    
+            if (boostActive && mainMeta.y > 1e-6)
+            {
+                int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+                finalColor = ApplyBoostAndHDRSaturation(color, boostParams, mainMeta.z, mainMeta.w, pixelCoord, APL_MODE_PQ);
+            }
+            else
+            {
+                finalColor = HDRSaturationBuffer(color, APL_MODE_PQ);
+            }
+    
+            }
         else
-        {
-            finalColor = HDRSaturationBuffer(color);
-        }
-
+        {    
+#if HDR_PIPELINE_COMPILED
+            [branch]
+            if (sharpenIntensity > 0.0001)
+                color = ApplyNeuralSharpenHDRFast(color, texcoord, APL_MODE_SCRGB, sharpenIntensity);
+#endif
+    
+            if (boostActive && mainMeta.y > 1e-6)
+            {
+                int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+                finalColor = ApplyBoostAndHDRSaturation(color, boostParams, mainMeta.z, mainMeta.w, pixelCoord, APL_MODE_SCRGB);
+            }
+            else
+            {
+                finalColor = HDRSaturationBuffer(color, APL_MODE_SCRGB);
+            }
+    
+            }
 #if PQHDRLUT_ENABLE
         if (EnablePQHDRLUT)
             finalColor = PQHDRLUT_Apply(finalColor);
