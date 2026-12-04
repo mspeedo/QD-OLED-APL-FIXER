@@ -1070,12 +1070,12 @@ sampler SamplerBackBufferPoint
 };
 
 #if HDR_PIPELINE_COMPILED
-// Full-resolution scalar: PQ residual, or scRGB linear luminance ratio.
+// Full-resolution FP32 fused sharpen + boost + saturation color.
 texture TexNeuralTiledOutput
 {
     Width = BUFFER_WIDTH;
     Height = BUFFER_HEIGHT;
-    Format = R32F;
+    Format = RGBA32F;
 };
 sampler SamplerNeuralTiledOutput
 {
@@ -1086,7 +1086,7 @@ sampler SamplerNeuralTiledOutput
     MagFilter = POINT;
     MipFilter = POINT;
 };
-storage2D<float> StorageNeuralTiledOutput
+storage2D<float4> StorageNeuralTiledOutput
 {
     Texture = TexNeuralTiledOutput;
 };
@@ -4175,6 +4175,9 @@ float NeuralTiledScalar(int inputMode, float sharpenIntensity,
 #define NS_TILE_PITCH (NS_TILE_X + 2)
 #define NS_TILE_COUNT ((NS_TILE_X + 2) * (NS_TILE_Y + 2))
 groupshared float NS_TileLuma[NS_TILE_COUNT];
+groupshared float4 NS_BoostParams;
+groupshared float4 NS_RolloffMeta;
+groupshared float3 NS_MainMeta;
 
 float NS_TiledLumaAt(int2 p, int inputMode, float scrgbScale)
 {
@@ -4227,6 +4230,29 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
         if (tid.y == NS_TILE_Y - 1)
             NS_TileLuma[k0 + NS_TILE_PITCH + 1] = NS_TiledLumaAt(pixel0 + int2(1,1), inputMode, scrgbScale);
     }
+    if (lane == 0u)
+    {
+        float4 aplData = EnableEOTFBoost ? tex2Dlod(SamplerAPL, float4(0.5, 0.5, 0.0, 0.0)) : 0.0.xxxx;
+        float4 bp = float4(1.0, 0.0, 1.0, 0.0);
+        float boostedKnee = 0.0;
+        float sourceKnee = 1.0;
+        if (EnableEOTFBoost && aplData.a > 1e-6)
+        {
+            bp = tex2Dlod(SamplerBoostParams, float4(0.5, 0.5, 0.0, 0.0));
+            if (bp.g > 0.0)
+            {
+                float kneePQ = saturate(saturate(bp.b) * bp.g + PQ_BLACK);
+                boostedKnee = PQToLinearScalar(kneePQ) * 10000.0;
+                sourceKnee = NitsToPQ(boostedKnee / max(bp.r, 1.0));
+            }
+        }
+        float kneeStart = saturate(bp.b);
+        float shoulderSpan = max(1.0 - kneeStart, 1e-6);
+        float compressionSpan = max(bp.a, 1e-6);
+        NS_BoostParams = bp;
+        NS_RolloffMeta = float4(kneeStart, shoulderSpan, compressionSpan, max(shoulderSpan / compressionSpan, 1.0));
+        NS_MainMeta = float3(aplData.a, boostedKnee, sourceKnee);
+    }
     barrier();
 
     int2 pixel = basePixel + int2(tid.xy);
@@ -4237,18 +4263,18 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
         NS_TileLuma[k - NS_TILE_PITCH - 1], NS_TileLuma[k - NS_TILE_PITCH], NS_TileLuma[k - NS_TILE_PITCH + 1],
         NS_TileLuma[k - 1], NS_TileLuma[k], NS_TileLuma[k + 1],
         NS_TileLuma[k + NS_TILE_PITCH - 1], NS_TileLuma[k + NS_TILE_PITCH], NS_TileLuma[k + NS_TILE_PITCH + 1]);
-    tex2Dstore(StorageNeuralTiledOutput, pixel, result);
-}
-
-float3 ApplyNeuralTiledOutput(float3 origColor, int2 pixel, int inputMode)
-{
-    float scalar = tex2Dfetch(SamplerNeuralTiledOutput, pixel);
+    float3 color = tex2Dfetch(SamplerBackBufferPoint, pixel).rgb;
     if (inputMode == APL_MODE_PQ)
     {
-        float3 blackGuard = (scalar > 0.0) ? saturate(origColor * 32.0) : 1.0.xxx;
-        return saturate(origColor + scalar * blackGuard);
+        float3 blackGuard = (result > 0.0) ? saturate(color * 32.0) : 1.0.xxx;
+        color = saturate(color + result * blackGuard);
     }
-    return origColor * scalar;
+    else
+        color *= result;
+    float3 finalColor = (EnableEOTFBoost && NS_MainMeta.x > 1e-6)
+        ? ApplyBoostAndHDRSaturation(color, NS_BoostParams, NS_MainMeta.y, NS_MainMeta.z, pixel, NS_RolloffMeta)
+        : HDRSaturationBuffer(color);
+    tex2Dstore(StorageNeuralTiledOutput, pixel, float4(finalColor, 1.0));
 }
 
 groupshared int   gs_NSMotionAction;
@@ -4559,9 +4585,9 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralTiledOutput(color, int2(vpos.xy), inputMode);
+            finalColor = tex2Dfetch(SamplerNeuralTiledOutput, int2(vpos.xy)).rgb;
+        else
 #endif
-
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
