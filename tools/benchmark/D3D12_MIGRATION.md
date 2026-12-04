@@ -10,7 +10,7 @@ The Windows workflow builds BenchmarkHost12.exe with Streamline v2.14.16 headers
 ```powershell
 powershell -NoProfile -File .\Install-Streamline.ps1
 ```
-This downloads the official SDK release, verifies SHA-256, and copies its production runtime to Streamline/. The executable additionally checks the interposer's NVIDIA signature. No runtime is loaded when DLSS and FG are off. If install selection fails, consult the official SDK archive rather than copying random game DLLs.
+This downloads the official SDK release, verifies SHA-256, and copies its production runtime to Streamline/. The executable no longer repeats the interposer's Authenticode verification at launch; the pinned archive SHA-256 and installer checks remain, and the SDK's own checks are unchanged. Keep the local Streamline directory trusted. No runtime is loaded when DLSS and FG are off. If install selection fails, consult the official SDK archive rather than copying random game DLLs.
 
 ```cmd
 BenchmarkHost12.exe --mode pq --camera static --fps 120
@@ -40,3 +40,5 @@ Interactive Streamline scene time is now elapsed-time based, like the ordinary h
 ## Finalization scope
 
 The Windows package retains D3D11 automated sweeps, reference and image replay; native D3D12 is the interactive workload path. Do not treat generated/presented FPS as the base render rate. For comparable shader timing keep the scene, dimensions, DLSS mode, requested render cap, FG multiplier, ReShade settings and diagnostic state identical; leave inspection at 1x and close overlays. For frame-indexed replay use --fixed-scene-step, not a higher FPS cap. The current bridge may still enforce older startup validation for pause/patterns/HDR stats in Streamline mode; direct host controls support these. Benchmark finalization does not modify the separate bridge repository.
+
+The H statistics window reports current internal render and output resolution, DLSS mode and FG requested multiplier/active-or-suspended SDK mode, including during F11 transitions and inspection. The displayed FG state is not a measured presented-frame ratio. HDR luminance metrics retain the existing asynchronous pre-ReShade readback.

@@ -6,7 +6,6 @@
 #include <sl_dlss_g.h>
 #include <sl_reflex.h>
 #include <sl_pcl.h>
-#include <sl_security.h>
 #include <filesystem>
 #include <stdexcept>
 namespace bench12 {
@@ -56,6 +55,7 @@ class Streamline {
 public:
     bool sr()const{return srMode!=sl::DLSSMode::eOff;}
     bool fg()const{return multiplier>1;}
+    bool fgActive()const{return initialized&&fgOn;}
     bool active()const{return initialized;}
     void start(const std::string& mode,uint32_t m,uint32_t w,uint32_t h){
         if(initialized)throw std::runtime_error("Streamline already initialized");
@@ -73,10 +73,15 @@ public:
         auto dir=std::filesystem::path(exe).parent_path()/L"Streamline";
         pluginPath=dir.wstring();
         auto dll=(dir/L"sl.interposer.dll").wstring();
-        if(!sl::security::verifyEmbeddedSignature(dll.c_str()))
-            throw std::runtime_error("Missing or invalid signed Streamline runtime. Run Install-Streamline.ps1 first.");
+        // The installer verifies the pinned official SDK archive. Avoid
+        // repeated Authenticode validation on each interactive launch.
+        // Load only from the executable's Streamline directory, with the
+        // restricted dependency search path retained.
         module=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!module)throw std::runtime_error("Cannot load signed Streamline runtime");
+        if(!module){
+            std::fprintf(stderr,"[Streamline] LoadLibraryExW failed: %lu\n",static_cast<unsigned long>(GetLastError()));
+            throw std::runtime_error("Cannot load Streamline runtime. Run Install-Streamline.ps1 first.");
+        }
         load(initFn,"slInit");load(shutdownFn,"slShutdown");load(supportedFn,"slIsFeatureSupported");
         load(deviceFn,"slSetD3DDevice");load(upgradeFn,"slUpgradeInterface");load(featureFn,"slGetFeatureFunction");
         load(tokenFn,"slGetNewFrameToken");load(constantsFn,"slSetConstants");load(tagsFn,"slSetTagForFrame");

@@ -74,6 +74,9 @@ One-time setup:
        powershell -NoProfile -File .\Install-Streamline.ps1
      This fetches the pinned official NVIDIA Streamline SDK v2.14.16,
      checks the archive SHA-256, and installs production DLLs under Streamline\.
+     The host no longer repeats Authenticode verification at launch; use only
+     the installer-provided runtime and keep that directory trusted. NVIDIA's
+     own SDK/plugin checks are not modified.
      No SDK runtime is redistributed in the benchmark ZIP. The installer does
      not elevate privileges or change system settings. If local PowerShell
      policy blocks the script, review your policy and the supplied script.
@@ -255,6 +258,11 @@ max and percentiles are luminance Y (percentiles quantized to 1 nit). Also repor
 threshold coverage and pixels within/above 98% of peak by Y and maximum BT.2020 RGB.
 This is not a measurement of physical panel luminance, nor a post-ReShade capture.
 The statistics tool window is outside the scene and disabled during --bench.
+It also shows current internal render dimensions, output dimensions (DLSS
+reconstruction target when enabled), DLSS mode and the requested FG multiplier
+with active/suspended status. FG status reflects the host's applied SDK mode,
+not an independent measurement of generated frames. Metadata is updated
+independently of HDR readback; H toggles the statistics window.
 
 Performance optimizations (full high quality)
 --------------------------------------------

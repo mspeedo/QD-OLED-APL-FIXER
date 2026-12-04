@@ -5113,6 +5113,8 @@ static int RunBenchmark(int argc, char **argv)
     // rendered HDR frame or affects the shader's own APL measurement.
     HWND statsWindow=nullptr;
     wchar_t statsText[512]=L"Waiting for HDR frame...";
+    std::wstring lastStatsDisplay;
+    constexpr int statsWindowWidth=720,statsWindowHeight=152;
     SceneGpuProfiler gpuProfiler;
     HWND gpuWindow=nullptr;
     wchar_t gpuText[2048]=L"Waiting for GPU timestamps...";
@@ -6078,7 +6080,7 @@ static int RunBenchmark(int argc, char **argv)
             if (!statsWindow)
             {
                 statsWindow=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,
-                    L"STATIC",statsText,WS_POPUP|WS_BORDER|SS_LEFT,0,0,640,112,hwnd,nullptr,hInst,nullptr);
+                    L"STATIC",statsText,WS_POPUP|WS_BORDER|SS_LEFT,0,0,statsWindowWidth,statsWindowHeight,hwnd,nullptr,hInst,nullptr);
             }
             if(statsPending)
             {
@@ -6089,7 +6091,6 @@ static int RunBenchmark(int argc, char **argv)
                     FormatHDRStats(map,statsWidth,statsHeight,modeId,cfg.peakNits,statsText,512);
                     context->Unmap(statsStaging.Get(),0);
                     statsPending=false;
-                    if(statsWindow)SetWindowTextW(statsWindow,statsText);
                 }
                 else if(hr!=DXGI_ERROR_WAS_STILL_DRAWING)statsPending=false;
             }
@@ -6118,10 +6119,37 @@ static int RunBenchmark(int argc, char **argv)
             }
             if(statsWindow)
             {
+                // Metadata is independent of the asynchronous HDR readback:
+                // resolution and FG suspension update even on paused frames.
+                const UINT outW=useSL?displayW:curW,outH=useSL?displayH:curH;
+                const wchar_t* dlssLabel=L"Off";
+                if(useSR){
+                    if(cfg.dlss=="dlaa")dlssLabel=L"DLAA";
+                    else if(cfg.dlss=="quality")dlssLabel=L"Quality";
+                    else if(cfg.dlss=="balanced")dlssLabel=L"Balanced";
+                    else if(cfg.dlss=="performance")dlssLabel=L"Performance";
+                    else if(cfg.dlss=="ultraperformance")dlssLabel=L"Ultra Performance";
+                }
+                bool fgActive=false;
+#ifdef BENCH_STREAMLINE
+                if(useFG)fgActive=streamline.fgActive();
+#endif
+                wchar_t metadata[256]={};
+                if(useFG)
+                    std::swprintf(metadata,256,L"Render %ux%u | Output %ux%u | DLSS %ls\nFrame Generation: %ux (%ls)",
+                        curW,curH,outW,outH,dlssLabel,cfg.framegen,fgActive?L"active":L"suspended");
+                else
+                    std::swprintf(metadata,256,L"Render %ux%u | Output %ux%u | DLSS %ls\nFrame Generation: Off",
+                        curW,curH,outW,outH,dlssLabel);
+                std::wstring display=std::wstring(metadata)+L"\n"+statsText;
+                if(display!=lastStatsDisplay){
+                    SetWindowTextW(statsWindow,display.c_str());
+                    lastStatsDisplay=std::move(display);
+                }
                 if(GetForegroundWindow()==hwnd && !IsIconic(hwnd))
                 {
                     POINT p={12,12};ClientToScreen(hwnd,&p);
-                    SetWindowPos(statsWindow,HWND_TOPMOST,p.x,p.y,640,112,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+                    SetWindowPos(statsWindow,HWND_TOPMOST,p.x,p.y,statsWindowWidth,statsWindowHeight,SWP_NOACTIVATE|SWP_SHOWWINDOW);
                 }
                 else ShowWindow(statsWindow,SW_HIDE);
             }
@@ -6145,7 +6173,7 @@ static int RunBenchmark(int argc, char **argv)
                 if(GetForegroundWindow()==hwnd&&!IsIconic(hwnd))
                 {
                     // Place below the HDR statistics when both are enabled.
-                    POINT p={12,(winState.hdrStats&&modeId!=0)?132:12};ClientToScreen(hwnd,&p);
+                    POINT p={12,(winState.hdrStats&&modeId!=0)?(statsWindowHeight+20):12};ClientToScreen(hwnd,&p);
                     SetWindowPos(gpuWindow,HWND_TOPMOST,p.x,p.y,480,365,SWP_NOACTIVATE|SWP_SHOWWINDOW);
                 }
                 else ShowWindow(gpuWindow,SW_HIDE);
