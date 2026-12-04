@@ -4402,8 +4402,8 @@ void VS_MainPass(
     in uint id : SV_VertexID,
     out float4 position : SV_Position,
     out float2 texcoord : TEXCOORD0,
-    out float4 outBoostParams : TEXCOORD1,
-    out float4 outMainMeta : TEXCOORD2,
+    out nointerpolation float4 outBoostParams : TEXCOORD1,
+    out nointerpolation float4 outMainMeta : TEXCOORD2,
     out nointerpolation float outSharpenIntensity : TEXCOORD3)
 {
     bool shaderActive = IsShaderActiveForInputMode();
@@ -4477,8 +4477,8 @@ void VS_MainPass(
 float4 PS_MainPass(
     float4 vpos : SV_Position,
     float2 texcoord : TEXCOORD0,
-    float4 boostParams : TEXCOORD1,
-    float4 mainMeta : TEXCOORD2,
+    nointerpolation float4 boostParams : TEXCOORD1,
+    nointerpolation float4 mainMeta : TEXCOORD2,
     nointerpolation float sharpenIntensity : TEXCOORD3) : SV_Target
 {
     float3 color = tex2Dlod(SamplerBackBufferPoint, float4(texcoord, 0.0, 0.0)).rgb;
