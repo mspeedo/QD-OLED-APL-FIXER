@@ -4032,7 +4032,7 @@ float NeuralFastLinearToPQ(float linearVal)
     return saturate(num / den);
 }
 
-// 0-pow, 0-sqrt ST.2084 PQ [0, 1] -> Linear [0, 1] rational fit via u^4 (used only in scRGB mode).
+// 0-pow, 0-sqrt ST.2084 PQ [0, 1] -> Linear [0, 1] rational fit via u^4 (1.0 = 10,000 nits).
 float NeuralFastPQToLinear(float pq)
 {
     float v = saturate(pq);
@@ -4041,24 +4041,12 @@ float NeuralFastPQToLinear(float pq)
     return u2 * u2;
 }
 
-// 0-pow optical linear-light proxy transform p^8 and exact inverse sqrt^3(q).
-float HvsPow8(float x)
+float4 HvsFastPQToLinear4(float4 pq)
 {
-    float x2 = x * x;
-    float x4 = x2 * x2;
-    return x4 * x4;
-}
-
-float4 HvsPow8_4(float4 x)
-{
-    float4 x2 = x * x;
-    float4 x4 = x2 * x2;
-    return x4 * x4;
-}
-
-float HvsRoot8(float x)
-{
-    return (x > 0.0) ? sqrt(sqrt(sqrt(x))) : 0.0;
+    float4 v = saturate(pq);
+    float4 u = max(0.0, (v * (1.811813 + v * (8.965278 + v * 1.185166))) / (1.0 + v * (27.571310 - v * 16.625550)));
+    float4 u2 = u * u;
+    return u2 * u2;
 }
 
 // Fast perceptual saturation proxy (0 = neutral gray, higher = vivid chroma).
@@ -4126,7 +4114,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float r3 = hi - lo;
 
     // Fast early-out for flat & 1-2 LSB 10-bit banding regions (< 0.0025 PQ):
-    // skips radius-2 fetches, optical p^8 deconvolution, and ridge/valley logic.
+    // skips radius-2 fetches, linear-photon DoG, and ridge/valley logic.
     [branch]
     if (r3 <= 0.0025)
         return origColor;
@@ -4159,7 +4147,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float avgD = 0.25 * ((p0 + p8) + (p2 + p6));
     float avgF = 0.25 * ((pN2 + pS2) + (pW2 + pE2));
 
-    // Exact O(k^6) rotationally isotropic 2-band retinal DoG in PQ space
+    // Exact O(k^6) rotationally isotropic 2-band retinal DoG in PQ space (for perceptual masks)
     float G1    = 0.25 * p4 + 0.60 * avgC + 0.15 * avgD;
     float G2    = 0.15 * p4 + 0.28 * avgC + 0.47 * avgD + 0.10 * avgF;
     float bFine = p4 - (0.80 * avgC + 0.20 * avgD);
@@ -4180,8 +4168,8 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float checkerMask = 1.0 - 0.96 * isChecker;
 
     // 4. Barten mesopic shadow weight (compensates for steeper PQ dlnL/dPQ in dark shadows)
-    //    Slider calibrated (0.56x) so Intensity = 1.0 matches main @ 1.0 (+1.11 Barten SQRI JND).
-    float scaledI         = sharpenIntensity * 0.56;
+    //    Slider calibrated (0.57x) so Intensity = 1.0 matches main @ 1.0 (+1.11 Barten SQRI JND).
+    float scaledI         = sharpenIntensity * 0.57;
     float intenIn         = min(scaledI, 2.5);
     float intenOv         = scaledI / (1.0 + 0.14 * scaledI);
     float shadowW         = 1.0 - smoothstep(0.15, 0.35, G2);
@@ -4209,80 +4197,82 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float  valleyNeg = max(0.0, max(max(max(vNeg1.x, vNeg1.y), max(vNeg1.z, vNeg1.w)), max(vNeg2.x, vNeg2.y)));
     float  isMono    = 1.0 - smoothstep(0.015, 0.065, max(ridgePos, valleyNeg) * invR5);
 
-    // 7. Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard:
-    //    On clean 1-px AA edges at ANY angle (0..45 deg), max(|p1-p7|, |p3-p5|)/r5 -> 1.0,
-    //    whereas blurred TAA/DLSS/neon edges have cstep <= 0.75. Also caps high-contrast
-    //    monotonic edge travel to 65% of [lo, hi] so soft AA edges never snap to 0-px jaggies.
+    // 7. Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard
     float cstep      = max(abs(p1 - p7), abs(p3 - p5)) * invR5;
     float aaPreserve = 1.0 - smoothstep(0.72, 0.88, cstep) * isMono * smoothstep(0.035, 0.085, r3);
     float monoTravel = 1.0 - 0.35 * isMono * smoothstep(0.08, 0.22, r3);
 
-    // 8. Dual-space optical deconvolution with brightness stability & Weber negative damping:
-    //    - Smooth per-pixel PQ step cap bounds single-pixel brightness jumps (<= ~2.2x nits at I=2.0)
-    //    - Optical p^8 deconvolution engages only on genuine high-contrast HDR boundaries (r3 > 0.12..0.24)
-    //      with relative Weber damping on dq < 0 so dark pixels next to bright pixels never crash to lo
-    float stepScale = min(effInI, 1.50);
-    float loCap     = max((lo - p4) * monoTravel, -0.056 * stepScale);
-    float hiCap     = min((hi - p4) * monoTravel,  0.042 * stepScale);
-    float inScale   = effInI * baseMask * curveInMask * aaPreserve;
-    float pqIn      = clamp((1.30 * bFine + 3.25 * bMed) * inScale, loCap, hiCap);
+    // 8. True Linear-Photon 13-Tap Diamond DoG & yRing Surround Conservation:
+    //    Eliminates PQ-space Jensen brightening (+13..16% on fine gravel/foliage/grass)
+    //    while conserving optical linear-light energy across 1..10,000 nits with 0 pow() taps.
+    float  y4    = NeuralFastPQToLinear(p4);
+    float4 yCv   = HvsFastPQToLinear4(float4(p1,  p7,  p3,  p5));
+    float4 yDv   = HvsFastPQToLinear4(float4(p0,  p8,  p2,  p6));
+    float4 yFv   = HvsFastPQToLinear4(float4(pN2, pS2, pW2, pE2));
+    float  yC    = dot(yCv, 0.25.xxxx);
+    float  yD    = dot(yDv, 0.25.xxxx);
+    float  yF    = dot(yFv, 0.25.xxxx);
+    float  yG1   = 0.25 * y4 + 0.60 * yC + 0.15 * yD;
+    float  yG2   = 0.15 * y4 + 0.28 * yC + 0.47 * yD + 0.10 * yF;
+    float  yRing = 0.33 * yC + 0.55 * yD + 0.12 * yF;
+    float  ybFine = y4 - (0.80 * yC + 0.20 * yD);
+    float  ybMed  = yG1 - yG2;
 
-    float inBounds = pqIn;
-    float optBlend = smoothstep(0.12, 0.24, r3);
-    [branch]
-    if (optBlend > 0.0 && aaPreserve > 0.0)
-    {
-        float q4     = HvsPow8(p4);
-        float qC     = dot(HvsPow8_4(float4(p1,  p7,  p3,  p5)),  0.25.xxxx);
-        float qD     = dot(HvsPow8_4(float4(p0,  p8,  p2,  p6)),  0.25.xxxx);
-        float qF     = dot(HvsPow8_4(float4(pN2, pS2, pW2, pE2)), 0.25.xxxx);
-        float qG1    = 0.25 * q4 + 0.60 * qC + 0.15 * qD;
-        float qG2    = 0.15 * q4 + 0.28 * qC + 0.47 * qD + 0.10 * qF;
-        float qbFine = q4 - (0.80 * qC + 0.20 * qD);
-        float qbMed  = qG1 - qG2;
-        float dq     = (1.25 * qbFine + 3.10 * qbMed) * inScale;
-        if (dq < 0.0)
-            dq = dq / (1.0 + 0.65 * abs(dq) / max(q4, 1e-6));
-        float optIn  = clamp(HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4, loCap, hiCap);
-        inBounds     = lerp(pqIn, optIn, optBlend);
-    }
+    float4 yMin4 = min(yCv, yDv);
+    float4 yMax4 = max(yCv, yDv);
+    float  yLo   = min(y4, min(min(yMin4.x, yMin4.y), min(yMin4.z, yMin4.w)));
+    float  yHi   = max(y4, max(max(yMax4.x, yMax4.y), max(yMax4.z, yMax4.w)));
 
-    // 9. Out-of-bounds ridge/valley micro-contrast & motion-crest recovery
+    float inScale = effInI * baseMask * curveInMask * aaPreserve;
+    float dYIn    = (1.30 * ybFine + 3.25 * ybMed) * inScale;
+    dYIn          = dYIn / (1.0 + 0.35 * abs(dYIn) / max(yRing, 1e-7));
+    dYIn          = clamp(dYIn, (yLo - y4) * monoTravel, (yHi - y4) * monoTravel);
+
+    // 9. Out-of-bounds ridge/valley micro-contrast & motion-crest recovery in linear light
     float chromaMask  = smoothstep(0.10, 0.35, NeuralPerceptualPQSat(origColor, inputMode));
     float surrPol5    = smoothstep(0.28, 0.50, (G2 - lo5) * invR5);
     float casKnee     = rcp(1.0 + 1.8 * r3);
-    float rawOv       = (1.05 * bFine + 5.30 * bMed) * (0.45 + 0.85 * casKnee) * intenOv * baseMask * curveOvMask;
-    float ovBase      = rawOv - clamp(rawOv, lo - p4, hi - p4);
+    float rawDYO      = (1.05 * ybFine + 5.30 * ybMed) * (0.45 + 0.85 * casKnee) * intenOv * baseMask * curveOvMask;
+    float ovYBase     = rawDYO - clamp(rawDYO, yLo - y4, yHi - y4);
     float hudHardFade = 1.0 - smoothstep(0.18, 0.34, r3);
-    float ovMaxBase   = min(0.36 * r5, 0.028) * min(intenOv, 1.85) * hudHardFade;
+    float ovCapPQ     = min(0.36 * r5, 0.028) * min(intenOv, 1.85) * hudHardFade;
+    float slopeG2     = 8.8 + 1.25 * rcp(G2 + 0.03);
+    float ovCapYBase  = yRing * slopeG2 * ovCapPQ;
     float rvNorm      = max(0.12 * r5, 1e-5);
 
-    // Symmetric bright-surface CSF taper keeps sunlit surfaces DC-neutral (no net darkening)
-    float hiCsfTaper = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chromaMask);
-    float ov = 0.0;
-    if (ovBase > 0.0)
+    float hiCsfTaper     = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chromaMask);
+    float skySilhPos     = smoothstep(0.014, 0.026, r5);
+    float brightSkyBlock = smoothstep(0.51, 0.56, max(G2, hi)) * skySilhPos * surrPol5 * (1.0 - 0.75 * chromaMask);
+    float dYOv = 0.0;
+    if (ovYBase > 0.0)
     {
-        float ridgeGate      = smoothstep(0.0, rvNorm, ridgePos);
-        float ovCap          = ovMaxBase * ridgeGate;
-        float skySilhPos     = smoothstep(0.014, 0.026, r5);
-        float brightSkyBlock = smoothstep(0.51, 0.56, max(G2, hi)) * skySilhPos * surrPol5 * (1.0 - 0.75 * chromaMask);
-        float allowPos       = (1.0 - brightSkyBlock) * hiCsfTaper * (1.0 - 0.65 * shadowW);
-        ov = min(ovBase, ovCap) * allowPos;
+        float ridgeGate = smoothstep(0.0, rvNorm, ridgePos);
+        float ovCapY    = ovCapYBase * ridgeGate;
+        float allowPos  = (1.0 - brightSkyBlock) * hiCsfTaper * (1.0 - 0.65 * shadowW);
+        dYOv = min(ovYBase, ovCapY) * allowPos;
     }
-    else if (ovBase < 0.0)
+    else if (ovYBase < 0.0)
     {
         float valleyGate     = smoothstep(0.0, rvNorm, valleyNeg);
-        float ovCap          = ovMaxBase * valleyGate;
+        float ovCapY         = ovCapYBase * valleyGate;
         float skySilhNeg     = smoothstep(0.08, 0.16, r5);
-        float brightRimBlock = smoothstep(0.51, 0.56, hi5) * skySilhNeg * (1.0 - 0.55 * chromaMask);
-        float allowNeg       = (1.0 - brightRimBlock) * hiCsfTaper * (1.0 - 0.68 * shadowW);
-        ov = max(ovBase, -ovCap) * allowNeg;
+        float brightRimBlock = max(
+            smoothstep(0.51, 0.56, hi5) * skySilhNeg * (1.0 - 0.55 * chromaMask),
+            0.75 * brightSkyBlock
+        );
+        float allowNeg = (1.0 - brightRimBlock) * hiCsfTaper * (1.0 - 0.65 * shadowW);
+        dYOv = max(ovYBase, -ovCapY) * allowNeg;
     }
 
-    // 10. Linear-energy convexity balance on positive deltas in bright high-contrast textures
-    float delta = inBounds + ov;
-    if (delta > 0.0)
-        delta *= 1.0 - 0.35 * smoothstep(0.45, 0.68, p4) * smoothstep(0.06, 0.18, r3) * (1.0 - chromaMask);
+    // 10. Symmetric surround step cap + per-pixel nit-ratio guard + zero-roundtrip PQ delta
+    float dY       = dYIn + dYOv;
+    float maxStepY = yRing * (0.55 * min(effInI, 1.50));
+    dY             = clamp(dY, -maxStepY, maxStepY);
+    if (abs(dY) <= 1e-10)
+        return origColor;
+
+    float yNew  = clamp(y4 + dY, max(y4 * 0.42, 1e-8), y4 * 1.95);
+    float delta = LinearToPQBT2100(yNew) - LinearToPQBT2100(y4);
 
     [branch]
     if (inputMode == APL_MODE_PQ)
@@ -4308,9 +4298,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     {
         float blackGuard = (delta > 0.0) ? saturate(p4 * 50.0) : 1.0;
         appliedDeltaPQ = delta * blackGuard;
-        float yOld = NeuralFastPQToLinear(p4);
-        float yNew = NeuralFastPQToLinear(saturate(p4 + appliedDeltaPQ));
-        float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
+        float ratio = (y4 > 1e-7) ? lerp(1.0, clamp(yNew / y4, 0.42, 1.95), blackGuard) : 1.0;
         return origColor * ratio;
     }
 }

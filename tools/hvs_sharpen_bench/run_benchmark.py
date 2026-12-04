@@ -396,16 +396,24 @@ def build_scenes() -> dict[str, Any]:
             in_aa_edges[y][x] = (pq, pq, pq)
     in_aa_soft = _blur_rgb_linear(in_aa_edges, 0.65)
 
-    # 23. High-Contrast & Bright Sunlit Textures (DC brightness conservation & single-pixel stability)
+    # 23. High-Contrast, Bright Sunlit & Midtone Gravel Textures (Linear-photon DC energy & single-pixel stability)
     in_hc_tex: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
     in_br_tex: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    in_gr_tex: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
     for y in range(N):
         for x in range(N):
             w = 0.5 * math.sin(1.2 * x + 0.5 * y) + 0.5 * math.cos(1.1 * y - 0.6 * x)
-            L_hc = 45.0 * math.exp(1.25 * w)   # ~12..160 nits
-            L_br = 220.0 * math.exp(0.45 * w)  # ~140..345 nits
+            wg = (
+                0.45 * math.sin(1.7 * x + 0.9 * y)
+                + 0.35 * math.cos(1.5 * y - 1.2 * x)
+                + 0.20 * math.sin(2.4 * x - 2.1 * y)
+            )
+            L_hc = 45.0 * math.exp(1.25 * w)    # ~12..160 nits
+            L_br = 220.0 * math.exp(0.45 * w)   # ~140..345 nits
+            L_gr = 32.0 * math.exp(0.85 * wg)   # ~14..75 nits (Cyberpunk gravel/dirt ground!)
             in_hc_tex[y][x] = _make_rgb_pq(L_hc, L_hc, L_hc)
             in_br_tex[y][x] = _make_rgb_pq(L_br, L_br, L_br)
+            in_gr_tex[y][x] = _make_rgb_pq(L_gr * 1.12, L_gr * 0.98, L_gr * 0.72)
 
     base_sqri = {
         "taa": compute_sqri_jnd(in_taa),
@@ -439,7 +447,7 @@ def build_scenes() -> dict[str, Any]:
         "checker": in_checker,
         "native4k": in_native4k,
         "aa_edges": (in_aa_edges, in_aa_soft),
-        "energy_tex": (in_hc_tex, in_br_tex),
+        "energy_tex": (in_hc_tex, in_br_tex, in_gr_tex),
         "base_sqri": base_sqri,
     }
 
@@ -748,16 +756,18 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     aa_soft_out = sum(abs(luma2020_pq(out_aa_soft_10[y][x]) - luma2020_pq(in_aa[y][x])) for y in aa_ys for x in range(4, len(in_aa[0]) - 4))
     aa_soft_gain_10 = (1.0 - aa_soft_out / max(aa_soft_in, 1e-9)) * 100.0
 
-    # 23. Scene Brightness Stability & Single-Pixel Energy Conservation (I=2.0)
-    in_hct, in_brt = scenes["energy_tex"]
+    # 23. Scene Brightness Stability & Single-Pixel Linear-Photon Energy Conservation (I=2.0)
+    in_hct, in_brt, in_grt = scenes["energy_tex"]
     out_hct_20 = fn(in_hct, 2.0)
     out_brt_20 = fn(in_brt, 2.0)
+    out_grt_20 = fn(in_grt, 2.0)
     dc_nits_pct_20 = 0.0
     dc_pq_abs_20 = 0.0
-    for inp_e, out_e in ((in_hct, out_hct_20), (in_brt, out_brt_20)):
-        in_n = sum(pq_to_nits(luma2020_pq(inp_e[y][x])) for y in range(4, 32) for x in range(4, 32))
-        ou_n = sum(pq_to_nits(luma2020_pq(out_e[y][x])) for y in range(4, 32) for x in range(4, 32))
-        dpq = abs(sum(luma2020_pq(out_e[y][x]) - luma2020_pq(inp_e[y][x]) for y in range(4, 32) for x in range(4, 32)) / (28 * 28))
+    for inp_e, out_e in ((in_hct, out_hct_20), (in_brt, out_brt_20), (in_grt, out_grt_20)):
+        in_n = sum(pq_to_nits(luma2020_pq(inp_e[y][x])) for y in range(4, 32) for x in range(4, 32)) / (28 * 28)
+        ou_n = sum(pq_to_nits(luma2020_pq(out_e[y][x])) for y in range(4, 32) for x in range(4, 32)) / (28 * 28)
+        # Perceived area brightness = PQ(mean linear photons), NOT mean(PQ(pixel)) (which ignores Jensen convexity!)
+        dpq = abs(nits_to_pq(ou_n) - nits_to_pq(in_n))
         dc_pq_abs_20 = max(dc_pq_abs_20, dpq)
         dc_nits_pct_20 = max(dc_nits_pct_20, abs(ou_n / max(in_n, 1e-6) - 1.0) * 100.0)
     # Worst single-pixel linear-nit jump ratio at I=2.0 across high-contrast scenes
@@ -859,7 +869,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "chroma_safe": max_de_chroma < 4.5 and max_dhue < 1.5,
         "checker_no_shimmer_I2": checker_mult_20 < 1.35,
         "no_aliasing_aa_preserve": aa_max_10 < 0.015 and aa_max_20 < 0.020,
-        "brightness_stability_I2": dc_pq_abs_20 < 0.025 and dc_nits_pct_20 < 8.0 and max_px_ratio_20 < 2.60,
+        "brightness_stability_I2": dc_pq_abs_20 < 0.015 and dc_nits_pct_20 < 6.0 and max_px_ratio_20 < 2.60,
         "neon_crisp_I1": neon_v_gain_10 > 5.0 and neon_w_gain_10 > 5.0,
         "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
         "thin_lines_crisp_I1": lines_gain_10 > 8.0,
