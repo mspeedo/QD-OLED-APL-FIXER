@@ -83,7 +83,7 @@ One-time setup:
      can also be started without ReShade.
 
 Double-click examples (all use PQ HDR10, automatic interactive window size,
-1300 nits, daylight, a static camera and a 60 rendered-FPS cap for comparison;
+1300 nits, daylight, a static camera and a 120 rendered-FPS cap for comparison;
 pass pan explicitly for the moving figure-eight camera):
   run_d3d12.bat     Native D3D12, no DLSS, no Frame Generation
   run_dlss.bat      DLSS Quality, no Frame Generation
@@ -108,9 +108,9 @@ Examples:
   run_dlss_fg.bat 60 static 3840 2160
 
 Equivalent direct commands:
-  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss off --framegen 1
-  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
-  BenchmarkHost12.exe --mode pq --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
+  BenchmarkHost12.exe --mode pq --fps 120 --camera static --lighting daylight --peak-nits 1300 --dlss off --framegen 1
+  BenchmarkHost12.exe --mode pq --fps 120 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
+  BenchmarkHost12.exe --mode pq --fps 120 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
 
 DLSS modes:
   off, dlaa, quality, balanced, performance, ultraperformance
@@ -120,8 +120,8 @@ Frame Generation:
   and driver support them. The program checks the supported maximum and
   rejects unsupported requests; it does not unlock unsupported modes.
   FG requires PQ HDR10; DLSS without FG also supports scRGB.
-  --fps limits host/rendered FPS, not the SDK-presented FPS. At a 60 FPS
-  render cap and 2x FG, the target is approximately 120 presented FPS if
+  --fps limits host/rendered FPS, not the SDK-presented FPS. At the default 120 FPS
+  render cap and 2x FG, the target is approximately 240 presented FPS if
   the workload, driver and display permit it. 0 removes the render cap.
   Read the console's separate Rendered FPS, SDK presented FPS, and FG
   requested/active status; requested options alone do not prove activation.
@@ -134,7 +134,7 @@ Limitations:
   during pause and while showing the P chart. T cannot disable DLSS;
   restart with --dlss off to change AA. Drag-resizing/maximize/minimize
   buttons remain disabled in Streamline mode. Inspection zoom suspends FG while magnified; DLSS stays active.
-  Use Escape or close the window to exit.
+  Use Escape or close the window to exit. All host modes accept Escape.
   For profiling, compare equivalent workloads using X36 Live Bridge with
   benchmark mode and compare jobs, or the interactive profiler workflow.
   GPU/driver feature activation, ReShade interposer order and shader behavior
@@ -160,7 +160,7 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   I       Toggle hot-air balloons (ON/OFF); clears TAA history
   All shortcuts and toggle states are shown in the interactive window title.
 
-Inspection zoom is available in normal interactive D3D11 and native D3D12 (non-Streamline), reference and D3D11 image replay
+Inspection zoom is available in interactive D3D11 and native D3D12 (including Streamline), reference and D3D11 image replay
 modes with the matching ReShade 6.8 full-support add-on. Close the ReShade
 menu before zooming/panning; while effects render, the menu stays unzoomed.
 Zoom is post-effect, point-sampled and does not change APL, TAA, source
@@ -329,7 +329,7 @@ process termination cannot guarantee runtime restoration. No benchmark preset
 is explicitly saved to disk by the add-on. Configure and save your normal
 preset in interactive ReShade before launching the benchmark.
 
-ARTIFACT STRESS TEST (experimental branch)
+ARTIFACT STRESS TEST
   J: toggle the artifact stress rig (default OFF); in reference mode rebuilds both cached images.
   --artifact-stress: enable at startup, including benchmark/reference mode; --no-artifact-stress explicitly disables it.
   Static-camera interactive mode with temporal AA uses fixed 4x4 linear-HDR

@@ -4,7 +4,7 @@ cd /d "%~dp0"
 rem Usage: run_d3d12.bat [dlss] [fg] [fps] [camera] [width] [height] [peak_nits] [lighting] [mode]
 set "DLSS=off"
 set "FG=1"
-set "FPS=60"
+set "FPS=120"
 set "CAMERA=static"
 rem Zero uses the host's normal monitor-relative interactive window size.
 set "WIDTH=0"

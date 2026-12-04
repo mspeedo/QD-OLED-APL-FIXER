@@ -3814,7 +3814,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg)
     {
     // Fixed, pointer-free commands from the locally authorized benchmark bridge.
-    // 0: protocol/version and state; 1: scene reset; 2..12: explicit settings.
+    // 0: protocol/version and state; 1: scene reset; 2..13: explicit settings.
     case WM_APP + 0x36:
         if (!st || st->referenceTest) return 0;
         if (wParam == 0)
@@ -3826,8 +3826,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 | (st->cameraMode << 10) | (st->lightingMode << 11)
                 | (st->benchMode ? 8192 : 0) | (st->bridgeReset ? 16384 : 0);
         if (wParam == 1 && lParam == 0) { st->bridgeReset = true; return 1; }
-        // Streamline/automated benchmark uses fixed scene settings. Reconfigure
-        // through a process restart instead of changing its temporal workload.
+        // Only automated benchmarks have fixed scene settings. Streamline
+        // supports live controls, except disabling DLSS's temporal path.
         if (st->benchMode) return 0;
         if (wParam == 12) {
             if (lParam < 0 || lParam > 2) return 0;
@@ -3843,8 +3843,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             case 6: st->enableBalloons = v; break;
             case 7: st->enableArtifactStress = v; break;
             case 8: st->patterns = v; break;
-            case 9: st->gpuProfile = v; break;
-            case 10: st->hdrStats = v; break;
+            case 9: st->gpuProfile = v; st->titleDirty = true; return 1;
+            case 10: st->hdrStats = v; st->titleDirty = true; return 1;
             case 11: st->cameraMode = int(lParam); break;
             case 13:
                 if(st->streamline){st->fullscreenTarget=v;st->fullscreenPending=true;}
@@ -3855,6 +3855,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         st->freezeDirty = true; st->titleDirty = true;
         return 1;
+    case WM_CLOSE:
+        // Defer destruction until the render loop has disabled FG and
+        // drained the GPU. WM_CLOSE may also arrive via the bridge.
+        PostQuitMessage(0); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     case WM_SIZE:
         if (st && wParam != SIZE_MINIMIZED)
@@ -3886,7 +3890,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             break;
         }
-        if (st && (st->benchMode||st->streamline) && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
+        if (st && wParam == VK_ESCAPE) { PostQuitMessage(0); return 0; }
         if (st && !st->benchMode)
         {
             if (wParam == VK_F11 && !(lParam & (1L<<30))) {
@@ -3898,18 +3902,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == 'I' && !(lParam & (1L << 30))) { st->enableBalloons = !st->enableBalloons; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'J' && !(lParam & (1L << 30))) { st->enableArtifactStress = !st->enableArtifactStress; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'P' && !(lParam & (1L << 30))) { st->patterns = !st->patterns; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == 'H') { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
+            if (wParam == 'H' && !(lParam & (1L << 30))) { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
-            if (wParam == 'C')      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == '1')      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == '2')      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == '3')      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'C' && !(lParam & (1L << 30)))      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '1' && !(lParam & (1L << 30)))      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '2' && !(lParam & (1L << 30)))      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == '3' && !(lParam & (1L << 30)))      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'T' && !(lParam & (1L<<30))) {
                 if(st->dlss){std::printf("[BenchmarkHost] TAA is replaced by DLSS; restart with --dlss off to change AA.\n");return 0;}
                 st->enableTaa = !st->enableTaa; st->freezeDirty = true; st->titleDirty = true; return 0;
             }
-            if (wParam == 'A')      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if (wParam == 'B')      { st->enableBloom = !st->enableBloom; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'A' && !(lParam & (1L << 30)))      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'B' && !(lParam & (1L << 30)))      { st->enableBloom = !st->enableBloom; st->freezeDirty = true; st->titleDirty = true; return 0; }
         }
         break;
     default: break;
@@ -6186,6 +6190,11 @@ static int RunBenchmark(int argc, char **argv)
     }
 
 #ifdef BENCH_NATIVE_D3D12
+#ifdef BENCH_STREAMLINE
+    // Stop asynchronous FG presentation before waiting on GPU work or
+    // destroying the window. Keep the existing SDK shutdown order.
+    if(useSL)streamline.enableFG(false);
+#endif
     context->core->idle();
 #ifdef BENCH_STREAMLINE
     if(useSL){streamline.stop();bench12::activeStreamline=nullptr;}
