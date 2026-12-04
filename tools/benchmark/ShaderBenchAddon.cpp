@@ -104,12 +104,109 @@ struct SavedTechnique
     bool enabled=false;
 };
 
+// D3D12 post-effect inspection renderer. ReShade owns the immediate
+// command list/descriptor heaps; the API keeps their lifetimes synchronized.
+// Never retain a swapchain buffer or its RTV across frames.
+class InspectionZoom12 {
+    reshade::api::resource copy={};
+    reshade::api::resource_view srv={};
+    reshade::api::pipeline_layout layout={};
+    reshade::api::pipeline pipeline={};
+    uint32_t width=0,height=0;
+    reshade::api::format fmt=reshade::api::format::unknown;
+public:
+    void reset(reshade::api::effect_runtime* rt){
+        auto* dev=rt->get_device();
+        if(copy.handle||layout.handle||pipeline.handle||srv.handle){
+            // Runtime reset/resize is outside active effect rendering.
+            // ReShade waits for its own queue; explicitly wait before freeing.
+            rt->get_command_queue()->wait_idle();
+            if(srv.handle)dev->destroy_resource_view(srv);
+            if(copy.handle)dev->destroy_resource(copy);
+            if(pipeline.handle)dev->destroy_pipeline(pipeline);
+            if(layout.handle)dev->destroy_pipeline_layout(layout);
+        }
+        copy={};srv={};layout={};pipeline={};width=height=0;fmt=reshade::api::format::unknown;
+    }
+    bool draw(reshade::api::effect_runtime* rt,reshade::api::command_list* cl,
+        reshade::api::resource target,reshade::api::resource_view rtv,
+        reshade::api::resource_usage state,const inspection_zoom::View& view){
+        using namespace reshade::api;
+        if(!cl||!target.handle||!rtv.handle||view.scale<=1.0)return false;
+        auto* dev=rt->get_device();
+        const auto desc=dev->get_resource_desc(target);
+        const auto typed=dev->get_resource_view_desc(rtv).format;
+        const auto f=format_to_default_typed(typed,0);
+        if(desc.type!=resource_type::texture_2d||desc.texture.samples!=1||
+           desc.texture.depth_or_layers!=1||desc.texture.levels!=1||
+           !desc.texture.width||!desc.texture.height||
+           (f!=format::r10g10b10a2_unorm&&f!=format::r16g16b16a16_float&&
+            f!=format::r8g8b8a8_unorm&&f!=format::b8g8r8a8_unorm))return false;
+        uint32_t w=0,h=0;rt->get_screenshot_width_and_height(&w,&h);
+        if(w!=desc.texture.width||h!=desc.texture.height)return false;
+        // A runtime is recreated on swapchain resize. Refuse an unexpected
+        // live size/format change rather than freeing in-flight resources.
+        if(copy.handle&&(width!=w||height!=h||fmt!=f))return false;
+        if(!layout.handle){
+            const pipeline_layout_param params[]={
+                descriptor_range{0,0,0,1,shader_stage::pixel,1,descriptor_type::shader_resource_view},
+                constant_range{0,0,0,4,shader_stage::pixel}};
+            if(!dev->create_pipeline_layout(2,params,&layout))return false;
+        }
+        if(!pipeline.handle){
+            ComPtr<ID3DBlob> v,p,err;
+            const auto* src=inspection_zoom::kShader;
+            if(FAILED(D3DCompile(src,std::strlen(src),"InspectionZoom12",nullptr,nullptr,"VS","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&v,&err)))return false;
+            err.Reset();
+            if(FAILED(D3DCompile(src,std::strlen(src),"InspectionZoom12",nullptr,nullptr,"PS","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&p,&err)))return false;
+            shader_desc vs={v->GetBufferPointer(),v->GetBufferSize()},ps={p->GetBufferPointer(),p->GetBufferSize()};
+            primitive_topology topology=primitive_topology::triangle_list;
+            blend_desc blend={};blend.render_target_write_mask[0]=0xF;
+            rasterizer_desc raster={};raster.cull_mode=cull_mode::none;raster.scissor_enable=true;
+            depth_stencil_desc depth={};depth.depth_enable=false;depth.depth_write_mask=false;depth.stencil_enable=false;
+            format output=typed;
+            pipeline_subobject objects[]={
+                {pipeline_subobject_type::vertex_shader,1,&vs},
+                {pipeline_subobject_type::pixel_shader,1,&ps},
+                {pipeline_subobject_type::primitive_topology,1,&topology},
+                {pipeline_subobject_type::blend_state,1,&blend},
+                {pipeline_subobject_type::rasterizer_state,1,&raster},
+                {pipeline_subobject_type::depth_stencil_state,1,&depth},
+                {pipeline_subobject_type::render_target_formats,1,&output}};
+            if(!dev->create_pipeline(layout,static_cast<uint32_t>(sizeof(objects)/sizeof(objects[0])),objects,&pipeline))return false;
+        }
+        if(!copy.handle){
+            const resource_desc cd(w,h,1,1,f,1,memory_heap::default_,resource_usage::copy_dest|resource_usage::shader_resource);
+            if(!dev->create_resource(cd,nullptr,resource_usage::shader_resource,&copy))return false;
+            width=w;height=h;fmt=f;
+        }
+        if(!srv.handle&&!dev->create_resource_view(copy,resource_usage::shader_resource,resource_view_desc(f),&srv))return false;
+        cl->barrier(target,state,resource_usage::copy_source);
+        cl->barrier(copy,resource_usage::shader_resource,resource_usage::copy_dest);
+        cl->copy_resource(target,copy);
+        cl->barrier(copy,resource_usage::copy_dest,resource_usage::shader_resource);
+        cl->barrier(target,resource_usage::copy_source,resource_usage::render_target);
+        cl->bind_pipeline(pipeline_stage::all_graphics,pipeline);
+        const float crop[4]={float(view.x*w),float(view.y*h),float(view.span()),0};
+        cl->push_constants(shader_stage::pixel,layout,1,0,4,crop);
+        cl->push_descriptors(shader_stage::pixel,layout,0,descriptor_table_update{{},0,0,1,descriptor_type::shader_resource_view,&srv});
+        const viewport vp={0,0,float(w),float(h),0,1};
+        const rect sc={0,0,static_cast<int32_t>(w),static_cast<int32_t>(h)};
+        cl->bind_viewports(0,1,&vp);cl->bind_scissor_rects(0,1,&sc);
+        cl->bind_render_targets_and_depth_stencil(1,&rtv);
+        cl->draw(3,1,0,0);
+        if(state!=resource_usage::render_target)cl->barrier(target,resource_usage::render_target,state);
+        return true;
+    }
+};
+
 struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
 {
     bool enabled = false;
     bool referenceCapture = false;
     bool inspection=false, overlayOpen=false, zoomApplied=false, zoomErrorLogged=false;
     inspection_zoom::Renderer zoom;
+    InspectionZoom12 zoom12;
     BenchConfig cfg;
     BenchState state = BenchState::Idle;
 
@@ -755,7 +852,9 @@ static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
 {
     auto &data = *runtime->create_private_data<BenchRuntimeData>();
     data.inspection=inspection_zoom::Flag(inspection_zoom::kEnabled) &&
-        !inspection_zoom::Flag("SHADER_BENCH_AUTO") && runtime->get_device()->get_api()==reshade::api::device_api::d3d11;
+        !inspection_zoom::Flag("SHADER_BENCH_AUTO") &&
+        (runtime->get_device()->get_api()==reshade::api::device_api::d3d11 ||
+         runtime->get_device()->get_api()==reshade::api::device_api::d3d12);
     char refEnv[8]={};
     data.referenceCapture=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE",refEnv,sizeof(refEnv))==1 && std::strcmp(refEnv,"1")==0;
     if (data.referenceCapture)
@@ -817,6 +916,7 @@ static void OnDestroyEffectRuntime(reshade::api::effect_runtime *runtime)
         data->d12Readback->Unmap(0, nullptr);
         data->d12Mapped = nullptr;
     }
+    if(data)data->zoom12.reset(runtime);
     runtime->destroy_private_data<BenchRuntimeData>();
 }
 
@@ -956,8 +1056,20 @@ static void OnFinishEffects(
     }
     if(data && data->inspection && !data->enabled && rtv.handle) {
         // Capture above is always unzoomed. ReShade overlay is drawn afterwards.
-        ApplyInspectionZoom(runtime,*data,reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),
-            runtime->get_device()->get_resource_from_view(rtv));
+        if(runtime->get_device()->get_api()==reshade::api::device_api::d3d11)
+            ApplyInspectionZoom(runtime,*data,reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),
+                runtime->get_device()->get_resource_from_view(rtv));
+        else if(runtime->get_device()->get_api()==reshade::api::device_api::d3d12 && !data->zoomApplied){
+            inspection_zoom::View view;
+            if(inspection_zoom::ReadView(view)){
+                data->zoomApplied=data->zoom12.draw(runtime,cmd_list,runtime->get_device()->get_resource_from_view(rtv),
+                    rtv,reshade::api::resource_usage::render_target,view);
+                if(!data->zoomApplied&&!data->zoomErrorLogged){
+                    reshade::log::message(reshade::log::level::warning,"[ShaderBench] D3D12 inspection zoom unavailable for this effect target.");
+                    data->zoomErrorLogged=true;
+                }
+            }
+        }
     }
     if(!data || data->referenceCapture || !data->enabled)return;
     if(data->sceneSync.Valid())
@@ -1033,9 +1145,21 @@ static void OnPresent(reshade::api::effect_runtime *runtime)
         // Fall back to the real back buffer only with the overlay closed.
         inspection_zoom::View view;
         if(!data->zoomApplied && !data->overlayOpen && inspection_zoom::ReadView(view)) {
-            auto* dev=reinterpret_cast<ID3D11Device*>(runtime->get_device()->get_native());
-            ComPtr<ID3D11DeviceContext> ctx;if(dev)dev->GetImmediateContext(&ctx);
-            ApplyInspectionZoom(runtime,*data,ctx.Get(),runtime->get_current_back_buffer());
+            if(runtime->get_device()->get_api()==reshade::api::device_api::d3d11){
+                auto* dev=reinterpret_cast<ID3D11Device*>(runtime->get_device()->get_native());
+                ComPtr<ID3D11DeviceContext> ctx;if(dev)dev->GetImmediateContext(&ctx);
+                ApplyInspectionZoom(runtime,*data,ctx.Get(),runtime->get_current_back_buffer());
+            }else if(runtime->get_device()->get_api()==reshade::api::device_api::d3d12){
+                using namespace reshade::api;
+                auto* dev=runtime->get_device();const auto back=runtime->get_current_back_buffer();
+                const auto desc=dev->get_resource_desc(back);
+                resource_view rtv={};
+                if(dev->create_resource_view(back,resource_usage::render_target,resource_view_desc(format_to_default_typed(desc.texture.format,0)),&rtv)){
+                    data->zoomApplied=data->zoom12.draw(runtime,runtime->get_command_queue()->get_immediate_command_list(),back,rtv,resource_usage::present,view);
+                    // D3D12 CPU RTV descriptors are consumed at record time.
+                    dev->destroy_resource_view(rtv);
+                }
+            }
         }
         data->zoomApplied=false;
     }

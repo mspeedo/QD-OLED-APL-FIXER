@@ -160,7 +160,7 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   I       Toggle hot-air balloons (ON/OFF); clears TAA history
   All shortcuts and toggle states are shown in the interactive window title.
 
-Inspection zoom is available in normal interactive, reference and image replay
+Inspection zoom is available in normal interactive D3D11 and native D3D12 (non-Streamline), reference and D3D11 image replay
 modes with the matching ReShade 6.8 full-support add-on. Close the ReShade
 menu before zooming/panning; while effects render, the menu stays unzoomed.
 Zoom is post-effect, point-sampled and does not change APL, TAA, source
@@ -374,3 +374,11 @@ TAA/bloom/AO/DLSS/FG off. Outputs native-d3d11.hdrraw,
 native-d3d12-legacy.hdrraw and native-d3d12-safe.hdrraw in the working
 directory. Each is a native PQ HDRRAW1 file. Rename existing captures
 before repeating to preserve them.
+
+Native D3D12 inspection zoom uses the updated ShaderBench.addon64 with
+ReShade 6.8, after effects and before the overlay, including a fallback
+when effects are disabled and the overlay is closed. Wheel zooms, left
+drag pans, Z resets. Replace the addon as well as the host executable.
+Streamline mode remains excluded because zooming only real frames would
+not match FG's source/motion buffers. Automated benchmarking remains
+unaffected. No addon means no post-effect inspection zoom.
