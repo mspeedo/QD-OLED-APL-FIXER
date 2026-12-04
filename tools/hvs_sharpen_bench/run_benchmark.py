@@ -375,6 +375,27 @@ def build_scenes() -> dict[str, Any]:
             L = 55.0 * math.exp(0.16 * t1 + 0.11 * t2 + 0.25 * t3)
             in_native4k[y][x] = _make_rgb_pq(L * 1.04, L, L * 0.94)
 
+    # 22. Sub-Pixel Anti-Aliased Shallow & Diagonal Edges (exact 8x8 = 64x SSAA at 16, 24, and 42 deg)
+    # Top: midtone 16-deg (25->160 nits), Mid: HDR 24-deg (4->450 nits), Bot: HDR 42-deg (5->350 nits)
+    # Sharpeners must NOT crush sub-pixel AA coverage into 0-px binary staircases (aliasing/jaggies)!
+    in_aa_edges: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            acc = 0.0
+            for sy in range(8):
+                py = y + (sy + 0.5) / 8.0
+                for sx in range(8):
+                    px = x + (sx + 0.5) / 8.0
+                    if y < 12:
+                        acc += 160.0 if ((py - 6.0) > 0.287 * (px - 18.0)) else 25.0
+                    elif y < 24:
+                        acc += 450.0 if ((py - 18.0) > 0.445 * (px - 18.0)) else 4.0
+                    else:
+                        acc += 350.0 if ((py - 30.0) > 0.900 * (px - 18.0)) else 5.0
+            pq = nits_to_pq(acc / 64.0)
+            in_aa_edges[y][x] = (pq, pq, pq)
+    in_aa_soft = _blur_rgb_linear(in_aa_edges, 0.65)
+
     base_sqri = {
         "taa": compute_sqri_jnd(in_taa),
         "micro": compute_sqri_jnd(in_micro),
@@ -406,6 +427,7 @@ def build_scenes() -> dict[str, Any]:
         "mixed": (in_mixed, gt_mixed, sky_c),
         "checker": in_checker,
         "native4k": in_native4k,
+        "aa_edges": (in_aa_edges, in_aa_soft),
         "base_sqri": base_sqri,
     }
 
@@ -694,6 +716,26 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         sqri_scale_15 = 0.0
         sqri_scale_20 = 0.0
 
+    # 22. Sub-Pixel Anti-Aliasing Preservation (clean 64x SSAA 16/24/42-deg edges + soft TAA edge recovery)
+    in_aa, in_aa_soft = scenes["aa_edges"]
+    out_aa_10 = fn(in_aa, 1.0)
+    out_aa_20 = fn(in_aa, 2.0)
+    out_aa_soft_10 = fn(in_aa_soft, 1.0)
+    aa_ys = list(range(3, 10)) + list(range(14, 22)) + list(range(26, 33))
+    aa_max_10 = max(
+        abs(luma2020_pq(out_aa_10[y][x]) - luma2020_pq(in_aa[y][x]))
+        for y in aa_ys
+        for x in range(4, len(in_aa[0]) - 4)
+    )
+    aa_max_20 = max(
+        abs(luma2020_pq(out_aa_20[y][x]) - luma2020_pq(in_aa[y][x]))
+        for y in aa_ys
+        for x in range(4, len(in_aa[0]) - 4)
+    )
+    aa_soft_in = sum(abs(luma2020_pq(in_aa_soft[y][x]) - luma2020_pq(in_aa[y][x])) for y in aa_ys for x in range(4, len(in_aa[0]) - 4))
+    aa_soft_out = sum(abs(luma2020_pq(out_aa_soft_10[y][x]) - luma2020_pq(in_aa[y][x])) for y in aa_ys for x in range(4, len(in_aa[0]) - 4))
+    aa_soft_gain_10 = (1.0 - aa_soft_out / max(aa_soft_in, 1e-9)) * 100.0
+
     # -----------------------------------------------------------------------
     # Normalized 0..100 Pillar Sub-Scores & Hard Perceptual Safety Gates
     # -----------------------------------------------------------------------
@@ -736,16 +778,17 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     s_dn20 = sat(1.0 - max(0.0, shadow_noise_mult_20 - 1.15) / 1.10) * 100.0
     score_shadow_ramp = 0.22 * s_fr10 + 0.22 * s_fr20 + 0.16 * s_ss20 + 0.20 * s_dn10 + 0.20 * s_dn20
 
-    # Pillar 5: Artifact Safety (0..100)
+    # Pillar 5: Artifact & Anti-Aliasing Safety (0..100)
     s_band = sat(1.0 - max(0.0, banding_mult_20 - 1.02) / 0.35) * 100.0
     s_oled = sat(1.0 - oled_black_leak / 0.001) * 100.0
     s_chr = sat(1.0 - max(0.0, max_de_chroma - 1.0) / 5.0) * 100.0
     s_ff = sat(1.0 - firefly_max_delta / 0.015) * 100.0
     s_hud = sat(1.0 - hud_ring_max / 0.020) * 100.0
     s_chk = sat(1.0 - max(0.0, checker_mult_20 - 1.15) / 0.60) * 100.0
+    s_aa = sat(1.0 - aa_max_20 / 0.045) * 100.0
     s_mono = 100.0 if (monotonic_ok and i0_max_err < 1e-6) else 0.0
     score_safety = (
-        0.16 * s_band + 0.16 * s_oled + 0.14 * s_chr + 0.14 * s_ff + 0.14 * s_hud + 0.14 * s_chk + 0.12 * s_mono
+        0.13 * s_band + 0.13 * s_oled + 0.12 * s_chr + 0.12 * s_ff + 0.12 * s_hud + 0.12 * s_chk + 0.16 * s_aa + 0.10 * s_mono
     )
 
     # Multiplicative Sharpness Activity Gate:
@@ -757,12 +800,12 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         + 0.20 * score_deblur
         + 0.19 * score_halo
         + 0.14 * score_neon
-        + 0.16 * score_shadow_ramp
-        + 0.13 * score_safety
+        + 0.15 * score_shadow_ramp
+        + 0.14 * score_safety
     )
     composite = activity_gate * raw_quality
 
-    # Hard Perceptual PASS/FAIL Gates (15 gates for Phase 3 acceptance criteria)
+    # Hard Perceptual PASS/FAIL Gates (16 gates for Phase 3 acceptance criteria)
     gates = {
         "zero_at_I0": i0_max_err < 1e-6,
         "oled_black_pure": oled_black_leak < 1e-5,
@@ -774,6 +817,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "no_firefly_or_hud_ring": firefly_max_delta < 0.005 and hud_ring_max < 0.008,
         "chroma_safe": max_de_chroma < 4.5 and max_dhue < 1.5,
         "checker_no_shimmer_I2": checker_mult_20 < 1.35,
+        "no_aliasing_aa_preserve": aa_max_10 < 0.015 and aa_max_20 < 0.020,
         "neon_crisp_I1": neon_v_gain_10 > 5.0 and neon_w_gain_10 > 5.0,
         "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
         "thin_lines_crisp_I1": lines_gain_10 > 8.0,
@@ -806,6 +850,9 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
             "sqri_nat_20_jnd": round(dsqri_nat_20, 2),
             "sqri_scale_15": round(sqri_scale_15, 2),
             "sqri_scale_20": round(sqri_scale_20, 2),
+            "aa_max_10": round(aa_max_10, 4),
+            "aa_max_20": round(aa_max_20, 4),
+            "aa_soft_gain_10": round(aa_soft_gain_10, 1),
             "taa_mae_gain_10": round(taa_mae_gain_10, 2),
             "taa_vdp_gain_10": round(taa_vdp_gain_10, 2),
             "taa_vdp_gain_15": round(taa_vdp_gain_15, 2),
@@ -903,9 +950,9 @@ def main() -> None:
             f"SkinSkyRamp@2={m['skin_sky_ramp_max_20']:.4f} | DarkNoiseMult@1={m['shadow_noise_mult_10']:.2f}x/@2={m['shadow_noise_mult_20']:.2f}x"
         )
         print(
-            f"  Safety:   Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
-            f"dE_chr={m['max_de_chroma_itp']:.2f} JND (dHue={m['max_dhue_deg']:.2f}deg) | "
-            f"Firefly={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
+            f"  Safety:   AA@1/@2={m['aa_max_10']:.4f}/{m['aa_max_20']:.4f} (SoftAA={m['aa_soft_gain_10']:+.1f}%) | "
+            f"Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
+            f"dE_chr={m['max_de_chroma_itp']:.2f} JND (dHue={m['max_dhue_deg']:.2f}deg) | Firefly={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
         )
 
     if args.json:

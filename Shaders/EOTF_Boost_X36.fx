@@ -4195,16 +4195,38 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float curveOvMask   = smoothstep(0.060, 0.135, hfConc) * parabolaGuard;
     float curveInMask   = max(curveOvMask, smoothstep(0.038, 0.095, r3));
 
-    // 6. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
+    // 6. 6-axis Bilateral Ridge/Valley Theorem (R+ / R-):
+    //    Identically 0 on every monotonic step edge (sky/roof, AA edges, 0/45-deg edges),
+    //    strictly positive on blurred ridges, bars, textures, thin lines, and neon tubes.
+    float4 rPos1     = min(p4.xxxx - float4(p1, p3, p0, p2), p4.xxxx - float4(p7, p5, p8, p6));
+    float2 rPos2     = min(p4.xx   - float2(pN2, pW2),       p4.xx   - float2(pS2, pE2));
+    float  ridgePos  = max(0.0, max(max(max(rPos1.x, rPos1.y), max(rPos1.z, rPos1.w)), max(rPos2.x, rPos2.y)));
+
+    float4 vNeg1     = min(float4(p1, p3, p0, p2) - p4.xxxx, float4(p7, p5, p8, p6) - p4.xxxx);
+    float2 vNeg2     = min(float2(pN2, pW2)       - p4.xx,   float2(pS2, pE2)       - p4.xx);
+    float  valleyNeg = max(0.0, max(max(max(vNeg1.x, vNeg1.y), max(vNeg1.z, vNeg1.w)), max(vNeg2.x, vNeg2.y)));
+    float  isMono    = 1.0 - smoothstep(0.015, 0.065, max(ridgePos, valleyNeg) * invR5);
+
+    // 7. Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard:
+    //    On clean 1-px AA edges at ANY angle (0..45 deg), max(|p1-p7|, |p3-p5|)/r5 -> 1.0,
+    //    whereas blurred TAA/DLSS/neon edges have cstep <= 0.75. Also caps high-contrast
+    //    monotonic edge travel to 65% of [lo, hi] so soft AA edges never snap to 0-px jaggies.
+    float cstep      = max(abs(p1 - p7), abs(p3 - p5)) * invR5;
+    float aaPreserve = 1.0 - smoothstep(0.72, 0.88, cstep) * isMono * smoothstep(0.035, 0.085, r3);
+    float monoTravel = 1.0 - 0.35 * isMono * smoothstep(0.08, 0.22, r3);
+
+    // 8. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
     //    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
     //    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
-    float inScale = effInI * baseMask * curveInMask;
-    float pqIn    = clamp((1.30 * bFine + 3.25 * bMed) * inScale, lo - p4, hi - p4);
+    float inScale = effInI * baseMask * curveInMask * aaPreserve;
+    float loCap   = (lo - p4) * monoTravel;
+    float hiCap   = (hi - p4) * monoTravel;
+    float pqIn    = clamp((1.30 * bFine + 3.25 * bMed) * inScale, loCap, hiCap);
 
     float inBounds = pqIn;
     float optBlend = smoothstep(0.030, 0.100, r3);
     [branch]
-    if (optBlend > 0.0)
+    if (optBlend > 0.0 && aaPreserve > 0.0)
     {
         float q4     = HvsPow8(p4);
         float qC     = dot(HvsPow8_4(float4(p1,  p7,  p3,  p5)),  0.25.xxxx);
@@ -4215,21 +4237,11 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float qbFine = q4 - (0.80 * qC + 0.20 * qD);
         float qbMed  = qG1 - qG2;
         float dq     = (1.25 * qbFine + 3.10 * qbMed) * inScale;
-        float optIn  = HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4;
+        float optIn  = clamp(HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4, loCap, hiCap);
         inBounds     = lerp(pqIn, optIn, optBlend);
     }
 
-    // 7. 6-axis Bilateral Ridge/Valley Theorem (R+ / R-) for out-of-bounds crest & trough recovery:
-    //    Identically 0 on every monotonic step edge (sky/roof, 0/45-deg edges),
-    //    strictly positive on blurred ridges, bars, textures, thin lines, and neon tubes.
-    float4 rPos1    = min(p4.xxxx - float4(p1, p3, p0, p2), p4.xxxx - float4(p7, p5, p8, p6));
-    float2 rPos2    = min(p4.xx   - float2(pN2, pW2),       p4.xx   - float2(pS2, pE2));
-    float  ridgePos = max(0.0, max(max(max(rPos1.x, rPos1.y), max(rPos1.z, rPos1.w)), max(rPos2.x, rPos2.y)));
-
-    float4 vNeg1     = min(float4(p1, p3, p0, p2) - p4.xxxx, float4(p7, p5, p8, p6) - p4.xxxx);
-    float2 vNeg2     = min(float2(pN2, pW2)       - p4.xx,   float2(pS2, pE2)       - p4.xx);
-    float  valleyNeg = max(0.0, max(max(max(vNeg1.x, vNeg1.y), max(vNeg1.z, vNeg1.w)), max(vNeg2.x, vNeg2.y)));
-
+    // 9. Out-of-bounds ridge/valley micro-contrast & motion-crest recovery
     float chromaMask  = smoothstep(0.10, 0.35, NeuralPerceptualPQSat(origColor, inputMode));
     float surrPol5    = smoothstep(0.28, 0.50, (G2 - lo5) * invR5);
     float casKnee     = rcp(1.0 + 1.8 * r3);

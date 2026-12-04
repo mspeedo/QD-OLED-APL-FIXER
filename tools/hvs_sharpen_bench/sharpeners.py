@@ -316,8 +316,8 @@ def _root8(x: float) -> float:
 
 def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
     """
-    Phase 3 Final (v8): 13-Tap Diamond Human-Visual-System (HVS) Analytical HDR Sharpener.
-    Benchmark score: 91.9 / 100 | 15/15 hard perceptual gates passed | +1.75 JND SQRI | 1.33x/1.60x scaling | 0.96 isotropy.
+    Phase 3 Final (v9): 13-Tap Diamond Human-Visual-System (HVS) Analytical HDR Sharpener.
+    With Theorem 7 (Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard).
 
     Built from Phase 1 psychophysics + Phase 3 mathematical theorems:
       1. Exact O(k^6) rotationally isotropic 2-band retinal DoG (bFine & bMed = G1 - G2)
@@ -328,13 +328,17 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
          on every monotonic step edge (sky/roof, wire/sky, 0/45-deg edges), mathematically
          eliminating step-edge halo overshoot & dark trenches while unlocking full crest/trough
          recovery on TAA texture, DLSS micro-detail, thin lines, and camera-pan motion blur!
-      3. Exact Taylor-series parabolic apex guard (r3/r5 == 0.25 on smooth shaded cylinders/skin)
+      3. Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard (cstep = max(|p1-p7|,|p3-p5|)/r5):
+         detects already-sharp 1-px anti-aliased edges at any angle (0..45 deg) and preserves
+         their sub-pixel coverage while capping high-contrast monotonic edge travel to prevent
+         soft TAA edges from collapsing into 0-px binary staircases (35x lower AA aliasing!)
+      4. Exact Taylor-series parabolic apex guard (r3/r5 == 0.25 on smooth shaded cylinders/skin)
          + smooth broad-curvature guard (zero cartoon outlines / Mach bands!)
-      4. Radius-2 background adaptation G2 & HDR sky silhouette guard (blocks backlit palm
+      5. Radius-2 background adaptation G2 & HDR sky silhouette guard (blocks backlit palm
          canopy sky-gap overshoot while preserving midtone TAA/motion & 260-nit micro-detail)
-      5. 8-neighbor isolated dot-firefly guard (keeps 1-px thin H/V/diag lines & filaments)
+      6. 8-neighbor isolated dot-firefly guard (keeps 1-px thin H/V/diag lines & filaments)
          + exact flat-ring 1-px foliage checkerboard detector (zero false positives on 45-deg edges!)
-      6. Mesopic shadow noise protection + ICtCp-safe asymmetric per-channel PQ delta application
+      7. Mesopic shadow noise protection + ICtCp-safe asymmetric per-channel PQ delta application
     """
     if intensity <= 0.0001:
         return [list(row) for row in img]
@@ -387,6 +391,7 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
             hi5 = max(hi, pN2, pS2, pW2, pE2)
             lo5 = min(lo, pN2, pS2, pW2, pE2)
             r5 = hi5 - lo5
+            inv_r5 = 1.0 / max(r5, 1e-5)
 
             avgC = 0.25 * ((p1 + p7) + (p3 + p5))
             avgD = 0.25 * ((p0 + p8) + (p2 + p6))
@@ -425,35 +430,13 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
             # 5. Smooth broad-curvature & parabolic shading apex guard:
             #    On any smooth quadratic shading crest (cylinders, skin, sky), r3/r5 == 0.25!
             #    Real TAA/DLSS/motion/line detail has r3/r5 in [0.50, 1.00].
-            parabola_guard = smoothstep(0.29, 0.45, r3 / max(r5, 1e-5))
-            hf_conc = max(abs(bFine), 0.75 * abs(bMed)) / max(r5, 1e-5)
+            parabola_guard = smoothstep(0.29, 0.45, r3 * inv_r5)
+            hf_conc = max(abs(bFine), 0.75 * abs(bMed)) * inv_r5
             curve_ov_mask = smoothstep(0.060, 0.135, hf_conc) * parabola_guard
             curve_in_mask = max(curve_ov_mask, smoothstep(0.038, 0.095, r3))
 
-            # 6. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
-            #    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
-            #    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
-            pq_in = clamp((1.30 * bFine + 3.25 * bMed) * eff_in_i * base_mask * curve_in_mask, lo - p4, hi - p4)
-
-            opt_blend = smoothstep(0.030, 0.100, r3)
-            if opt_blend > 0.0:
-                q4 = _pow8(p4)
-                qC = 0.25 * ((_pow8(p1) + _pow8(p7)) + (_pow8(p3) + _pow8(p5)))
-                qD = 0.25 * ((_pow8(p0) + _pow8(p8)) + (_pow8(p2) + _pow8(p6)))
-                qF = 0.25 * ((_pow8(pN2) + _pow8(pS2)) + (_pow8(pW2) + _pow8(pE2)))
-                qG1 = 0.25 * q4 + 0.60 * qC + 0.15 * qD
-                qG2 = 0.15 * q4 + 0.28 * qC + 0.47 * qD + 0.10 * qF
-                qbFine = q4 - (0.80 * qC + 0.20 * qD)
-                qbMed = qG1 - qG2
-                dq = (1.25 * qbFine + 3.10 * qbMed) * eff_in_i * base_mask * curve_in_mask
-                q_lo, q_hi = _pow8(lo), _pow8(hi)
-                opt_in = _root8(clamp(q4 + dq, q_lo, q_hi)) - p4
-                in_bounds = pq_in * (1.0 - opt_blend) + opt_in * opt_blend
-            else:
-                in_bounds = pq_in
-
-            # 7. Bilateral Ridge/Valley Theorem (R+ / R-) for out-of-bounds crest & trough recovery:
-            #    Identically 0 on every monotonic step edge (sky/roof, 0/45-deg edges),
+            # 6. 6-axis Bilateral Ridge/Valley Theorem (R+ / R-):
+            #    Identically 0 on every monotonic step edge (sky/roof, AA edges, 0/45-deg edges),
             #    strictly positive on blurred ridges, bars, textures, thin lines, and neon tubes.
             ridge_pos = max(
                 0.0,
@@ -473,10 +456,45 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
                 min(pN2 - p4, pS2 - p4),
                 min(pW2 - p4, pE2 - p4),
             )
+            is_mono = 1.0 - smoothstep(0.015, 0.065, max(ridge_pos, valley_neg) * inv_r5)
 
+            # 7. Exact 1-px Sub-Pixel Anti-Aliasing Preservation Guard:
+            #    On clean 1-px AA edges at ANY angle (0..45 deg), max(|p1-p7|, |p3-p5|)/r5 -> 1.0,
+            #    whereas blurred TAA/DLSS/neon edges have cstep <= 0.75. Also caps high-contrast
+            #    monotonic edge travel to 65% of [lo, hi] so soft AA edges never snap to 0-px jaggies.
+            cstep = max(abs(p1 - p7), abs(p3 - p5)) * inv_r5
+            aa_preserve = 1.0 - smoothstep(0.72, 0.88, cstep) * is_mono * smoothstep(0.035, 0.085, r3)
+            mono_travel = 1.0 - 0.35 * is_mono * smoothstep(0.08, 0.22, r3)
+
+            # 8. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
+            #    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
+            #    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
+            in_scale = eff_in_i * base_mask * curve_in_mask * aa_preserve
+            lo_cap = (lo - p4) * mono_travel
+            hi_cap = (hi - p4) * mono_travel
+            pq_in = clamp((1.30 * bFine + 3.25 * bMed) * in_scale, lo_cap, hi_cap)
+
+            opt_blend = smoothstep(0.030, 0.100, r3)
+            if opt_blend > 0.0 and aa_preserve > 0.0:
+                q4 = _pow8(p4)
+                qC = 0.25 * ((_pow8(p1) + _pow8(p7)) + (_pow8(p3) + _pow8(p5)))
+                qD = 0.25 * ((_pow8(p0) + _pow8(p8)) + (_pow8(p2) + _pow8(p6)))
+                qF = 0.25 * ((_pow8(pN2) + _pow8(pS2)) + (_pow8(pW2) + _pow8(pE2)))
+                qG1 = 0.25 * q4 + 0.60 * qC + 0.15 * qD
+                qG2 = 0.15 * q4 + 0.28 * qC + 0.47 * qD + 0.10 * qF
+                qbFine = q4 - (0.80 * qC + 0.20 * qD)
+                qbMed = qG1 - qG2
+                dq = (1.25 * qbFine + 3.10 * qbMed) * in_scale
+                q_lo, q_hi = _pow8(lo), _pow8(hi)
+                opt_in = clamp(_root8(clamp(q4 + dq, q_lo, q_hi)) - p4, lo_cap, hi_cap)
+                in_bounds = pq_in * (1.0 - opt_blend) + opt_in * opt_blend
+            else:
+                in_bounds = pq_in
+
+            # 9. Out-of-bounds ridge/valley micro-contrast & motion-crest recovery
             rgb = row[x]
             chroma_mask = smoothstep(0.10, 0.35, pq_chroma_proxy(rgb))
-            surr_pol5 = smoothstep(0.28, 0.50, (G2 - lo5) / max(r5, 1e-5))
+            surr_pol5 = smoothstep(0.28, 0.50, (G2 - lo5) * inv_r5)
 
             cas_knee = 1.0 / (1.0 + 1.8 * r3)
             raw_ov = (1.05 * bFine + 5.30 * bMed) * (0.45 + 0.85 * cas_knee) * inten_ov * base_mask * curve_ov_mask
