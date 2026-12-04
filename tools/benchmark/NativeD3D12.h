@@ -69,6 +69,7 @@ struct Core{
     CpuHeap srv,rtv,dsv;UINT nullSRV=0,nullUAV=0;
     ComPtr<ID3D12RootSignature> graphicsRoot,computeRoot;
     std::recursive_mutex mutex;
+    std::vector<std::shared_ptr<D3D12_RESOURCE_STATES>> bufferStates;
     ~Core(){try{idle();}catch(...){}if(event)CloseHandle(event);}
     ComPtr<ID3D12Resource> resource(D3D12_HEAP_TYPE t,const D3D12_RESOURCE_DESC& d,D3D12_RESOURCE_STATES state){
         auto h=heap(t);ComPtr<ID3D12Resource> r;check(device->CreateCommittedResource(&h,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&r)),"CreateCommittedResource");return r;
@@ -136,7 +137,7 @@ struct Core{
     void retain(ID3D12Resource* r){if(r)current().keep.emplace_back(r);}
     void retain(const Slice& s){if(s.page)current().readPages.push_back(s.page);}
     void submit(){
-        if(!open)return;check(list->Close(),"list close");ID3D12CommandList* c[]={list.Get()};queue->ExecuteCommandLists(1,c);open=false;
+        if(!open)return;check(list->Close(),"list close");ID3D12CommandList* c[]={list.Get()};queue->ExecuteCommandLists(1,c);for(auto& s:bufferStates)*s=D3D12_RESOURCE_STATE_COMMON;bufferStates.clear();open=false;
     }
     void advance(bool sync){
         check(queue->Signal(fence.Get(),++serial),"queue signal");current().fence=serial;if(sync)wait(serial);index=(index+1)%UINT(frames.size());
@@ -155,6 +156,7 @@ struct Core{
 struct Resource:Ref{
     std::shared_ptr<Core> core;ComPtr<ID3D12Resource> native;
     D3D12_RESOURCE_STATES state=D3D12_RESOURCE_STATE_COMMON;
+    std::shared_ptr<D3D12_RESOURCE_STATES> bufferState;
     D3D11_TEXTURE2D_DESC tex={};D3D11_BUFFER_DESC buf={};bool staging=false,backbuffer=false;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint={};UINT64 stagingBytes=0,readFence=0;Slice dynamic;
     explicit Resource(std::shared_ptr<Core> c):core(std::move(c)){}
@@ -163,9 +165,11 @@ struct Resource:Ref{
     D3D12_GPU_VIRTUAL_ADDRESS address()const{return gpuResource()->GetGPUVirtualAddress()+dynamic.offset;}
     void barrier(D3D12_RESOURCE_STATES to){
         core->ensure();if(dynamic.page||staging)return;
-        core->retain(native.Get());if(state==to)return;
-        D3D12_RESOURCE_BARRIER b={};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={native.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,state,to};
-        core->list->ResourceBarrier(1,&b);state=to;
+        auto& current=bufferState?*bufferState:state;
+        core->retain(native.Get());if(current==to)return;
+        if(bufferState)core->bufferStates.push_back(bufferState);
+        D3D12_RESOURCE_BARRIER b={};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={native.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,current,to};
+        core->list->ResourceBarrier(1,&b);current=to;
     }
 };
 using Texture=Resource;using Buffer=Resource;
@@ -189,8 +193,8 @@ struct Device:Ref{
                 r->dynamic=core->allocate(align(std::max<UINT>(d->ByteWidth,256),256));if(data)std::memcpy(r->dynamic.page->cpu+r->dynamic.offset,data->pSysMem,d->ByteWidth);
             }else{
                 auto desc=bufferDesc(d->ByteWidth);if(d->BindFlags&D3D11_BIND_UNORDERED_ACCESS)desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-                r->state=data?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_COMMON;r->native=core->resource(D3D12_HEAP_TYPE_DEFAULT,desc,r->state);
-                if(data){auto s=core->allocate(d->ByteWidth);std::memcpy(s.page->cpu+s.offset,data->pSysMem,d->ByteWidth);core->retain(r->native.Get());core->list->CopyBufferRegion(r->native.Get(),0,s.page->resource.Get(),s.offset,d->ByteWidth);}
+                r->state=data?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_COMMON;r->native=core->resource(D3D12_HEAP_TYPE_DEFAULT,desc,r->state);r->bufferState=std::make_shared<D3D12_RESOURCE_STATES>(r->state);
+                if(data){auto s=core->allocate(d->ByteWidth);core->bufferStates.push_back(r->bufferState);std::memcpy(s.page->cpu+s.offset,data->pSysMem,d->ByteWidth);core->retain(r->native.Get());core->list->CopyBufferRegion(r->native.Get(),0,s.page->resource.Get(),s.offset,d->ByteWidth);}
             }
             *out=r.Detach();return S_OK;
         }catch(...){return E_FAIL;}
@@ -201,6 +205,7 @@ struct Device:Ref{
             D3D12_RESOURCE_DESC nd={};nd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;nd.Width=d->Width;nd.Height=d->Height;nd.DepthOrArraySize=UINT16(d->ArraySize);nd.MipLevels=UINT16(d->MipLevels);nd.Format=d->Format;nd.SampleDesc=d->SampleDesc;
             if(d->BindFlags&D3D11_BIND_RENDER_TARGET)nd.Flags|=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             if(d->BindFlags&D3D11_BIND_DEPTH_STENCIL)nd.Flags|=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+            if(d->BindFlags&D3D11_BIND_UNORDERED_ACCESS)nd.Flags|=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             if(d->Usage==D3D11_USAGE_STAGING){
                 r->staging=true;core->device->GetCopyableFootprints(&nd,0,1,0,&r->footprint,nullptr,nullptr,&r->stagingBytes);r->native=core->resource(D3D12_HEAP_TYPE_READBACK,bufferDesc(r->stagingBytes),D3D12_RESOURCE_STATE_COPY_DEST);
             }else{
@@ -311,7 +316,7 @@ struct Context:Ref{
         dep.StencilReadMask=dep.StencilWriteMask=0xff;dep.FrontFace=dep.BackFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
         for(UINT i=0;i<8;++i){
             auto& b=p.BlendState.RenderTarget[i];b.SrcBlend=D3D12_BLEND_ONE;b.DestBlend=D3D12_BLEND_ZERO;b.BlendOp=D3D12_BLEND_OP_ADD;b.SrcBlendAlpha=D3D12_BLEND_ONE;b.DestBlendAlpha=D3D12_BLEND_ZERO;b.BlendOpAlpha=D3D12_BLEND_OP_ADD;b.LogicOp=D3D12_LOGIC_OP_NOOP;b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
-            if(blend){auto& d=blend->desc.RenderTarget[blend->desc.IndependentBlendEnable?i:0];b.BlendEnable=d.BlendEnable;b.SrcBlend=D3D12_BLEND(d.SrcBlend);b.DestBlend=D3D12_BLEND(d.DestBlend);b.BlendOp=D3D12_BLEND_OP(d.BlendOp);b.SrcBlendAlpha=D3D12_BLEND(d.SrcBlendAlpha);b.DestBlendAlpha=D3D12_BLEND(d.DestBlendAlpha);b.BlendOpAlpha=D3D12_BLEND_OP(d.BlendOpAlpha);b.RenderTargetWriteMask=d.RenderTargetWriteMask;}
+            if(blend){auto& d=blend->desc.RenderTarget[blend->desc.IndependentBlendEnable?i:0];b.BlendEnable=d.BlendEnable;b.RenderTargetWriteMask=d.RenderTargetWriteMask;if(!d.BlendEnable)continue;b.SrcBlend=D3D12_BLEND(d.SrcBlend);b.DestBlend=D3D12_BLEND(d.DestBlend);b.BlendOp=D3D12_BLEND_OP(d.BlendOp);b.SrcBlendAlpha=D3D12_BLEND(d.SrcBlendAlpha);b.DestBlendAlpha=D3D12_BLEND(d.DestBlendAlpha);b.BlendOpAlpha=D3D12_BLEND_OP(d.BlendOpAlpha);b.RenderTargetWriteMask=d.RenderTargetWriteMask;}
         }
         p.BlendState.IndependentBlendEnable=blend&&blend->desc.IndependentBlendEnable;
         p.BlendState.AlphaToCoverageEnable=blend&&blend->desc.AlphaToCoverageEnable;

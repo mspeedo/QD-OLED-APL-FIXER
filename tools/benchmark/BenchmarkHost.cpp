@@ -432,6 +432,7 @@ struct alignas(16) FrameCB
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
     float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons
+    float temporalParams[4]; // x=previous animation time
 };
 
 struct TerrainVertex   { float pos[3], norm[3], uv[2], meta[2]; };
@@ -466,6 +467,7 @@ cbuffer FrameCB : register(b0)
     float4 g_SunScreen;
     float4 g_ExtraParams;
     float4 g_TestParams;
+    float4 g_TemporalParams;
 };
 
 Texture2D<float4> g_TexGrassAlbedo   : register(t0);
@@ -492,7 +494,32 @@ struct SceneMRT
 {
     float4 direct  : SV_Target0;
     float4 ambient : SV_Target1;
+#ifdef BENCH_MOTION
+    float2 motion : SV_Target2;
+    float depth : SV_Target3;
+#endif
 };
+#ifdef BENCH_MOTION
+float2 BenchMotion(float3 currentWorld, float3 previousWorld)
+{
+    float4 c=mul(float4(currentWorld,1),g_ViewProjNoJit);
+    float4 p=mul(float4(previousWorld,1),g_PrevViewProjNoJit);
+    if(c.w<=0.0001 || p.w<=0.0001) return float2(0,0);
+    return (p.xy/p.w-c.xy/c.w)*float2(0.5,-0.5);
+}
+struct SkyWaterMRT { float4 color : SV_Target0; float2 motion : SV_Target1; float depth : SV_Target2; };
+SkyWaterMRT BenchSkyWater(float4 color,float3 wp,float depth)
+{
+    SkyWaterMRT o; o.color=color; o.motion=BenchMotion(wp,wp); o.depth=depth; return o;
+}
+#define BENCH_SKYWATER_TYPE SkyWaterMRT
+#define BENCH_SKYWATER_SEMANTIC
+#define BENCH_SKYWATER_OUTPUT(color,wp,depth) BenchSkyWater(color,wp,depth)
+#else
+#define BENCH_SKYWATER_TYPE float4
+#define BENCH_SKYWATER_SEMANTIC : SV_Target
+#define BENCH_SKYWATER_OUTPUT(color,wp,depth) color
+#endif
 
 float Hash21(float2 p)
 {
@@ -956,6 +983,9 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
     o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(wp,wp); o.depth=i.pos.z;
+#endif
     return o;
 }
 
@@ -1023,6 +1053,9 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
     o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(wp,wp); o.depth=i.pos.z;
+#endif
     return o;
 }
 
@@ -1030,9 +1063,13 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
 // PASS C: REAL 3D INDIVIDUAL-LEAF BROADLEAF TREES + 3D BOTTLE-BRUSH CONIFERS
 // ============================================================================
 struct TreeVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float4 part : TEXCOORD1; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
-struct TreePSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; float leafVar : TEXCOORD4; };
+struct TreePSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; float leafVar : TEXCOORD4;
+#ifdef BENCH_MOTION
+    float3 prevWorld : TEXCOORD5;
+#endif
+};
 
-float3 TransformTreePos(TreeVSIn v, out float3 outNorm)
+float3 TransformTreePos(TreeVSIn v, out float3 outNorm, float t)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
     float3 lp = float3(v.pos.x * v.posScale.w, v.pos.y * v.posScale.w * v.rotTint.y, v.pos.z * v.posScale.w);
@@ -1040,7 +1077,6 @@ float3 TransformTreePos(TreeVSIn v, out float3 outNorm)
     float3 rn = float3(v.norm.x * c - v.norm.z * s, v.norm.y, v.norm.x * s + v.norm.z * c);
 
     float hFrac = v.part.w;
-    float t = g_CamPos.w;
     float sway = sin(t * 1.15 + v.rotTint.w + v.posScale.x * 0.11 + v.posScale.z * 0.09) * 0.22 * hFrac * hFrac * v.posScale.w;
     // Per-leaf independent flutter using leafHash (v.part.z) so every single 3D leaf shimmers organically!
     float flutterAmt = (v.part.x > 0.5) ? 0.036 : 0.0;
@@ -1060,7 +1096,7 @@ struct TreeShadowPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; float k
 TreeShadowPSIn VSTreeShadow(TreeVSIn v)
 {
     float3 n;
-    float3 wp = TransformTreePos(v, n);
+    float3 wp = TransformTreePos(v, n, g_CamPos.w);
     TreeShadowPSIn o;
     o.pos  = mul(float4(wp, 1.0), (g_ExtraParams.z > 0.5) ? g_LightViewProjFar : g_LightViewProjNear);
     o.uv   = v.uv;
@@ -1080,11 +1116,14 @@ void PSTreeShadow(TreeShadowPSIn i)
 TreePSIn VSTreeMain(TreeVSIn v)
 {
     float3 n;
-    float3 wp = TransformTreePos(v, n);
+    float3 wp = TransformTreePos(v, n, g_CamPos.w);
     TreePSIn o;
     o.worldPos = wp; o.worldNrm = n; o.uv = v.uv;
     o.meta     = float4(v.part.x, v.part.y, v.rotTint.z, v.part.w);
     o.leafVar  = v.part.z;
+#ifdef BENCH_MOTION
+    float3 prevN; o.prevWorld=TransformTreePos(v,prevN,g_TemporalParams.x);
+#endif
     o.pos      = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
@@ -1175,6 +1214,9 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
     o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(wp,i.prevWorld); o.depth=i.pos.z;
+#endif
     return o;
 }
 )HLSL";
@@ -1184,9 +1226,13 @@ static const char *g_SceneHLSL_Part3 = R"HLSL(
 // PASS D: ULTRA-DENSE 3-TIER GRASS (CASTS REAL SHADOWS INTO 4K CASCADE 0!)
 // ============================================================================
 struct GrassVSIn { float3 pos : POSITION; float3 norm : NORMAL; float2 uv : TEXCOORD0; float2 meta : TEXCOORD1; float4 posScale : INST_POS; float4 rotTint : INST_ROT; };
-struct GrassPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; nointerpolation float dewSeed : TEXCOORD4; };
+struct GrassPSIn { float4 pos : SV_Position; float3 worldPos : TEXCOORD0; float3 worldNrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; nointerpolation float dewSeed : TEXCOORD4;
+#ifdef BENCH_MOTION
+    float3 prevWorld : TEXCOORD5;
+#endif
+};
 
-float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust)
+float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust, float t)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
     float tip = v.meta.x, bend = tip * tip;
@@ -1194,7 +1240,6 @@ float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust)
     float3 rp = float3(lp.x * c - lp.z * s, lp.y, lp.x * s + lp.z * c);
     float3 rn = float3(v.norm.x * c - v.norm.z * s, v.norm.y, v.norm.x * s + v.norm.z * c);
 
-    float t = g_CamPos.w;
     float gust1 = sin(t * 2.1 + v.posScale.x * 0.17 + v.posScale.z * 0.13) * 0.5 + 0.5;
     float gust2 = sin(t * 3.4 - v.posScale.x * 0.24 + v.posScale.z * 0.21 + 1.4) * 0.5 + 0.5;
     outGust = gust1 * 0.68 + gust2 * 0.32;
@@ -1209,17 +1254,20 @@ float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust)
 float4 VSGrassShadow(GrassVSIn v) : SV_Position
 {
     float3 n; float gust;
-    return mul(float4(TransformGrassPos(v, n, gust), 1.0), g_LightViewProjNear);
+    return mul(float4(TransformGrassPos(v, n, gust, g_CamPos.w), 1.0), g_LightViewProjNear);
 }
 
 GrassPSIn VSGrassShared(GrassVSIn v)
 {
     float3 n; float gust;
-    float3 wp = TransformGrassPos(v, n, gust);
+    float3 wp = TransformGrassPos(v, n, gust, g_CamPos.w);
     GrassPSIn o;
     o.worldPos = wp; o.worldNrm = n; o.uv = v.uv;
     o.meta = float4(v.meta.x, v.rotTint.z, gust, v.meta.y);
     o.dewSeed = v.rotTint.y;
+#ifdef BENCH_MOTION
+    float3 prevN; float prevGust; o.prevWorld=TransformGrassPos(v,prevN,prevGust,g_TemporalParams.x);
+#endif
     o.pos = mul(float4(wp, 1.0), g_ViewProj);
     return o;
 }
@@ -1246,6 +1294,9 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
     o.ambient = float4(max(ambient, 0.0.xxx), 1.0);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(wp,i.prevWorld); o.depth=i.pos.z;
+#endif
     return o;
 }
 
@@ -1661,7 +1712,7 @@ bool EvalArtifactStressNits(float3 origin, float3 rd, out float3 result)
     return true;
 }
 
-float4 PSSky(FullscreenPSIn i) : SV_Target
+BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
 {
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
@@ -1669,16 +1720,16 @@ float4 PSSky(FullscreenPSIn i) : SV_Target
     [branch] if (g_JitterParams.z > 0.5)
     {
         float3 stress;
-        if (EvalArtifactStressNits(g_CamPos.xyz,rd,stress)) return float4(stress,1.0);
+        if (EvalArtifactStressNits(g_CamPos.xyz,rd,stress)) return BENCH_SKYWATER_OUTPUT(float4(stress,1.0),wp4.xyz/wp4.w,1.0);
     }
     [branch] if (g_TestParams.z > 0.5)
     {
         float3 balloons;
-        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return float4(balloons,1.0);
+        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(balloons,1.0),wp4.xyz/wp4.w,1.0);
     }
     const int cloudSteps = 48;
     const int lightSteps = 8;
-    return float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0);
+    return BENCH_SKYWATER_OUTPUT(float4(EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps), 1.0),wp4.xyz/wp4.w,1.0);
 }
 
 // ============================================================================
@@ -1701,7 +1752,7 @@ float LinearizeDepth(float d)
     return (zn * zf) / max(zf - d * (zf - zn), 1e-4);
 }
 
-float4 PSWaterMain(WaterPSIn i) : SV_Target
+BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
 {
     float3 wp = i.worldPos;
     float3 V  = normalize(g_CamPos.xyz - wp);
@@ -1747,14 +1798,18 @@ float4 PSWaterMain(WaterPSIn i) : SV_Target
     // Clear air: keep water reflections and surface glints free of distance haze.
 
     float alpha = saturate(smoothstep(0.0, 0.25, waterThickness) * 0.94 + foamMask * 0.5 + fresnel * 0.5);
-    return float4(max(colNits, 0.0.xxx), alpha);
+    return BENCH_SKYWATER_OUTPUT(float4(max(colNits, 0.0.xxx), alpha),wp,i.pos.z);
 }
 )HLSL";
 
 static const char *g_SceneHLSL_Flowers = R"HLSL(
-struct FlowerPSIn { float4 pos : SV_Position; float3 wp : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3; };
+struct FlowerPSIn { float4 pos : SV_Position; float3 wp : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; float4 meta : TEXCOORD3;
+#ifdef BENCH_MOTION
+    float3 prevWorld : TEXCOORD5;
+#endif
+};
 
-float3 FlowerWorld(GrassVSIn v, out float3 N)
+float3 FlowerWorld(GrassVSIn v, out float3 N, float t)
 {
     float c = cos(v.rotTint.x), s = sin(v.rotTint.x);
     float3 p = v.pos * v.posScale.w;
@@ -1775,8 +1830,8 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
     if (v.meta.y < 0.5) localN.y /= stemStretch;
     localN.xy=float2(localN.x*lc+localN.y*ls,localN.y*lc-localN.x*ls);
     N = normalize(float3(localN.x*c-localN.z*s,localN.y,localN.x*s+localN.z*c));
-    float wind = 0.06*sin(g_CamPos.w*2.2+variation*6.2831853+v.posScale.x*0.23)
-               + 0.035*sin(g_CamPos.w*3.7+v.posScale.z*0.17);
+    float wind = 0.06*sin(t*2.2+variation*6.2831853+v.posScale.x*0.23)
+               + 0.035*sin(t*3.7+v.posScale.z*0.17);
     r.x += wind*bend*bend*v.posScale.w;
     r.z += wind*bend*bend*v.posScale.w*0.45;
     N = normalize(N-float3(0,2.0*wind*bend*(N.x+0.45*N.z),0));
@@ -1784,13 +1839,16 @@ float3 FlowerWorld(GrassVSIn v, out float3 N)
 }
 float4 VSFlowerShadow(GrassVSIn v) : SV_Position
 {
-    float3 n; float3 wp = FlowerWorld(v,n);
+    float3 n; float3 wp = FlowerWorld(v,n,g_CamPos.w);
     return mul(float4(wp,1),g_ExtraParams.z>0.5?g_LightViewProjFar:g_LightViewProjNear);
 }
 FlowerPSIn VSFlowerMain(GrassVSIn v)
 {
     FlowerPSIn o;
-    o.wp=FlowerWorld(v,o.normal); o.pos=mul(float4(o.wp,1),g_ViewProj);
+    o.wp=FlowerWorld(v,o.normal,g_CamPos.w); o.pos=mul(float4(o.wp,1),g_ViewProj);
+#ifdef BENCH_MOTION
+    float3 prevN; o.prevWorld=FlowerWorld(v,prevN,g_TemporalParams.x);
+#endif
     o.uv=v.uv; o.meta=float4(v.meta,v.rotTint.z,v.rotTint.y); return o;
 }
 SceneMRT PSFlowerMain(FlowerPSIn i)
@@ -1823,6 +1881,9 @@ SceneMRT PSFlowerMain(FlowerPSIn i)
     o.direct=float4(max(direct,0.0.xxx),1);
     float flowerAO=lerp(0.45,1.0,i.meta.x);
     o.ambient=float4(max(albedo*(sky*flowerAO+EvalShadowFill(N,sh,diffuse,flowerAO)*0.85)+EvalNightLights(i.wp,N,albedo),0.0.xxx),1);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(i.wp,i.prevWorld); o.depth=i.pos.z;
+#endif
     return o;
 }
 )HLSL";
@@ -1847,6 +1908,7 @@ cbuffer FrameCB : register(b0)
     float4 g_SunScreen;
     float4 g_ExtraParams;
     float4 g_TestParams;
+    float4 g_TemporalParams;
 };
 
 Texture2D<float4> g_PostTex0 : register(t0);
@@ -4018,11 +4080,12 @@ static int RunBenchmark(int argc, char **argv)
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
 
     for (int i = 1; i < argc; ++i)
     {
-        if (std::strcmp(argv[i], "--check-shaders") == 0)
+        if (std::strcmp(argv[i], "--check-shaders") == 0 || std::strcmp(argv[i],"--check-motion-shaders")==0)
         {
             struct Entry { const char *src; const char *name; const char *fn; const char *prof; };
             const Entry entries[] = {
