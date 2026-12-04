@@ -347,9 +347,9 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
     out: ImgRGB = [[(0.0, 0.0, 0.0)] * W for _ in range(H)]
 
     # Intensity curves:
-    # - Calibrated (0.54x) so I = 1.0 matches main_fast9 @ 1.0 (+1.11 Barten SQRI JND),
+    # - Calibrated (0.56x) so I = 1.0 matches main_fast9 @ 1.0 (+1.11 Barten SQRI JND),
     #   with smooth 1.38x / 1.70x scaling headroom across I = 1.5 (Motion Boost) & I = 2.0.
-    scaled_i = intensity * 0.54
+    scaled_i = intensity * 0.56
     inten_in = min(scaled_i, 2.5)
     inten_ov = scaled_i / (1.0 + 0.14 * scaled_i)
 
@@ -466,15 +466,18 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
             aa_preserve = 1.0 - smoothstep(0.72, 0.88, cstep) * is_mono * smoothstep(0.035, 0.085, r3)
             mono_travel = 1.0 - 0.35 * is_mono * smoothstep(0.08, 0.22, r3)
 
-            # 8. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
-            #    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
-            #    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
+            # 8. Dual-space optical deconvolution with brightness stability & Weber negative damping:
+            #    - Smooth per-pixel PQ step cap bounds single-pixel brightness jumps (<= ~2.2x nits at I=2.0)
+            #    - Optical p^8 deconvolution engages only on genuine high-contrast HDR boundaries (r3 > 0.12..0.24)
+            #      with relative Weber damping on dq < 0 so dark pixels next to bright pixels never crash to lo!
+            step_scale = min(eff_in_i, 1.50)
+            lo_cap = max((lo - p4) * mono_travel, -0.056 * step_scale)
+            hi_cap = min((hi - p4) * mono_travel,  0.042 * step_scale)
+
             in_scale = eff_in_i * base_mask * curve_in_mask * aa_preserve
-            lo_cap = (lo - p4) * mono_travel
-            hi_cap = (hi - p4) * mono_travel
             pq_in = clamp((1.30 * bFine + 3.25 * bMed) * in_scale, lo_cap, hi_cap)
 
-            opt_blend = smoothstep(0.030, 0.100, r3)
+            opt_blend = smoothstep(0.12, 0.24, r3)
             if opt_blend > 0.0 and aa_preserve > 0.0:
                 q4 = _pow8(p4)
                 qC = 0.25 * ((_pow8(p1) + _pow8(p7)) + (_pow8(p3) + _pow8(p5)))
@@ -485,6 +488,8 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
                 qbFine = q4 - (0.80 * qC + 0.20 * qD)
                 qbMed = qG1 - qG2
                 dq = (1.25 * qbFine + 3.10 * qbMed) * in_scale
+                if dq < 0.0:
+                    dq = dq / (1.0 + 0.65 * abs(dq) / max(q4, 1e-6))
                 q_lo, q_hi = _pow8(lo), _pow8(hi)
                 opt_in = clamp(_root8(clamp(q4 + dq, q_lo, q_hi)) - p4, lo_cap, hi_cap)
                 in_bounds = pq_in * (1.0 - opt_blend) + opt_in * opt_blend
@@ -500,17 +505,15 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
             raw_ov = (1.05 * bFine + 5.30 * bMed) * (0.45 + 0.85 * cas_knee) * inten_ov * base_mask * curve_ov_mask
             ov_base = raw_ov - clamp(raw_ov, lo - p4, hi - p4)
             hud_hard_fade = 1.0 - smoothstep(0.18, 0.34, r3)
-            # Proportional overshoot ceiling scales smoothly with inten_ov (giving real I=0.5..2.0 headroom!)
             ov_cap_base = min(0.36 * r5, 0.028) * min(inten_ov, 1.85) * hud_hard_fade
 
+            # Symmetric bright-surface CSF taper keeps sunlit surfaces DC-neutral (no net darkening)
+            hi_csf_taper = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chroma_mask)
             if ov_base > 0.0:
                 ridge_gate = smoothstep(0.0, 0.12 * r5, ridge_pos)
                 ov_cap = ov_cap_base * ridge_gate
-                # Block bright HDR skies (>110-180 nits, >0.51..0.56 PQ) next to dark silhouettes (r5 > 0.014..0.026)
-                # Leaves midtone TAA/motion (<0.51 PQ) & subtle 260-nit micro-detail (r5 < 0.014) untouched!
                 sky_silh_pos = smoothstep(0.014, 0.026, r5)
                 bright_sky_block = smoothstep(0.51, 0.56, max(G2, hi)) * sky_silh_pos * surr_pol5 * (1.0 - 0.75 * chroma_mask)
-                hi_csf_taper = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chroma_mask)
                 allow_pos = (1.0 - bright_sky_block) * hi_csf_taper * (1.0 - 0.65 * shadow_w)
                 ov = min(ov_base, ov_cap) * allow_pos
             else:
@@ -518,10 +521,13 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
                 ov_cap = ov_cap_base * valley_gate
                 sky_silh_neg = smoothstep(0.08, 0.16, r5)
                 bright_rim_block = smoothstep(0.51, 0.56, hi5) * sky_silh_neg * (1.0 - 0.55 * chroma_mask)
-                allow_neg = (1.0 - bright_rim_block) * (1.0 - 0.72 * shadow_w)
+                allow_neg = (1.0 - bright_rim_block) * hi_csf_taper * (1.0 - 0.68 * shadow_w)
                 ov = max(ov_base, -ov_cap) * allow_neg
 
+            # 10. Linear-energy convexity balance on positive deltas in bright high-contrast textures
             delta = in_bounds + ov
+            if delta > 0.0:
+                delta *= 1.0 - 0.35 * smoothstep(0.45, 0.68, p4) * smoothstep(0.06, 0.18, r3) * (1.0 - chroma_mask)
             orow[x] = _apply_pq_delta_ictcp_safe(rgb, p4, delta)
     return out
 

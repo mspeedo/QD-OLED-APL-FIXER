@@ -4180,8 +4180,8 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float checkerMask = 1.0 - 0.96 * isChecker;
 
     // 4. Barten mesopic shadow weight (compensates for steeper PQ dlnL/dPQ in dark shadows)
-    //    Slider calibrated (0.54x) so Intensity = 1.0 matches main @ 1.0 (+1.11 Barten SQRI JND).
-    float scaledI         = sharpenIntensity * 0.54;
+    //    Slider calibrated (0.56x) so Intensity = 1.0 matches main @ 1.0 (+1.11 Barten SQRI JND).
+    float scaledI         = sharpenIntensity * 0.56;
     float intenIn         = min(scaledI, 2.5);
     float intenOv         = scaledI / (1.0 + 0.14 * scaledI);
     float shadowW         = 1.0 - smoothstep(0.15, 0.35, G2);
@@ -4217,16 +4217,18 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float aaPreserve = 1.0 - smoothstep(0.72, 0.88, cstep) * isMono * smoothstep(0.035, 0.085, r3);
     float monoTravel = 1.0 - 0.35 * isMono * smoothstep(0.08, 0.22, r3);
 
-    // 8. Dual-space optical deconvolution for strictly IN-BOUNDS edge steepening:
-    //    - Low contrast (r3 <= 0.03): pure PQ-space DoG (exact 0 on smooth PQ ramps)
-    //    - High contrast (r3 >= 0.10): p^8 optical linear-proxy DoG inverted via sqrt^3
-    float inScale = effInI * baseMask * curveInMask * aaPreserve;
-    float loCap   = (lo - p4) * monoTravel;
-    float hiCap   = (hi - p4) * monoTravel;
-    float pqIn    = clamp((1.30 * bFine + 3.25 * bMed) * inScale, loCap, hiCap);
+    // 8. Dual-space optical deconvolution with brightness stability & Weber negative damping:
+    //    - Smooth per-pixel PQ step cap bounds single-pixel brightness jumps (<= ~2.2x nits at I=2.0)
+    //    - Optical p^8 deconvolution engages only on genuine high-contrast HDR boundaries (r3 > 0.12..0.24)
+    //      with relative Weber damping on dq < 0 so dark pixels next to bright pixels never crash to lo
+    float stepScale = min(effInI, 1.50);
+    float loCap     = max((lo - p4) * monoTravel, -0.056 * stepScale);
+    float hiCap     = min((hi - p4) * monoTravel,  0.042 * stepScale);
+    float inScale   = effInI * baseMask * curveInMask * aaPreserve;
+    float pqIn      = clamp((1.30 * bFine + 3.25 * bMed) * inScale, loCap, hiCap);
 
     float inBounds = pqIn;
-    float optBlend = smoothstep(0.030, 0.100, r3);
+    float optBlend = smoothstep(0.12, 0.24, r3);
     [branch]
     if (optBlend > 0.0 && aaPreserve > 0.0)
     {
@@ -4239,6 +4241,8 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float qbFine = q4 - (0.80 * qC + 0.20 * qD);
         float qbMed  = qG1 - qG2;
         float dq     = (1.25 * qbFine + 3.10 * qbMed) * inScale;
+        if (dq < 0.0)
+            dq = dq / (1.0 + 0.65 * abs(dq) / max(q4, 1e-6));
         float optIn  = clamp(HvsRoot8(clamp(q4 + dq, HvsPow8(lo), HvsPow8(hi))) - p4, loCap, hiCap);
         inBounds     = lerp(pqIn, optIn, optBlend);
     }
@@ -4253,6 +4257,8 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float ovMaxBase   = min(0.36 * r5, 0.028) * min(intenOv, 1.85) * hudHardFade;
     float rvNorm      = max(0.12 * r5, 1e-5);
 
+    // Symmetric bright-surface CSF taper keeps sunlit surfaces DC-neutral (no net darkening)
+    float hiCsfTaper = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chromaMask);
     float ov = 0.0;
     if (ovBase > 0.0)
     {
@@ -4260,7 +4266,6 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float ovCap          = ovMaxBase * ridgeGate;
         float skySilhPos     = smoothstep(0.014, 0.026, r5);
         float brightSkyBlock = smoothstep(0.51, 0.56, max(G2, hi)) * skySilhPos * surrPol5 * (1.0 - 0.75 * chromaMask);
-        float hiCsfTaper     = 1.0 - 0.40 * smoothstep(0.56, 0.78, G2) * (1.0 - chromaMask);
         float allowPos       = (1.0 - brightSkyBlock) * hiCsfTaper * (1.0 - 0.65 * shadowW);
         ov = min(ovBase, ovCap) * allowPos;
     }
@@ -4270,11 +4275,14 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float ovCap          = ovMaxBase * valleyGate;
         float skySilhNeg     = smoothstep(0.08, 0.16, r5);
         float brightRimBlock = smoothstep(0.51, 0.56, hi5) * skySilhNeg * (1.0 - 0.55 * chromaMask);
-        float allowNeg       = (1.0 - brightRimBlock) * (1.0 - 0.72 * shadowW);
+        float allowNeg       = (1.0 - brightRimBlock) * hiCsfTaper * (1.0 - 0.68 * shadowW);
         ov = max(ovBase, -ovCap) * allowNeg;
     }
 
+    // 10. Linear-energy convexity balance on positive deltas in bright high-contrast textures
     float delta = inBounds + ov;
+    if (delta > 0.0)
+        delta *= 1.0 - 0.35 * smoothstep(0.45, 0.68, p4) * smoothstep(0.06, 0.18, r3) * (1.0 - chromaMask);
 
     [branch]
     if (inputMode == APL_MODE_PQ)

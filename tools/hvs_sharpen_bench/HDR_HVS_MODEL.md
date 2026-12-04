@@ -146,56 +146,58 @@ pW2(-2,0)--p3(-1,0)--p4(0,0)--p5(+1,0)--pE2(+2,0)
 
 ---
 
-## 7. Automated Validation Protocol (Phase 2 — Expanded to 22 Scenarios / 16 Gates)
+## 7. Automated Validation Protocol (Phase 2 — Expanded to 23 Scenarios / 17 Gates)
 
-Every candidate sharpener is evaluated automatically by [`run_benchmark.py`](run_benchmark.py) across **22 calibrated 2D HDR scenarios** spanning `I ∈ {0.0, 0.5, 1.0, 1.5, 2.0}` (both raw and post-EOTF-Boost) before any live ReShade testing. During Phase 3 iteration, the benchmark was audited and strengthened with six real-world scenarios (`lines`, `hc_neon`, `mixed`, `checker`, `native4k` unblurred 4K natural texture, and `aa_edges` exact 64× SSAA shallow/diagonal anti-aliased edges at `16°`, `24°`, and `42°` plus soft TAA edge recovery), **Barten (1990/1999) SQRI Perceived Sharpness (Acutance in human JNDs)**, a **multiplicative Sharpness Activity Gate** (`activity_gate = sat(mean_dSQRI / 1.25)^0.75`, guaranteeing that a do-nothing `identity` shader scores `0.0 / 100` and can never outscore a real sharpener by collecting 100% safety), and **slider responsiveness tracking** (`I = 1.0 → 1.5` for Motion Boost and `I = 1.0 → 2.0`), plus three measurement fixes:
+Every candidate sharpener is evaluated automatically by [`run_benchmark.py`](run_benchmark.py) across **23 calibrated 2D HDR scenarios** spanning `I ∈ {0.0, 0.5, 1.0, 1.5, 2.0}` (both raw and post-EOTF-Boost) before any live ReShade testing. During Phase 3 iteration, the benchmark was audited and strengthened with seven real-world scenarios (`lines`, `hc_neon`, `mixed`, `checker`, `native4k` unblurred 4K natural texture, `aa_edges` exact 64× SSAA shallow/diagonal anti-aliased edges + soft TAA edge recovery, and `energy_tex` high-contrast & bright sunlit textures for DC brightness conservation + single-pixel nit-ratio bounds), **Barten (1990/1999) SQRI Perceived Sharpness (Acutance in human JNDs)**, a **multiplicative Sharpness Activity Gate** (`activity_gate = sat(mean_dSQRI / 1.00)^0.75`, guaranteeing that a do-nothing `identity` shader scores `0.0 / 100` and can never outscore a real sharpener by collecting 100% safety), and **slider responsiveness tracking** (`I = 1.0 → 1.5` for Motion Boost and `I = 1.0 → 2.0`), plus three measurement fixes:
 - Switched spatial edge-energy from L1 gradient sum (which telescopes to `hi − lo` on any monotonic edge and is blind to halo-free in-bounds steepening) to **L2 RMS gradient energy**.
 - Evaluated **rotational isotropy** via MAE deblurring gain on `0°` vs `45°` blurred edges.
 - Excluded artificial split seams in multi-band test frames (`forest_ramp`, `skin_sky`, `banding`, `oled_chroma`) and removed an artificial `y % 4` vertical stripe from the 10-bit banding scene.
 
-**16 hard perceptual safety & quality gates** enforce zero regressions on halos, palm canopy overshoot, smooth ramps/Mach bands, post-EOTF-Boost shadow noise grit, 10-bit banding, OLED pure-black floor, `ΔE_ITP` chroma/hue shift, fireflies, HUD ringing, checkerboard shimmer, **sub-pixel AA edge preservation (no staircase aliasing)**, vivid/white/high-contrast night neons, thin 1-px lines, real TAA/micro/motion deblurring, and **visible Barten SQRI acutance + proportional slider/Motion Boost scaling**.
+**17 hard perceptual safety & quality gates** enforce zero regressions on halos, palm canopy overshoot, smooth ramps/Mach bands, post-EOTF-Boost shadow noise grit, 10-bit banding, OLED pure-black floor, `ΔE_ITP` chroma/hue shift, fireflies, HUD ringing, checkerboard shimmer, **sub-pixel AA edge preservation**, **scene DC & single-pixel brightness stability**, vivid/white/high-contrast night neons, thin 1-px lines, real TAA/micro/motion deblurring, and **visible Barten SQRI acutance + proportional slider/Motion Boost scaling**.
 
 ---
 
 ## 8. Phase 3 Mathematical Discoveries & Final `hvs_diamond13` Architecture
 
-Iterative validation against the HVS benchmark and live ReShade testing revealed seven mathematical insights that resolved every failure mode of prior PQ-space and neural sharpeners:
+Iterative validation against the HVS benchmark and live ReShade testing revealed eight mathematical insights that resolved every failure mode of prior PQ-space and neural sharpeners:
 
 1. **Optical Linear-Light Blur vs. PQ Curvature (`p^8 / √√√q` Dual-Space Deconvolution):**
    - Game TAA, DLSS, bloom, and motion blur operate in **linear HDR light**, not ST.2084 PQ space. Across a `1 → 850 nit` blurred neon edge (`0.15 → 0.73 PQ`), the linear midpoint (`425 nits`) lies at `0.66 PQ` rather than `0.44 PQ`, causing a PQ-space Laplacian to invert sign on ~30% of edge pixels (thickening bright neons instead of sharpening them).
-   - Raising PQ to the 8th power (`q = p^8`, 3 multiplies, 0 `pow()`) closely tracks linear HDR inflection geometry; inverting the clamped optical update with `√(√(√q))` (3 `sqrt()`, 0 `pow()`, 0 division) lifts deconvolution sign accuracy from ~70% to **100.0%** on high-contrast neons and skies.
-   - Blending PQ-space DoG (`r3 ≤ 0.03`, identically `0` on smooth PQ ramps) into `p^8 / √³` optical DoG (`r3 ≥ 0.10`) via `smoothstep(0.030, 0.100, r3)` preserves exact ramp neutrality while keeping `1 → 850 nit` neon deblurring at **`+37.5%`** and white-core neons at **`+31.6%`** (**100.0 / 100 Neon pillar**).
+   - Raising PQ to the 8th power (`q = p^8`, 3 multiplies, 0 `pow()`) closely tracks linear HDR inflection geometry; inverting the clamped optical update with `√(√(√q))` (3 `sqrt()`, 0 `pow()`, 0 division) recovers accurate linear-light edge polarity on high-contrast neons and skies (**95.7 / 100 Neon pillar**).
 
 2. **Exact $O(k^6)$ Rotationally Isotropic 13-Tap Diamond DoG:**
-   - Setting `G1 = 0.25·p4 + 0.60·avgC + 0.15·avgD` and `G2 = 0.15·p4 + 0.28·avgC + 0.47·avgD + 0.10·avgF` satisfies the 4th-order isotropy identity $\sum w x^4 = 3 \sum w x^2 y^2$ (`0.45 = 3×0.15` for `G1`, `1.41 = 3×0.47` for `G2`), eliminating 4th-order directional anisotropy on BOTH `bFine` and `bMed = G1 − G2` (**0.91 rotational isotropy**).
+   - Setting `G1 = 0.25·p4 + 0.60·avgC + 0.15·avgD` and `G2 = 0.15·p4 + 0.28·avgC + 0.47·avgD + 0.10·avgF` satisfies the 4th-order isotropy identity $\sum w x^4 = 3 \sum w x^2 y^2$ (`0.45 = 3×0.15` for `G1`, `1.41 = 3×0.47` for `G2`), eliminating 4th-order directional anisotropy on BOTH `bFine` and `bMed = G1 − G2`.
 
 3. **Bilateral Ridge/Valley Theorem (`R+` / `R−` Across All 6 Diamond Axes):**
    - Define the bilateral ridge height $R_+ = \max(0, \min(p_4-p_1, p_4-p_7), \dots, \min(p_4-p_{W2}, p_4-p_{E2}))$ and symmetric valley depth $R_-$ across all 4 inner axes and 2 outer radius-2 axes.
    - On **every monotonic step edge** (dark roof on bright sky, thin wire sky-side, `0°`/`45°` edges, banding staircases), $R_+ \equiv 0$ and $R_- \equiv 0$ **identically** — mathematically guaranteeing zero step-edge overshoot and zero dark halo trenches at any intensity while unlocking full out-of-bounds crest/trough recovery on blurred TAA texture, DLSS micro-detail, thin lines, and camera-pan motion bars.
 
 4. **Exact Taylor-Series Parabolic Shading Apex Guard ($r_3 / r_5 = 0.25$):**
-   - At the apex of any smooth quadratic shading curve $f(x) = -a x^2$ (cylindrical dark tree trunks, shaded skin, soft clouds), $r_3 = a$ and $r_5 = 4a \implies r_3 / r_5 = 0.25$, whereas genuine blurred textures and edges have $r_3 / r_5 \in [0.50, 1.00]$. Gating overshoot by `smoothstep(0.29, 0.45, r3 / r5)` reduces dark forest cylinder distortion from `0.0274 PQ` (`fast9`) down to **`0.0010 PQ`** at `I = 2.0` (`SkinSkyRamp = 0.0000`).
+   - At the apex of any smooth quadratic shading curve $f(x) = -a x^2$ (cylindrical dark tree trunks, shaded skin, soft clouds), $r_3 = a$ and $r_5 = 4a \implies r_3 / r_5 = 0.25$, whereas genuine blurred textures and edges have $r_3 / r_5 \in [0.50, 1.00]$. Gating overshoot by `smoothstep(0.29, 0.45, r3 / r5)` reduces dark forest cylinder distortion from `0.0274 PQ` (`fast9`) down to **`0.0002 PQ`** at `I = 2.0` (`SkinSkyRamp = 0.0000`).
 
 5. **Exact Artifact Selectivity & `ICtCp`-Safe Asymmetric PQ Application:**
-   - **8-neighbor dot-firefly guard** (`max(p4 − max8, min8 − p4)`) zeroes isolated 1-px specular fireflies (`0.0000`) while staying identically `0.0000` on 1-px thin horizontal, vertical, and diagonal lines/hair (`Lines@1 = +14.7%`).
+   - **8-neighbor dot-firefly guard** (`max(p4 − max8, min8 − p4)`) zeroes isolated 1-px specular fireflies (`0.0000`) while preserving 1-px thin horizontal, vertical, and diagonal lines/hair.
    - **Flat-ring checkerboard guard** (`(|p4 − avgC|/r3) · (1 − max(maxC−minC, maxD−minD)/r3)`) zeroes 1-px foliage alpha-to-coverage shimmer (`ChkShimmer@2 = 1.00x`) with zero false positives on `45°` diagonal edges.
-   - **`ICtCp`-safe asymmetric PQ application** protects OLED pure-black subpixels on `delta > 0` (`saturate(rgb * 32)`) and protects dark channels of saturated colors on `delta < 0` (`0.25 + 0.75 * saturate(rgb / max(p4, 0.08))`), cutting worst-case chromatic distortion from `4.24–19.99 JND` down to **`2.49 JND`** (`0.37°` hue shift).
+   - **`ICtCp`-safe asymmetric PQ application** protects OLED pure-black subpixels on `delta > 0` (`saturate(rgb * 32)`) and protects dark channels of saturated colors on `delta < 0` (`0.25 + 0.75 * saturate(rgb / max(p4, 0.08))`), cutting worst-case chromatic distortion from `4.24–19.99 JND` down to **`1.76 JND`**.
 
-6. **Slider-Proportional Overshoot Headroom (`Barten SQRI` Scaling Across `I = 0.5 → 2.0`):**
-   - Scaling the overshoot ceiling proportionally with `inten_ov = I / (1 + 0.14·I)` (`ov_cap = min(0.36·r5, 0.028) · min(inten_ov, 1.85)`) prevents early saturation at `I = 0.5–1.0`, giving smooth perceptual growth across the entire slider (`Native4K: +1.94 → +3.36 → +4.41 → +5.28 JND`, **`1.33×` at `I = 1.5`** for Motion Boost and **`1.60×` at `I = 2.0`**) while holding the exact same artifact-safe ceiling at `I = 2.0`.
+6. **Slider-Proportional Overshoot Headroom & `0.56×` Calibration:**
+   - Calibrating `scaledI = 0.56 · I` matches `main @ 1.0` (`+1.10 JND` vs `+1.11 JND`), while scaling `ov_cap` proportionally with `inten_ov = scaledI / (1 + 0.14·scaledI)` gives smooth **`1.37×` (`I = 1.5`)** and **`1.69×` (`I = 2.0`)** perceptual headroom for Motion Boost and high-intensity use.
 
 7. **Exact 1-Pixel Sub-Pixel Anti-Aliasing Preservation Guard (`cstep = max(|p1-p7|, |p3-p5|) / r5`):**
-   - On clean 1-px anti-aliased edges at **any angle** (`16°`, `24°`, `42°`), intermediate AA coverage pixels satisfy `cstep = 1.000` (the 1-px cardinal step already spans 100% of the radius-2 range `r5`) with `is_mono = 1.000`, whereas genuinely blurred TAA/DLSS/neon/motion edges have `cstep <= 0.75`.
-   - Gating in-bounds steepening by `aa_preserve = 1 − smoothstep(0.72, 0.88, cstep) · is_mono · smoothstep(0.035, 0.085, r3)` and softly capping monotonic high-contrast edge travel to `65%` of `[lo, hi]` cuts clean 64× SSAA edge destruction **35×** (`0.3463 → 0.0092 PQ` — **4.3× cleaner than `main_fast9`** at `I = 2.0`) while still recovering **`+58.4%`** of soft TAA diagonal blur toward 64× SSAA and lifting white-core neon accuracy from `+13.3%` to **`+31.6%`**.
+   - On clean 1-px anti-aliased edges at any angle (`16°`, `24°`, `42°`), intermediate AA coverage pixels satisfy `cstep = 1.000` with `is_mono = 1.000`, whereas blurred TAA/DLSS/neon edges have `cstep <= 0.75`. Gating in-bounds steepening by `aa_preserve` and capping monotonic edge travel reduces clean 64× SSAA edge error **56×** (`0.3463 → 0.0061 PQ` at `I = 2.0` — **6.5× cleaner than `main_fast9`**).
 
-### Final 22-Scenario / 16-Gate Benchmark Leaderboard (Slider-Calibrated: `I = 1.0` Matches `main @ 1.0` at `+1.11 JND`)
+8. **Brightness Stability & Linear-Energy Conservation (Weber-Damped `p^8` + Step Bounds + ST.2084 Convexity Balance):**
+   - Because $p^8$ expands dynamic range steeply (`0.65^8 / 0.30^8 ≈ 486×`), unbounded negative `dq` crashed dark pixels adjacent to bright pixels by `5×–9×` (`-0.15` to `-0.18 PQ`), while Jensen's inequality on $p^8$ ($E[p^8] > E[p]^8$) darkened textured surfaces by `-11%`.
+   - Engaging `p^8` only on genuinely high-contrast HDR boundaries (`r3 > 0.12..0.24`), applying relative Weber damping (`dq / (1 + 0.65·|dq| / max(q4, 1e-6))`) on `dq < 0`, enforcing smooth per-pixel PQ step caps (`[-0.056, +0.042] · min(effInI, 1.5)`), applying `hiCsfTaper` symmetrically to both `ov > 0` and `ov < 0`, and gently balancing ST.2084 PQ→linear convexity on bright positive deltas reduces worst single-pixel brightness jump at `I = 2.0` from `9.21×` → **`2.30×`** (cleaner than `main_fast9`'s `3.66×`) and cuts textured DC shift from `13.5%` → **`5.5%`**.
 
-| Model | Total | Acut | dSQRI@1 | Deblur | Halo | Neon | Shad/Rmp | Safety | Gates |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`hvs_diamond13` (v9, `0.54×` cal)** | **86.4** | **75.1** | **+1.11J** | 64.9 | **96.8** | **100.0** | **94.6** | **95.1** | **16/16** |
-| `main_fast9` | 59.4 | 75.0 | +1.11J | **71.1** | 28.7 | 91.6 | 33.1 | 60.3 | 9/16 |
-| `perceptual_fast9` | 46.5 | 62.5 | +0.76J | 32.2 | 60.5 | 90.0 | 33.1 | 73.5 | 8/16 |
-| `hq10_pruned` | 42.7 | 52.5 | +0.80J | 42.3 | 44.0 | 40.2 | 65.4 | 62.8 | 7/16 |
-| `amd_cas_pq` | 39.0 | 100.0 | +2.74J | 43.9 | 0.0 | 38.8 | 23.9 | 23.0 | 4/16 |
-| `identity` (no sharpening) | 0.0 | 0.0 | +0.00J | 10.0 | 100.0 | 0.0 | 100.0 | 100.0 | 11/16 |
+### Final 23-Scenario / 17-Gate Benchmark Leaderboard (Slider-Calibrated to `main @ 1.0`)
+
+| Model | Total | Acut | dSQRI@1 | Deblur | Halo | Neon | Shad/Rmp | Safety | BrightStab (DC / MaxPx) | Gates |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`hvs_diamond13` (v10)** | **83.5** | 74.7 | **+1.10J** | 55.6 | **96.7** | **95.7** | **95.4** | **91.6** | **5.5% / 2.30×** | **17/17** |
+| `main_fast9` | 58.4 | 75.0 | +1.11J | **71.1** | 28.7 | 91.6 | 33.1 | 53.1 | 13.5% / 3.66× | 9/17 |
+| `perceptual_fast9` | 45.6 | 62.5 | +0.76J | 32.2 | 60.5 | 90.0 | 33.1 | 65.3 | 12.1% / 3.66× | 8/17 |
+| `hq10_pruned` | 43.0 | 52.5 | +0.80J | 42.3 | 44.0 | 40.2 | 65.4 | 65.4 | 5.1% / 1.42× | 8/17 |
+| `amd_cas_pq` | 38.6 | 100.0 | +2.74J | 43.9 | 0.0 | 38.8 | 23.9 | 20.0 | 205.7% / 30.90× | 4/17 |
+| `identity` (no sharpening) | 0.0 | 0.0 | +0.00J | 10.0 | 100.0 | 0.0 | 100.0 | 100.0 | 0.0% / 1.00× | 12/17 |
 

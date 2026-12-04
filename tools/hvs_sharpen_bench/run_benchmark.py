@@ -396,6 +396,17 @@ def build_scenes() -> dict[str, Any]:
             in_aa_edges[y][x] = (pq, pq, pq)
     in_aa_soft = _blur_rgb_linear(in_aa_edges, 0.65)
 
+    # 23. High-Contrast & Bright Sunlit Textures (DC brightness conservation & single-pixel stability)
+    in_hc_tex: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    in_br_tex: ImgRGB = [[(0.0, 0.0, 0.0)] * N for _ in range(N)]
+    for y in range(N):
+        for x in range(N):
+            w = 0.5 * math.sin(1.2 * x + 0.5 * y) + 0.5 * math.cos(1.1 * y - 0.6 * x)
+            L_hc = 45.0 * math.exp(1.25 * w)   # ~12..160 nits
+            L_br = 220.0 * math.exp(0.45 * w)  # ~140..345 nits
+            in_hc_tex[y][x] = _make_rgb_pq(L_hc, L_hc, L_hc)
+            in_br_tex[y][x] = _make_rgb_pq(L_br, L_br, L_br)
+
     base_sqri = {
         "taa": compute_sqri_jnd(in_taa),
         "micro": compute_sqri_jnd(in_micro),
@@ -428,6 +439,7 @@ def build_scenes() -> dict[str, Any]:
         "checker": in_checker,
         "native4k": in_native4k,
         "aa_edges": (in_aa_edges, in_aa_soft),
+        "energy_tex": (in_hc_tex, in_br_tex),
         "base_sqri": base_sqri,
     }
 
@@ -736,6 +748,33 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     aa_soft_out = sum(abs(luma2020_pq(out_aa_soft_10[y][x]) - luma2020_pq(in_aa[y][x])) for y in aa_ys for x in range(4, len(in_aa[0]) - 4))
     aa_soft_gain_10 = (1.0 - aa_soft_out / max(aa_soft_in, 1e-9)) * 100.0
 
+    # 23. Scene Brightness Stability & Single-Pixel Energy Conservation (I=2.0)
+    in_hct, in_brt = scenes["energy_tex"]
+    out_hct_20 = fn(in_hct, 2.0)
+    out_brt_20 = fn(in_brt, 2.0)
+    dc_nits_pct_20 = 0.0
+    dc_pq_abs_20 = 0.0
+    for inp_e, out_e in ((in_hct, out_hct_20), (in_brt, out_brt_20)):
+        in_n = sum(pq_to_nits(luma2020_pq(inp_e[y][x])) for y in range(4, 32) for x in range(4, 32))
+        ou_n = sum(pq_to_nits(luma2020_pq(out_e[y][x])) for y in range(4, 32) for x in range(4, 32))
+        dpq = abs(sum(luma2020_pq(out_e[y][x]) - luma2020_pq(inp_e[y][x]) for y in range(4, 32) for x in range(4, 32)) / (28 * 28))
+        dc_pq_abs_20 = max(dc_pq_abs_20, dpq)
+        dc_nits_pct_20 = max(dc_nits_pct_20, abs(ou_n / max(in_n, 1e-6) - 1.0) * 100.0)
+    # Worst single-pixel linear-nit jump ratio at I=2.0 across high-contrast scenes
+    max_px_ratio_20 = 1.0
+    for inp_s, out_s in (
+        (in_sky, fn(in_sky, 2.0)),
+        (in_nv, fn(in_nv, 2.0)),
+        (in_hcn, fn(in_hcn, 2.0)),
+        (in_oc, out_oc_20),
+        (in_palm, fn(in_palm, 2.0)),
+    ):
+        for y in range(4, 32):
+            for x in range(4, 32):
+                ni = max(pq_to_nits(luma2020_pq(inp_s[y][x])), 1.0)
+                no = max(pq_to_nits(luma2020_pq(out_s[y][x])), 1.0)
+                max_px_ratio_20 = max(max_px_ratio_20, no / ni, ni / no)
+
     # -----------------------------------------------------------------------
     # Normalized 0..100 Pillar Sub-Scores & Hard Perceptual Safety Gates
     # -----------------------------------------------------------------------
@@ -778,7 +817,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     s_dn20 = sat(1.0 - max(0.0, shadow_noise_mult_20 - 1.15) / 1.10) * 100.0
     score_shadow_ramp = 0.22 * s_fr10 + 0.22 * s_fr20 + 0.16 * s_ss20 + 0.20 * s_dn10 + 0.20 * s_dn20
 
-    # Pillar 5: Artifact & Anti-Aliasing Safety (0..100)
+    # Pillar 5: Artifact, Anti-Aliasing & Brightness Stability Safety (0..100)
     s_band = sat(1.0 - max(0.0, banding_mult_20 - 1.02) / 0.35) * 100.0
     s_oled = sat(1.0 - oled_black_leak / 0.001) * 100.0
     s_chr = sat(1.0 - max(0.0, max_de_chroma - 1.0) / 5.0) * 100.0
@@ -786,9 +825,11 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     s_hud = sat(1.0 - hud_ring_max / 0.020) * 100.0
     s_chk = sat(1.0 - max(0.0, checker_mult_20 - 1.15) / 0.60) * 100.0
     s_aa = sat(1.0 - aa_max_20 / 0.045) * 100.0
+    s_brt = sat(1.0 - max(0.0, max_px_ratio_20 - 1.6) / 2.4) * 50.0 + sat(1.0 - dc_nits_pct_20 / 15.0) * 50.0
     s_mono = 100.0 if (monotonic_ok and i0_max_err < 1e-6) else 0.0
     score_safety = (
-        0.13 * s_band + 0.13 * s_oled + 0.12 * s_chr + 0.12 * s_ff + 0.12 * s_hud + 0.12 * s_chk + 0.16 * s_aa + 0.10 * s_mono
+        0.11 * s_band + 0.11 * s_oled + 0.10 * s_chr + 0.10 * s_ff + 0.10 * s_hud + 0.10 * s_chk
+        + 0.14 * s_aa + 0.15 * s_brt + 0.09 * s_mono
     )
 
     # Multiplicative Sharpness Activity Gate:
@@ -805,7 +846,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     )
     composite = activity_gate * raw_quality
 
-    # Hard Perceptual PASS/FAIL Gates (16 gates for Phase 3 acceptance criteria)
+    # Hard Perceptual PASS/FAIL Gates (17 gates for Phase 3 acceptance criteria)
     gates = {
         "zero_at_I0": i0_max_err < 1e-6,
         "oled_black_pure": oled_black_leak < 1e-5,
@@ -818,6 +859,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "chroma_safe": max_de_chroma < 4.5 and max_dhue < 1.5,
         "checker_no_shimmer_I2": checker_mult_20 < 1.35,
         "no_aliasing_aa_preserve": aa_max_10 < 0.015 and aa_max_20 < 0.020,
+        "brightness_stability_I2": dc_pq_abs_20 < 0.025 and dc_nits_pct_20 < 8.0 and max_px_ratio_20 < 2.60,
         "neon_crisp_I1": neon_v_gain_10 > 5.0 and neon_w_gain_10 > 5.0,
         "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
         "thin_lines_crisp_I1": lines_gain_10 > 8.0,
@@ -853,6 +895,9 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
             "aa_max_10": round(aa_max_10, 4),
             "aa_max_20": round(aa_max_20, 4),
             "aa_soft_gain_10": round(aa_soft_gain_10, 1),
+            "dc_pq_abs_20": round(dc_pq_abs_20, 4),
+            "dc_nits_pct_20": round(dc_nits_pct_20, 1),
+            "max_px_ratio_20": round(max_px_ratio_20, 2),
             "taa_mae_gain_10": round(taa_mae_gain_10, 2),
             "taa_vdp_gain_10": round(taa_vdp_gain_10, 2),
             "taa_vdp_gain_15": round(taa_vdp_gain_15, 2),
@@ -951,8 +996,8 @@ def main() -> None:
         )
         print(
             f"  Safety:   AA@1/@2={m['aa_max_10']:.4f}/{m['aa_max_20']:.4f} (SoftAA={m['aa_soft_gain_10']:+.1f}%) | "
-            f"Band@2={m['banding_mult_20']:.2f}x | ChkShimmer@2={m['checker_mult_20']:.2f}x | OLEDLeak={m['oled_black_leak']:.5f} | "
-            f"dE_chr={m['max_de_chroma_itp']:.2f} JND (dHue={m['max_dhue_deg']:.2f}deg) | Firefly={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
+            f"BrightStab@2: DC={m['dc_nits_pct_20']:.1f}% MaxPx={m['max_px_ratio_20']:.2f}x | Band@2={m['banding_mult_20']:.2f}x | "
+            f"Chk={m['checker_mult_20']:.2f}x | dE_chr={m['max_de_chroma_itp']:.2f}J | FF={m['firefly_max_delta']:.4f} | HUD={m['hud_ring_max']:.4f} | Mono={m['monotonic_ok']}"
         )
 
     if args.json:
