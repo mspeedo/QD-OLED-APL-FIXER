@@ -1871,8 +1871,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)
         return 0.0;
 
     const float3 dWeights = float3(0.23819074, 0.54110764, 0.22070162);
-    float ratio = dot(rec2020, dWeights) / neutral;
-    if (ratio <= 0.0)
+    float weightedD = dot(rec2020, dWeights);
+    if (weightedD <= 0.0)
         return 1.0;
 
     if (requested > 1.0)
@@ -1884,10 +1884,13 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)
 
         // Inverse distance to the first intersection with the RGB cube.
         // This stays bounded even when the color is nearly gray.
-        float invBoundary = max((neutral - low) / neutral,
-                                (high - neutral) / (channelLimit - neutral));
-        float roomNumerator = 1.0 - invBoundary;
-        float roomDenominator = invBoundary + (ratio - 1.0);
+        // Multiply the original dimensionless headroom numerator and denominator
+        // by neutral. This removes the ratio normalization and the lower-bound
+        // division while preserving the same D65-neutral ray and soft knee.
+        float invBoundaryN = max(neutral - low,
+                                 (high - neutral) * (neutral / (channelLimit - neutral)));
+        float roomNumerator = neutral - invBoundaryN;
+        float roomDenominator = invBoundaryN + (weightedD - neutral);
         float extra = requested - 1.0;
 
         // u'v' headroom is roomNumerator / roomDenominator. Compare before
@@ -1902,7 +1905,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)
         }
     }
 
-    return requested / (requested + (1.0 - requested) * ratio);
+    float numerator = requested * neutral;
+    return numerator / (numerator + (1.0 - requested) * weightedD);
 }
 
 float HDRSaturationLimitNits()
