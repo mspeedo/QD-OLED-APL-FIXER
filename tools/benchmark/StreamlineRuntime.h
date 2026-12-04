@@ -192,7 +192,7 @@ public:
             result(evaluateFn(sl::kFeatureDLSS,*token,p,1,cmd),"slEvaluateFeature(DLSS)");
         }
     }
-    void afterPresent(){
+    void afterPresent(double sceneTime,bool paused,bool inspection){
         if(!active())return;
         ++rendered;uint32_t p=1;
         if(fg()){
@@ -208,7 +208,8 @@ public:
         if(!reportTick)reportTick=now;
         if(now-reportTick>=1000){
             double sec=(now-reportTick)*.001;
-            std::printf("[Streamline] Rendered %.2f FPS | SDK presented %.2f FPS | FG requested %ux, active %s\n",rendered/sec,presented/sec,multiplier,fgOn?"yes":"no");
+            std::printf("[Streamline] Rendered %.2f FPS | SDK presented %.2f FPS | FG requested %ux, active %s | Scene time %.3f s (%s)%s\n",
+                rendered/sec,presented/sec,multiplier,fgOn?"yes":"no",sceneTime,paused?"paused":"live",inspection?" | inspection zoom":"");
             rendered=presented=0;reportTick=now;
         }
     }

@@ -133,7 +133,7 @@ Limitations:
   A, B, I, J, P, H, G and Space. FG is suspended on fullscreen transitions,
   during pause and while showing the P chart. T cannot disable DLSS;
   restart with --dlss off to change AA. Drag-resizing/maximize/minimize
-  buttons and inspection zoom remain disabled in Streamline mode.
+  buttons remain disabled in Streamline mode. Inspection zoom suspends FG while magnified; DLSS stays active.
   Use Escape or close the window to exit.
   For profiling, compare equivalent workloads using X36 Live Bridge with
   benchmark mode and compare jobs, or the interactive profiler workflow.
@@ -379,6 +379,17 @@ Native D3D12 inspection zoom uses the updated ShaderBench.addon64 with
 ReShade 6.8, after effects and before the overlay, including a fallback
 when effects are disabled and the overlay is closed. Wheel zooms, left
 drag pans, Z resets. Replace the addon as well as the host executable.
-Streamline mode remains excluded because zooming only real frames would
-not match FG's source/motion buffers. Automated benchmarking remains
-unaffected. No addon means no post-effect inspection zoom.
+Zoom is available in Streamline mode too. DLSS stays enabled; FG is
+suspended while magnified and for the first unzoomed frame, then resumes.
+Automated benchmarking remains unaffected. No addon means no post-effect
+inspection zoom; do not activate zoom in FG mode without the addon.
+
+Streamline interactive animation uses the same elapsed-time clock as
+ordinary D3D11/D3D12 (static camera does not mean frozen animation).
+The once-per-second console line includes scene time and live/paused
+status. --fixed-scene-step optionally advances by 1/requested FPS per
+rendered frame (1/120 when uncapped), for controlled frame-indexed tests.
+Automated --bench retains its original deterministic clock. Space
+still freezes/resumes the scene. The clock correction removes slowdown
+from missed render caps; if scene time advances but the sky does not,
+the remaining problem is in rendering/reconstruction, not the clock.

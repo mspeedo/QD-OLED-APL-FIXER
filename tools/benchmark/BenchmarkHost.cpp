@@ -392,6 +392,7 @@ struct HostConfig
     bool legacyCloudShader = false;
     bool captureNativeFrame = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
+    bool fixedSceneStep = false;
 };
 
 struct WindowState
@@ -3763,7 +3764,7 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     }
     if(st.streamline){
         wchar_t title[384];
-        std::swprintf(title,384,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:Fullscreen",
+        std::swprintf(title,384,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:Fullscreen | Wheel:Zoom Drag:Pan Z:Reset",
             st.dlss?L"DLSS (T locked)":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),CameraLabel(st.cameraMode),LightingLabel(st.lightingMode),
             st.enableAo?L"ON":L"OFF",st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF",st.enableArtifactStress?L"ON":L"OFF",st.patterns?L"ON":L"OFF",st.hdrStats?L"ON":L"OFF",st.gpuProfile?L"ON":L"OFF",st.paused?L"Frozen":L"Live");
         SetWindowTextW(hwnd,title);return;
@@ -3809,7 +3810,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     static inspection_zoom::Mouse zoom;
-    if(st && !st->benchMode && !st->streamline && zoom.handle(hwnd,msg,wParam,lParam))return 0;
+    if(st && !st->benchMode && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
     {
     // Fixed, pointer-free commands from the locally authorized benchmark bridge.
@@ -3965,6 +3966,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
+        else if (std::strcmp(argv[i], "--fixed-scene-step") == 0) cfg.fixedSceneStep = true;
         else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
         else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
         else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
@@ -4395,7 +4397,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE", cfg.referenceTest ? "1" : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
-    inspection_zoom::Start(!cfg.benchMode&&!useSL);
+    inspection_zoom::Start(!cfg.benchMode);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
@@ -5077,6 +5079,7 @@ static int RunBenchmark(int argc, char **argv)
     const double ticksPerFrame = (cfg.fpsLimit > 0) ? (static_cast<double>(qpcFreq.QuadPart) / cfg.fpsLimit) : 0.0;
     const double benchDt = 1.0 / static_cast<double>(cfg.fpsLimit > 0 ? cfg.fpsLimit : 120);
     double animTimeSec = 0.0,prevAnimTimeSec=0.0;
+    bool inspectionWasActive=false;
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     bool lastBalloons = winState.enableBalloons;
@@ -5386,8 +5389,17 @@ static int RunBenchmark(int argc, char **argv)
             sceneSync.Publish(sceneEpoch,static_cast<LONG>(frameCount));
         }
 
+        // The addon crops the finished image, not the DLSS input. FG must
+        // not interpolate between a cropped and an uncropped frame, so
+        // suspend it throughout inspection and the first unzoomed present.
+        inspection_zoom::View inspectionView;
+        const bool inspectionActive=useSL&&!cfg.benchMode&&inspection_zoom::ReadView(inspectionView);
+        const bool inspectionSuspendsFG=inspectionActive||inspectionWasActive;
 #ifdef BENCH_STREAMLINE
-        if(useSL)streamline.begin();
+        if(useSL){
+            if(inspectionSuspendsFG)streamline.enableFG(false);
+            streamline.begin();
+        }
 #endif
         LARGE_INTEGER curQpc = {};
         QueryPerformanceCounter(&curQpc);
@@ -5396,7 +5408,7 @@ static int RunBenchmark(int argc, char **argv)
         if (!winState.paused)
         {
             if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
-            else if(useSL)animTimeSec += frameCount?benchDt:0.0;
+            else if(cfg.fixedSceneStep)animTimeSec += frameCount?benchDt:0.0;
             else animTimeSec += realDt;
         }
         if (lastTaaEnabled != winState.enableTaa)
@@ -6140,18 +6152,19 @@ static int RunBenchmark(int argc, char **argv)
         UINT presentFlags = ((cfg.benchMode||useSL) && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
 #ifdef BENCH_STREAMLINE
         if(useSL){
-            streamline.enableFG(useFG&&!resetTaaHistory&&!winState.paused&&!winState.patterns);
+            streamline.enableFG(useFG&&!resetTaaHistory&&!winState.paused&&!winState.patterns&&!inspectionSuspendsFG);
             streamline.marker(sl::PCLMarker::eRenderSubmitEnd);
             streamline.marker(sl::PCLMarker::ePresentStart);
         }
 #endif
         swapChain1->Present(0, presentFlags);
 #ifdef BENCH_STREAMLINE
-        if(useSL){streamline.marker(sl::PCLMarker::ePresentEnd);streamline.afterPresent();}
+        if(useSL){streamline.marker(sl::PCLMarker::ePresentEnd);streamline.afterPresent(animTimeSec,winState.paused,inspectionActive);}
 #endif
 
         prevViewProjNoJit = vpNoJit;
         prevAnimTimeSec=animTimeSec;
+        inspectionWasActive=inspectionActive;
         resetTaaHistory = false;
         taaWriteIdx = 1 - taaWriteIdx;
         ++frameCount;
