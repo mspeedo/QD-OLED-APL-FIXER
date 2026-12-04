@@ -58,6 +58,38 @@ Quick Start
    3440x1440 @ 120 FPS with a static daylight camera by default.
 
 
+Native ReShade / Nsight Graphics experiment (D3D12)
+----------------------------------------------------
+Use a separate copy of the benchmark folder for this mode, or rename the
+local ReShade dxgi.dll proxy to ReShade64.dll. There must be no local
+dxgi.dll, d3d12.dll or d3d11.dll graphics proxy in the executable directory.
+Keep your existing ReShade.ini, preset, Shaders, Textures and optional
+profiler add-on. Use the full-add-on-support ReShade 6.8 build from our
+instrumented fork. The three explicit effect-runtime exports must be present.
+
+In Nsight Graphics GPU Trace, set application to BenchmarkHost12.exe and
+working directory to its installation folder. Start with:
+  --reshade-native --mode pq --width 3440 --height 1440 --fps 120 --dlss off --framegen 1 --camera static --lighting daylight --no-artifact-stress
+
+The host disables ReShade graphics hooks before loading ReShade64.dll,
+creates an effect runtime on its existing swapchain and direct queue,
+sets ReShade's HDR color-space private data, and renders effects after
+scene submission and before DXGI Present. Resize destroys and recreates
+the effect runtime; exit destroys it before Streamline shutdown. Home
+opens the ReShade overlay if the runtime/input integration is available.
+Check ReShade.log and confirm X36 actually renders. A successful runtime
+creation alone is not evidence that the effect has compiled or is enabled.
+
+Once the basic capture works, retry with --dlss quality --framegen 1.
+Then optionally try --dlss quality --framegen 2. FG is experimental in
+native mode: the effect is called once per real host Present, not for
+each generated frame. Frame-generation ordering and profiler/bridge
+compatibility are not yet hardware validated. Do not compare timings
+directly with the proxy path as though the workloads were identical.
+The original proxy mode remains unchanged when --reshade-native is omitted.
+This experiment is interactive D3D12 only, not the automated sweep,
+reference or pre-ReShade frame-capture mode.
+
 Native D3D12, NVIDIA DLSS and Frame Generation (experimental)
 -----------------------------------------------------------
 Use BenchmarkHost12.exe for the native Direct3D 12 renderer. BenchmarkHost.exe
