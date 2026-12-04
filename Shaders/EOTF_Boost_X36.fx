@@ -4096,39 +4096,34 @@ float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
 
 float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity)
 {
-    const float px = BUFFER_RCP_WIDTH;
-    const float py = BUFFER_RCP_HEIGHT;
-    float xL = uv.x - px;
-    float xR = uv.x + px;
-    float yT = uv.y - py;
-    float yB = uv.y + py;
+    const float4 sampleUV = float4(uv, 0.0, 0.0);
 
     float p0, p1, p2, p3, p4, p5, p6, p7, p8;
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
         p4 = GetLuma2020(saturate(origColor));
-        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
-        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
-        p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb));
-        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb));
-        p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb));
-        p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
-        p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
-        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
+        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, -1)).rgb));
+        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(0, -1)).rgb));
+        p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, -1)).rgb));
+        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, 0)).rgb));
+        p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, 0)).rgb));
+        p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, 1)).rgb));
+        p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(0, 1)).rgb));
+        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, 1)).rgb));
     }
     else
     {
         float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
         p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
-        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
-        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
+        p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, -1)).rgb), 0.0) * scrgbScale);
+        p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(0, -1)).rgb), 0.0) * scrgbScale);
+        p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, -1)).rgb), 0.0) * scrgbScale);
+        p3 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, 0)).rgb), 0.0) * scrgbScale);
+        p5 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, 0)).rgb), 0.0) * scrgbScale);
+        p6 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(-1, 1)).rgb), 0.0) * scrgbScale);
+        p7 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(0, 1)).rgb), 0.0) * scrgbScale);
+        p8 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, sampleUV, int2(1, 1)).rgb), 0.0) * scrgbScale);
     }
 
     float maxCross = max(max(p1, p7), max(p3, p5));
