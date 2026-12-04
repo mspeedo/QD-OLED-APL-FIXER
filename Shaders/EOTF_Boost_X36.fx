@@ -3900,7 +3900,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 }
 
 groupshared float HL_TileCol[(128 + APL_HL_HALO * 2) * 16];
-groupshared uint HL_TileHasBright;
 groupshared float HL_SourceKneePQ_V;
 
 [shader("compute")]
@@ -3925,14 +3924,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
     int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
 
     if (tx == 0 && ty == 0)
-    {
-        HL_TileHasBright = 0u;
         HL_SourceKneePQ_V = ComputeHighlightDetailSourceKneePQ(boostParams);
-    }
-    barrier();
-
-    float vThresh = HL_SourceKneePQ_V - 0.015;
-    bool hasBright = false;
 
     [unroll]
     for (int r = 0; r < 8; ++r)
@@ -3941,24 +3933,17 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         int hy = groupBaseY + ly;
         float v = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, min(hy, APL_HL_HEIGHT - 1))).r;
         HL_TileCol[(APL_HL_HALO + ly) * 16 + tx] = v;
-        if (hx < APL_HL_WIDTH && hy < APL_HL_HEIGHT && v >= vThresh)
-            hasBright = true;
     }
-    if (hasBright)
-        atomicOr(HL_TileHasBright, 1u);
-    barrier();
-
-    if (HL_TileHasBright != 0u)
+    // Independent halo and center writes need only one synchronization.
+    for (int h = ty; h < maxOff; h += 16)
     {
-        for (int h = ty; h < maxOff; h += 16)
-        {
-            int hyTop = max(groupBaseY - 1 - h, 0);
-            int hyBot = min(groupBaseY + 128 + h, APL_HL_HEIGHT - 1);
-            HL_TileCol[(APL_HL_HALO - 1 - h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyTop)).r;
-            HL_TileCol[(APL_HL_HALO + 128 + h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyBot)).r;
-        }
+        int hyTop = max(groupBaseY - 1 - h, 0);
+        int hyBot = min(groupBaseY + 128 + h, APL_HL_HEIGHT - 1);
+        HL_TileCol[(APL_HL_HALO - 1 - h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyTop)).r;
+        HL_TileCol[(APL_HL_HALO + 128 + h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyBot)).r;
     }
     barrier();
+    float vThresh = HL_SourceKneePQ_V - 0.015;
 
     if (hx >= APL_HL_WIDTH)
         return;
