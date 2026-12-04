@@ -1793,7 +1793,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
 }
 
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
-float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
+float SampleHighlightBasePQ(int2 pixelCoord, float origPQ, float inv2R2Log2)
 {
     float2 fh = float2(pixelCoord) * 0.5;
     float2 p0 = clamp(floor(fh), 0.0.xx, float2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
@@ -1803,8 +1803,6 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
     float2 gatherUV = (p0 + 1.0) / float2(APL_HL_WIDTH, APL_HL_HEIGHT);
     float4 s = tex2DgatherR(SamplerHLPQ_A, gatherUV);
 
-    float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
     float4 d = s - origPQ.xxxx;
     float4 bw = float4(
         (1.0 - f.x) * f.y,
@@ -1829,7 +1827,7 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 // Compute boosted luminance with edge-aware local highlight detail recovery
 // gated strictly by the analytical BT.2390 roll-off compression (1 - slope).
-float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
+float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta, float4 highlightMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
     float fullyBoostedNits = safeInputLumaNits * max(boostParams.r, 0.0);
@@ -1848,16 +1846,15 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos
     float shoulderSpan = rolloffMeta.y;
     float compressionSpan = rolloffMeta.z;
     float u = saturate((e1 - kneeStart) / shoulderSpan);
-    float shoulderPower = rolloffMeta.w;
     float oneMinusU = max(1.0 - u, 0.0);
 
     // Exact analytical derivative de2/de1 = (1 - u)^(shoulderPower - 1),
     // and (1 - u)^shoulderPower = (1 - u) * slope.
-    float slope = pow(oneMinusU, max(shoulderPower - 1.0, 0.0));
+    float slope = pow(oneMinusU, highlightMeta.y);
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
-    if (!IsHighlightDetailActive(boostParams))
+    if (highlightMeta.w < 0.5)
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
     float origPQ = NitsToPQ(safeInputLumaNits);
@@ -1867,10 +1864,10 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
     {
-        float basePQ = SampleHighlightBasePQ(pixelCoord, origPQ);
+        float basePQ = SampleHighlightBasePQ(pixelCoord, origPQ, highlightMeta.x);
         float detailPQ = clamp(origPQ - basePQ, -0.06, 0.06);
 
-        float rollOffCeilingPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
+        float rollOffCeilingPQ = highlightMeta.z;
         float ceilingPQ = max(origPQ, rollOffCeilingPQ);
         rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY * compression * detailPQ, origPQ, ceilingPQ);
     }
@@ -2010,7 +2007,7 @@ float3 HDRSaturationBuffer(float3 color)
     return LinearToPQBT2100(adjusted / 10000.0);
 }
 
-float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta)
+float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta, float4 highlightMeta)
 {
     float3 result = color;
 
@@ -2036,7 +2033,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
             }
             else
             {
-                float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord, rolloffMeta);
+                float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord, rolloffMeta, highlightMeta);
                 float colorScale = boostedLumaNits / originalLumaNits;
 
                 if (EnableColorPreservingBoostMode)
@@ -2067,7 +2064,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
         }
         else
         {
-            float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord, rolloffMeta);
+            float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, boostParams, boostedKneeNits, pixelCoord, rolloffMeta, highlightMeta);
             float colorScale = boostedLumaNits / originalLumaNits;
 
             if (EnableColorPreservingBoostMode)
@@ -4399,7 +4396,8 @@ void VS_MainPass(
     out float4 outBoostParams : TEXCOORD1,
     out float4 outMainMeta : TEXCOORD2,
     out nointerpolation float outSharpenIntensity : TEXCOORD3,
-    out nointerpolation float4 outRolloffMeta : TEXCOORD4)
+    out nointerpolation float4 outRolloffMeta : TEXCOORD4,
+    out nointerpolation float4 outHighlightMeta : TEXCOORD5)
 {
     bool shaderActive = IsShaderActiveForInputMode();
     bool boostActive = EnableEOTFBoost && shaderActive;
@@ -4460,6 +4458,8 @@ void VS_MainPass(
     float compressionSpan = max(boostParams.a, 1e-6);
     float shoulderPower = max(shoulderSpan / compressionSpan, 1.0);
     outRolloffMeta = float4(kneeStart, shoulderSpan, compressionSpan, shoulderPower);
+    float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    outHighlightMeta = float4(0.72134752 / (sigmaR * sigmaR), max(shoulderPower - 1.0, 0.0), saturate((kneeStart + compressionSpan) * boostParams.g + PQ_BLACK), IsHighlightDetailActive(boostParams) ? 1.0 : 0.0);
 
     if (!needsMainPass)
     {
@@ -4480,7 +4480,8 @@ float4 PS_MainPass(
     float4 boostParams : TEXCOORD1,
     float4 mainMeta : TEXCOORD2,
     nointerpolation float sharpenIntensity : TEXCOORD3,
-    nointerpolation float4 rolloffMeta : TEXCOORD4) : SV_Target
+    nointerpolation float4 rolloffMeta : TEXCOORD4,
+    nointerpolation float4 highlightMeta : TEXCOORD5) : SV_Target
 {
     float3 color = tex2Dlod(SamplerBackBufferPoint, float4(texcoord, 0.0, 0.0)).rgb;
     int inputMode = ResolveEffectiveAPLInputMode();
@@ -4499,7 +4500,7 @@ float4 PS_MainPass(
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
+            finalColor = ApplyBoostAndHDRSaturation(color, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta, highlightMeta);
         }
         else
         {
