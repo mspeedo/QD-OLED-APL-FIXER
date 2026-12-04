@@ -1994,6 +1994,24 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)
     return neutral.xxx + rayScale * (color - neutral.xxx);
 }
 
+float3 HDRSaturationBoostedScRGB(float3 color, float colorScale, float neutral)
+{
+    float3 boosted = color * colorScale;
+    if (HDRSaturationPercent == 100 || (boosted.r == boosted.g && boosted.g == boosted.b))
+        return boosted;
+    if (colorScale <= 0.0 || neutral <= 0.0)
+        return HDRSaturationLinearRGB(boosted, false);
+
+    // Scaling preserves the neutral ray and the relative chromaticity.
+    // Express the upper channel limit in the original RGB domain.
+    float3 rec2020 = HDRSaturationRec709ToRec2020(color);
+    float limit = (HDRSaturationLimitNits() / SIGNAL_REFERENCE_NITS) / colorScale;
+    float rayScale = HDRSaturationRayScale(rec2020, neutral, limit);
+    if (rayScale == 1.0)
+        return boosted;
+    return (neutral.xxx + rayScale * (color - neutral.xxx)) * colorScale;
+}
+
 float3 HDRSaturationBuffer(float3 color)
 {
     if (HDRSaturationPercent == 100)
@@ -2059,7 +2077,8 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
     else
     {
         float3 linearColor = color;
-        float originalLumaNits = max(GetLuma709(linearColor) * SIGNAL_REFERENCE_NITS, 0.0);
+        float neutral = GetLuma709(linearColor);
+        float originalLumaNits = max(neutral * SIGNAL_REFERENCE_NITS, 0.0);
 
         if (originalLumaNits <= 1e-6)
         {
@@ -2079,7 +2098,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste
                 colorScale = SoftLimitBoostScale(colorScale, maxHuePreservingScale, COLOR_PRESERVING_BOOST_KNEE);
             }
 
-            result = HDRSaturationBuffer(linearColor * colorScale);
+            result = HDRSaturationBoostedScRGB(linearColor, colorScale, neutral);
         }
     }
 
