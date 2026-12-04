@@ -12,6 +12,9 @@
 #include <sstream>
 #include <limits>
 #include <cassert>
+#ifdef BENCH_STREAMLINE
+#include "StreamlineRuntime.h"
+#endif
 namespace bench12 {
 using Microsoft::WRL::ComPtr;
 inline void check(HRESULT hr,const char* op){
@@ -69,8 +72,13 @@ struct Core{
     CpuHeap srv,rtv,dsv;UINT nullSRV=0,nullUAV=0;
     ComPtr<ID3D12RootSignature> graphicsRoot,computeRoot;
     std::recursive_mutex mutex;
+    float textureMipBias=-.35f;
     std::vector<std::shared_ptr<D3D12_RESOURCE_STATES>> bufferStates;
-    ~Core(){try{idle();}catch(...){}if(event)CloseHandle(event);}
+    ~Core(){try{idle();}catch(...){}
+#ifdef BENCH_STREAMLINE
+        if(activeStreamline)activeStreamline->stop();
+#endif
+        if(event)CloseHandle(event);}
     ComPtr<ID3D12Resource> resource(D3D12_HEAP_TYPE t,const D3D12_RESOURCE_DESC& d,D3D12_RESOURCE_STATES state){
         auto h=heap(t);ComPtr<ID3D12Resource> r;check(device->CreateCommittedResource(&h,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&r)),"CreateCommittedResource");return r;
     }
@@ -92,6 +100,13 @@ struct Core{
         }
         check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"D3D12CreateDevice");
         D3D12_COMMAND_QUEUE_DESC q={};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+#ifdef BENCH_STREAMLINE
+        if(activeStreamline&&activeStreamline->active()){
+            activeStreamline->registerDevice(device.Get());
+            auto proxy=activeStreamline->proxy(device.Get());
+            check(proxy->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"Streamline direct queue");
+        }else
+#endif
         check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"direct queue");queue->SetName(L"Benchmark scene and presentation");
         check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"fence");event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)throw std::runtime_error("fence event");
         for(auto& f:frames){
@@ -114,7 +129,7 @@ struct Core{
         p[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;p[2].DescriptorTable={1,&range};p[2].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC s[3]={};
         for(UINT i=0;i<3;++i){s[i].ShaderRegister=i;s[i].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;s[i].MaxLOD=D3D12_FLOAT32_MAX;s[i].MaxAnisotropy=1;s[i].ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;s[i].AddressU=s[i].AddressV=s[i].AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;}
-        s[0].Filter=D3D12_FILTER_ANISOTROPIC;s[0].MaxAnisotropy=16;s[0].MipLODBias=-.35f;s[0].AddressU=s[0].AddressV=s[0].AddressW=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        s[0].Filter=D3D12_FILTER_ANISOTROPIC;s[0].MaxAnisotropy=16;s[0].MipLODBias=textureMipBias;s[0].AddressU=s[0].AddressV=s[0].AddressW=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         s[1].Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s[2].Filter=D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;s[2].ComparisonFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;s[2].AddressU=s[2].AddressV=s[2].AddressW=D3D12_TEXTURE_ADDRESS_MODE_BORDER;s[2].BorderColor=D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
         auto create=[&](D3D12_ROOT_SIGNATURE_DESC& d,ComPtr<ID3D12RootSignature>& out){
@@ -364,7 +379,12 @@ struct Swapchain:Ref{
     ComPtr<IDXGISwapChain3> native;ComPtr<Context> context;std::array<ComPtr<Texture>,2> buffers;DXGI_SWAP_CHAIN_DESC1 desc={};
     ~Swapchain(){try{if(context){context->clearBindings();context->core->idle();}}catch(...){}}
     HRESULT init(IDXGIFactory2* f,Context* c,HWND wnd,const DXGI_SWAP_CHAIN_DESC1& d){
-        context=c;desc=d;ComPtr<IDXGISwapChain1> sc;HRESULT hr=f->CreateSwapChainForHwnd(c->core->queue.Get(),wnd,&d,nullptr,nullptr,&sc);if(FAILED(hr))return hr;hr=sc.As(&native);if(FAILED(hr))return hr;return rebuild();
+        context=c;desc=d;ComPtr<IDXGISwapChain1> sc;
+#ifdef BENCH_STREAMLINE
+        ComPtr<IDXGIFactory2> proxy;
+        if(activeStreamline&&activeStreamline->active()){proxy=activeStreamline->proxy(f);f=proxy.Get();}
+#endif
+        HRESULT hr=f->CreateSwapChainForHwnd(c->core->queue.Get(),wnd,&d,nullptr,nullptr,&sc);if(FAILED(hr))return hr;hr=sc.As(&native);if(FAILED(hr))return hr;return rebuild();
     }
     HRESULT rebuild(){
         native->GetDesc1(&desc);if(desc.BufferCount!=2)return E_FAIL;

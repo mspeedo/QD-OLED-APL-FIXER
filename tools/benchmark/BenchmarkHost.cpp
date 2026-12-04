@@ -368,6 +368,8 @@ static Vec3 TerrainNormalCPU(float x, float z)
 struct HostConfig
 {
     std::string mode = "pq";
+    std::string dlss="off";
+    uint32_t framegen=1;
     std::string camera = "static";
     std::string lighting = "daylight";
     int width = 0;
@@ -3756,6 +3758,16 @@ static HostConfig ParseArgs(int argc, char **argv)
             else if (std::strcmp(value,"256")==0) cfg.ssaaSamples=256;
             else { std::fprintf(stderr,"--ssaa-samples must be 16, 64 or 256.\n"); std::exit(EXIT_FAILURE); }
         }
+        else if (std::strcmp(argv[i], "--dlss") == 0) {
+            if(i+1>=argc)throw std::runtime_error("--dlss requires off/dlaa/quality/balanced/performance/ultraperformance");
+            cfg.dlss=argv[++i];
+            if(cfg.dlss!="off"&&cfg.dlss!="dlaa"&&cfg.dlss!="quality"&&cfg.dlss!="balanced"&&cfg.dlss!="performance"&&cfg.dlss!="ultraperformance")throw std::runtime_error("Invalid DLSS mode");
+        }
+        else if (std::strcmp(argv[i], "--framegen") == 0) {
+            if(i+1>=argc)throw std::runtime_error("--framegen requires 1 (off), 2, 3, 4, 5 or 6");
+            std::string n=argv[++i];if(n.size()!=1||n[0]<'1'||n[0]>'6')throw std::runtime_error("Invalid FG multiplier");
+            cfg.framegen=uint32_t(n[0]-'0');
+        }
         else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc)     cfg.mode = argv[++i];
         else if (std::strcmp(argv[i], "--camera") == 0 && i + 1 < argc)   cfg.camera = argv[++i];
         else if (std::strcmp(argv[i], "--lighting") == 0 && i + 1 < argc) cfg.lighting = argv[++i];
@@ -4071,9 +4083,6 @@ static int RunBenchmark(int argc, char **argv)
         if(std::strcmp(argv[i],"--image")==0||std::strcmp(argv[i],"--image-folder")==0||std::strcmp(argv[i],"--check-replay")==0){
             std::fprintf(stderr,"Native D3D12 scene preview: image replay remains available in BenchmarkHost11.exe.\n");return 70;
         }
-        if(std::strcmp(argv[i],"--dlss")==0||std::strcmp(argv[i],"--framegen")==0){
-            std::fprintf(stderr,"Streamline integration is not yet available in this build. No emulated DLSS or frame generation.\n");return 70;
-        }
     }
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
@@ -4135,6 +4144,23 @@ static int RunBenchmark(int argc, char **argv)
     }
 
     HostConfig cfg = ParseArgs(argc, argv);
+    const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
+#ifndef BENCH_STREAMLINE
+    if(useSL)throw std::runtime_error("DLSS/FG require BenchmarkHost12.exe built with Streamline");
+#else
+    bench12::Streamline streamline;
+    struct SLGuard { ~SLGuard(){bench12::activeStreamline=nullptr;} } slGuard;
+    if(useSL){
+        if(cfg.referenceTest||cfg.benchMode||cfg.patterns||cfg.freezeAnimation||cfg.hdrStats)
+            throw std::runtime_error("DLSS/FG preview uses fixed-resolution interactive landscape, not reference/auto/pattern/freeze/HDR-stat modes");
+        if(cfg.mode!="pq"&&cfg.mode!="scrgb")throw std::runtime_error("DLSS preview requires HDR");
+        if(useFG&&cfg.mode!="pq")throw std::runtime_error("DLSS-G requires PQ HDR10 (scRGB unsupported)");
+        streamline.start(cfg.dlss,cfg.framegen,cfg.width,cfg.height);
+        bench12::activeStreamline=&streamline;
+        sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
+        if(useSR)cfg.enableTaa=true;
+    }
+#endif
     if (cfg.mode != "sdr") std::printf("[BenchmarkHost] HDR peak: %.1f nits\n", cfg.peakNits);
     BenchSceneSync sceneSync;
     LONG sceneEpoch=0;
@@ -4153,7 +4179,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE", cfg.referenceTest ? "1" : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
-    inspection_zoom::Start(!cfg.benchMode);
+    inspection_zoom::Start(!cfg.benchMode&&!useSL);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
@@ -4162,7 +4188,7 @@ static int RunBenchmark(int argc, char **argv)
     wc.lpszClassName = L"QDOLEDShaderBenchHost";
     RegisterClassExW(&wc);
 
-    DWORD winStyle = (cfg.benchMode || cfg.referenceTest) ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    DWORD winStyle = (cfg.benchMode || cfg.referenceTest || useSL) ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     RECT rect = { 0, 0, cfg.width, cfg.height };
     AdjustWindowRect(&rect, winStyle, FALSE);
     int winW = rect.right - rect.left, winH = rect.bottom - rect.top;
@@ -4176,7 +4202,7 @@ static int RunBenchmark(int argc, char **argv)
     if (!hwnd) return 1;
 
     WindowState winState;
-    winState.benchMode    = cfg.benchMode;
+    winState.benchMode    = cfg.benchMode || useSL; // fixed output and no runtime scene toggles in temporal preview
     winState.referenceTest = cfg.referenceTest;
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
@@ -4220,7 +4246,7 @@ static int RunBenchmark(int argc, char **argv)
     if (cfg.mode == "scrgb")    { bbFormat = DXGI_FORMAT_R16G16B16A16_FLOAT; colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709; modeId = 1; }
     else if (cfg.mode == "sdr") { bbFormat = DXGI_FORMAT_R8G8B8A8_UNORM;     colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; modeId = 0; }
 
-    UINT scFlags = (cfg.benchMode && allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    UINT scFlags = ((cfg.benchMode || useSL) && allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     DXGI_SWAP_CHAIN_DESC1 scDesc = {};
     scDesc.Width = static_cast<UINT>(cfg.width); scDesc.Height = static_cast<UINT>(cfg.height);
     scDesc.Format = bbFormat; scDesc.SampleDesc.Count = 1;
@@ -4246,7 +4272,7 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     {
         HRESULT hr=swapChain3->SetColorSpace1(colorSpace);
-        if (cfg.referenceTest && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
+        if ((cfg.referenceTest||useSL) && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
     }
     else if (cfg.referenceTest) return 60;
 
@@ -4499,6 +4525,19 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3D11DepthStencilView> depthDsv, depthDsvRO;
 
     UINT curW = static_cast<UINT>(cfg.width), curH = static_cast<UINT>(cfg.height);
+    const UINT displayW=curW,displayH=curH;
+#ifdef BENCH_STREAMLINE
+    if(useSL){
+        streamline.configure(curW,curH);
+        if(useSR){
+            context->core->textureMipBias=-.35f+std::log2(float(curW)/float(displayW));
+            context->core->roots();
+        }
+    }
+#endif
+    ComPtr<ID3D11Texture2D> motionTex,slDepthTex;
+    ComPtr<ID3D11RenderTargetView> motionRtv,slDepthRtv;
+    ComPtr<ID3D11ShaderResourceView> motionSrv,slDepthSrv;
     bool resetTaaHistory = true;
 
     // Exact interactive pause: store the native swap-chain pixels BEFORE
@@ -4512,11 +4551,11 @@ static int RunBenchmark(int argc, char **argv)
     // with the stationary 0.11 TAA blend (before history clipping).
     unsigned freezeTaaWarmup = 0;
 
-    auto createTarget = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s) -> bool {
+    auto createTarget = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11RenderTargetView> &r, ComPtr<ID3D11ShaderResourceView> &s, UINT extraBind=0) -> bool {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = std::max(1u, w); td.Height = std::max(1u, h); td.MipLevels = 1; td.ArraySize = 1;
         td.Format = fmt; td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | extraBind;
         if (FAILED(device->CreateTexture2D(&td, nullptr, &t))) return false;
         if (FAILED(device->CreateRenderTargetView(t.Get(), nullptr, &r))) return false;
         if (FAILED(device->CreateShaderResourceView(t.Get(), nullptr, &s))) return false;
@@ -4541,10 +4580,16 @@ static int RunBenchmark(int argc, char **argv)
         if (!createTarget(w, h, DXGI_FORMAT_R16G16_FLOAT,       aoTex[0],   aoRtv[0],   aoSrv[0]))   return false;
         if (!createTarget(w, h, DXGI_FORMAT_R16G16_FLOAT,       aoTex[1],   aoRtv[1],   aoSrv[1]))   return false;
         if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, sceneTex,   sceneRtv,   sceneSrv))   return false;
-        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[0],  taaRtv[0],  taaSrv[0]))  return false;
-        if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[1],  taaRtv[1],  taaSrv[1]))  return false;
-        if (!createTarget(w / 4, h / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, bloomTex[0], bloomRtv[0], bloomSrv[0])) return false;
-        if (!createTarget(w / 4, h / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, bloomTex[1], bloomRtv[1], bloomSrv[1])) return false;
+        const UINT ow=useSL?displayW:w,oh=useSL?displayH:h;
+        const UINT uav=useSR?D3D11_BIND_UNORDERED_ACCESS:0;
+        if (!createTarget(ow, oh, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[0],taaRtv[0],taaSrv[0],uav))return false;
+        if (!createTarget(ow, oh, DXGI_FORMAT_R16G16B16A16_FLOAT, taaTex[1],taaRtv[1],taaSrv[1],uav))return false;
+        if (!createTarget(ow/4,oh/4,DXGI_FORMAT_R16G16B16A16_FLOAT,bloomTex[0],bloomRtv[0],bloomSrv[0]))return false;
+        if (!createTarget(ow/4,oh/4,DXGI_FORMAT_R16G16B16A16_FLOAT,bloomTex[1],bloomRtv[1],bloomSrv[1]))return false;
+        if(useSL){
+            if(!createTarget(w,h,DXGI_FORMAT_R16G16_FLOAT,motionTex,motionRtv,motionSrv))return false;
+            if(!createTarget(w,h,DXGI_FORMAT_R32_FLOAT,slDepthTex,slDepthRtv,slDepthSrv))return false;
+        }
 
         D3D11_TEXTURE2D_DESC dd = {};
         dd.Width = w; dd.Height = h; dd.MipLevels = 1; dd.ArraySize = 1;
@@ -4660,6 +4705,11 @@ static int RunBenchmark(int argc, char **argv)
         bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
         bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if(useSL){
+            bd.IndependentBlendEnable=TRUE;
+            bd.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+            bd.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        }
         device->CreateBlendState(&bd, &bsAlpha);
     }
 
@@ -4681,7 +4731,7 @@ static int RunBenchmark(int argc, char **argv)
 
     const double ticksPerFrame = (cfg.fpsLimit > 0) ? (static_cast<double>(qpcFreq.QuadPart) / cfg.fpsLimit) : 0.0;
     const double benchDt = 1.0 / static_cast<double>(cfg.fpsLimit > 0 ? cfg.fpsLimit : 120);
-    double animTimeSec = 0.0;
+    double animTimeSec = 0.0,prevAnimTimeSec=0.0;
     Mat4 prevViewProjNoJit = {};
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     bool lastBalloons = winState.enableBalloons;
@@ -4723,6 +4773,9 @@ static int RunBenchmark(int argc, char **argv)
             DispatchMessageW(&msg);
         }
         if (!running) break;
+#ifdef BENCH_STREAMLINE
+        if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);resetTaaHistory=true;Sleep(20);continue;}
+#endif
 
 #ifdef BENCH_NATIVE_D3D12
         // Flip-model swap chains rotate actual resources, unlike D3D11's
@@ -4866,7 +4919,7 @@ static int RunBenchmark(int argc, char **argv)
             if (winState.cameraMode   != lastCameraMode)   { lastCameraMode   = winState.cameraMode;   resetTaaHistory = true; }
         }
 
-        if (!cfg.benchMode && !cfg.referenceTest && winState.needsResize && !IsIconic(hwnd))
+        if (!useSL && !cfg.benchMode && !cfg.referenceTest && winState.needsResize && !IsIconic(hwnd))
         {
             winState.needsResize = false;
             // WM_SIZE is also sent on restore, even for an unchanged client
@@ -4939,13 +4992,16 @@ static int RunBenchmark(int argc, char **argv)
             sceneSync.Publish(sceneEpoch,static_cast<LONG>(frameCount));
         }
 
+#ifdef BENCH_STREAMLINE
+        if(useSL)streamline.begin();
+#endif
         LARGE_INTEGER curQpc = {};
         QueryPerformanceCounter(&curQpc);
         double realDt = std::min(0.1, std::max(0.0, static_cast<double>(curQpc.QuadPart - prevFrameTime.QuadPart) / qpcFreq.QuadPart));
         prevFrameTime = curQpc;
         if (!winState.paused)
         {
-            if (cfg.benchMode) animTimeSec = static_cast<double>(frameCount) * benchDt;
+            if (cfg.benchMode || useSL) animTimeSec = static_cast<double>(frameCount) * benchDt;
             else animTimeSec += realDt;
         }
         if (lastTaaEnabled != winState.enableTaa)
@@ -5041,6 +5097,7 @@ static int RunBenchmark(int argc, char **argv)
         fcb.prevViewProjNoJit = prevViewProjNoJit;
         fcb.lightViewProjNear = lightVPNear;
         fcb.lightViewProjFar  = lightVPFar;
+        fcb.temporalParams[0]=float(resetTaaHistory?animTimeSec:prevAnimTimeSec);
         fcb.camPos[0] = eye.x; fcb.camPos[1] = eye.y; fcb.camPos[2] = eye.z; fcb.camPos[3] = static_cast<float>(animTimeSec);
         fcb.sunDir[0] = sunDir.x; fcb.sunDir[1] = sunDir.y; fcb.sunDir[2] = sunDir.z; fcb.sunDir[3] = static_cast<float>(winState.lightingMode);
         fcb.sunColorNits[0] = sunCol.x; fcb.sunColorNits[1] = sunCol.y; fcb.sunColorNits[2] = sunCol.z; fcb.sunColorNits[3] = static_cast<float>(modeId);
@@ -5060,6 +5117,27 @@ static int RunBenchmark(int argc, char **argv)
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
         fcb.testParams[2] = winState.enableBalloons ? 1.0f : 0.0f;
         if (refAccumulating) fcb.testParams[3]=1.0f/float(cfg.ssaaSamples);
+#ifdef BENCH_STREAMLINE
+        if(useSL){
+            auto mat=[](const Mat4& m){sl::float4x4 out;for(unsigned i=0;i<4;i++)out[i]=sl::float4(m.m[i][0],m.m[i][1],m.m[i][2],m.m[i][3]);return out;};
+            sl::Constants c{};
+            c.cameraViewToClip=mat(projNoJit);c.clipToCameraView=mat(InvertMat4(projNoJit));
+            const Mat4 clipPrev=MulMat(InvertMat4(vpNoJit),prevViewProjNoJit);
+            c.clipToPrevClip=mat(clipPrev);c.prevClipToClip=mat(InvertMat4(clipPrev));
+            c.jitterOffset={jitX*curW*.5f,-jitY*curH*.5f};c.mvecScale={1,1};c.cameraPinholeOffset={0,0};
+            c.cameraPos={eye.x,eye.y,eye.z};
+            c.cameraRight={view.m[0][0],view.m[1][0],view.m[2][0]};
+            c.cameraUp={view.m[0][1],view.m[1][1],view.m[2][1]};
+            c.cameraFwd={view.m[0][2],view.m[1][2],view.m[2][2]};
+            c.cameraNear=zn;c.cameraFar=zf;c.cameraFOV=cameraFovY;c.cameraAspectRatio=aspect;
+            c.depthInverted=sl::Boolean::eFalse;c.cameraMotionIncluded=sl::Boolean::eTrue;
+            c.motionVectors3D=sl::Boolean::eFalse;c.motionVectorsJittered=sl::Boolean::eFalse;
+            c.reset=resetTaaHistory?sl::Boolean::eTrue:sl::Boolean::eFalse;
+            streamline.constants(c);
+            streamline.marker(sl::PCLMarker::eSimulationEnd);
+            streamline.marker(sl::PCLMarker::eRenderSubmitStart);
+        }
+#endif
         uploadCB(fcb);
 
         // Always draw the complete high-quality instance populations.
@@ -5240,11 +5318,12 @@ static int RunBenchmark(int argc, char **argv)
         // --- PASS 2: Main High-Res Opaque MRT (DirectLit + AmbientLit + Depth) ---
         D3D11_VIEWPORT vpMain = { 0.0f, 0.0f, (float)curW, (float)curH, 0.0f, 1.0f };
         context->RSSetViewports(1, &vpMain);
-        ID3D11RenderTargetView *mrt[2] = { directRtv.Get(), ambientRtv.Get() };
-        context->OMSetRenderTargets(2, mrt, depthDsv.Get());
+        ID3D11RenderTargetView *mrt[4] = { directRtv.Get(), ambientRtv.Get(),motionRtv.Get(),slDepthRtv.Get() };
+        context->OMSetRenderTargets(useSL?4:2, mrt, depthDsv.Get());
         const float clearZero[4] = { 0, 0, 0, 0 };
         context->ClearRenderTargetView(directRtv.Get(), clearZero);
         context->ClearRenderTargetView(ambientRtv.Get(), clearZero);
+        if(useSL){const float one[4]={1,1,1,1};context->ClearRenderTargetView(motionRtv.Get(),clearZero);context->ClearRenderTargetView(slDepthRtv.Get(),one);}
         context->ClearDepthStencilView(depthDsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
         ID3D11ShaderResourceView *sceneSrvs[14] = {
@@ -5342,7 +5421,8 @@ static int RunBenchmark(int argc, char **argv)
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
         // --- PASS 2e: Sky Dome + Volumetric Clouds ---
-        context->OMSetRenderTargets(1, scOut, depthDsvRO.Get());
+        ID3D11RenderTargetView *skyOut[3]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+        context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
         context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
         context->VSSetShader(vsSky.Get(), nullptr, 0);
         context->PSSetShader(psSky.Get(), nullptr, 0);
@@ -5370,6 +5450,24 @@ static int RunBenchmark(int argc, char **argv)
         context->PSSetShaderResources(0, 15, nullSrvs);
 
         int taaReadIdx = 1 - taaWriteIdx;
+#ifdef BENCH_STREAMLINE
+        if(useSL){
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            auto& core=*context->core;
+            motionTex->barrier(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            slDepthTex->barrier(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            if(useSR){
+                sceneTex->barrier(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                taaTex[taaWriteIdx]->barrier(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            streamline.temporal(core.list.Get(),slDepthTex->native.Get(),slDepthTex->state,motionTex->native.Get(),motionTex->state,
+                sceneTex->native.Get(),sceneTex->state,taaTex[taaWriteIdx]->native.Get(),taaTex[taaWriteIdx]->state,curW,curH);
+            // SL owns temporary compute state; restore our shader-visible heap.
+            ID3D12DescriptorHeap* heaps[]={core.current().shaderHeap.Get()};core.list->SetDescriptorHeaps(1,heaps);
+            if(useSR){D3D12_RESOURCE_BARRIER u={};u.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;u.UAV.pResource=taaTex[taaWriteIdx]->native.Get();core.list->ResourceBarrier(1,&u);}
+        }
+#endif
+        if(!useSR){
         ID3D11RenderTargetView *taaOut[1] = { taaRtv[taaWriteIdx].Get() };
         context->OMSetRenderTargets(1, taaOut, nullptr);
         ID3D11ShaderResourceView *taaIn[3] = { sceneSrv.Get(), taaSrv[taaReadIdx].Get(), depthSrv.Get() };
@@ -5378,6 +5476,8 @@ static int RunBenchmark(int argc, char **argv)
         context->PSSetShader(psTaa.Get(), nullptr, 0);
         context->Draw(3, 0);
         context->PSSetShaderResources(0, 3, nullSrvs);
+        }
+        if(useSL){fcb.screenParams[0]=float(displayW);fcb.screenParams[1]=float(displayH);fcb.screenParams[2]=1.0f/displayW;fcb.screenParams[3]=1.0f/displayH;uploadCB(fcb);}
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TAA);
         if (refAccumulating)
@@ -5391,10 +5491,11 @@ static int RunBenchmark(int argc, char **argv)
             context->Draw(3,0);
             context->PSSetShaderResources(0,2,nullSrvs);
         }
+        const UINT outW=useSL?displayW:curW,outH=useSL?displayH:curH;
         // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Sun Shafts ---
         if (winState.enableBloom)
         {
-            D3D11_VIEWPORT vpBl = { 0.0f, 0.0f, (float)std::max(1u, curW / 4), (float)std::max(1u, curH / 4), 0.0f, 1.0f };
+            D3D11_VIEWPORT vpBl = { 0.0f, 0.0f, (float)std::max(1u, outW / 4), (float)std::max(1u, outH / 4), 0.0f, 1.0f };
             context->RSSetViewports(1, &vpBl);
 
             ID3D11RenderTargetView *b0[1] = { bloomRtv[0].Get() };
@@ -5405,7 +5506,7 @@ static int RunBenchmark(int argc, char **argv)
             context->Draw(3, 0);
             context->PSSetShaderResources(0, 3, nullSrvs);
 
-            fcb.jitterParams[0] = 4.0f / static_cast<float>(curW); fcb.jitterParams[1] = 0.0f;
+            fcb.jitterParams[0] = 4.0f / static_cast<float>(outW); fcb.jitterParams[1] = 0.0f;
             uploadCB(fcb);
             ID3D11RenderTargetView *b1[1] = { bloomRtv[1].Get() };
             ID3D11ShaderResourceView *b0s[1] = { bloomSrv[0].Get() };
@@ -5415,7 +5516,7 @@ static int RunBenchmark(int argc, char **argv)
             context->Draw(3, 0);
             context->PSSetShaderResources(0, 1, nullSrvs);
 
-            fcb.jitterParams[0] = 0.0f; fcb.jitterParams[1] = 4.0f / static_cast<float>(curH);
+            fcb.jitterParams[0] = 0.0f; fcb.jitterParams[1] = 4.0f / static_cast<float>(outH);
             uploadCB(fcb);
             ID3D11ShaderResourceView *b1s[1] = { bloomSrv[1].Get() };
             context->OMSetRenderTargets(1, b0, nullptr);
@@ -5426,7 +5527,8 @@ static int RunBenchmark(int argc, char **argv)
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Bloom);
         // --- PASS 5: Final PQ / scRGB / ACES SDR Present ---
-        context->RSSetViewports(1, &vpMain);
+        D3D11_VIEWPORT vpOutput={0,0,float(outW),float(outH),0,1};
+        context->RSSetViewports(1, &vpOutput);
         ID3D11RenderTargetView *bbOut[1] = { bbRtv.Get() };
         context->OMSetRenderTargets(1, bbOut, nullptr);
         ID3D11ShaderResourceView *presIn[2] = { taaSrv[taaWriteIdx].Get(), bloomSrv[0].Get() };
@@ -5612,10 +5714,21 @@ static int RunBenchmark(int argc, char **argv)
         }
         else if(gpuWindow)ShowWindow(gpuWindow,SW_HIDE);
 
-        UINT presentFlags = (cfg.benchMode && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        UINT presentFlags = ((cfg.benchMode||useSL) && allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+#ifdef BENCH_STREAMLINE
+        if(useSL){
+            streamline.enableFG(useFG&&!resetTaaHistory);
+            streamline.marker(sl::PCLMarker::eRenderSubmitEnd);
+            streamline.marker(sl::PCLMarker::ePresentStart);
+        }
+#endif
         swapChain1->Present(0, presentFlags);
+#ifdef BENCH_STREAMLINE
+        if(useSL){streamline.marker(sl::PCLMarker::ePresentEnd);streamline.afterPresent();}
+#endif
 
         prevViewProjNoJit = vpNoJit;
+        prevAnimTimeSec=animTimeSec;
         resetTaaHistory = false;
         taaWriteIdx = 1 - taaWriteIdx;
         ++frameCount;
@@ -5638,6 +5751,9 @@ static int RunBenchmark(int argc, char **argv)
 
 #ifdef BENCH_NATIVE_D3D12
     context->core->idle();
+#ifdef BENCH_STREAMLINE
+    if(useSL){streamline.stop();bench12::activeStreamline=nullptr;}
+#endif
 #endif
     if (cfg.fpsLimit > 0) timeEndPeriod(1);
     if(statsWindow)DestroyWindow(statsWindow);

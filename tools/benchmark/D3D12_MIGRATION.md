@@ -1,23 +1,24 @@
-# Native D3D12 migration — phase 1
+# Native D3D12 and NVIDIA Streamline preview
 
-This branch builds BenchmarkHost12.exe from the SAME landscape, mesh generation, material shader, TAA, shadows, HDR mapping, post-processing and camera source as BenchmarkHost.exe. Its scene renderer uses real ID3D12Device, command lists, a direct queue, PSOs, root signatures, descriptor heaps, explicit transitions and fence-managed resource lifetimes. D3D11 descriptions remain in the common scene code only as legacy data structs. There is no D3D11On12 translation.
+The native renderer shares the original landscape geometry, textures, animation, lighting and post-processing. It uses D3D12 command lists, PSOs, resource states and GPU timestamps, not D3D11On12. The legacy D3D11 executable remains available while native GPU parity is evaluated.
 
-The original D3D11 BenchmarkHost.exe and BenchmarkHost11.exe remain the default and reference until native execution and visual parity are verified. D3D12 image replay and D3D12-specific add-on capture/inspection zoom are not migrated yet. Native HDR reference input saving and scene timestamps have been ported, but need live validation. GPU marker ranges are enabled for native host diagnostic runs. Existing shader benchmarking scripts are unchanged.
+## Build and first run
 
-Run BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 120 or --mode scrgb. Use full-add-on ReShade in the same folder and load through Nsight GPU Trace (D3D12). Confirm HDR output and scene appearance before relying on timings.
+The Windows workflow builds BenchmarkHost12.exe with Streamline v2.14.16 headers. SDK binaries are not redistributed. From the extracted benchmark directory run:
+```powershell
+powershell -NoProfile -File .\Install-Streamline.ps1
+```
+This downloads the official SDK release, verifies SHA-256, and copies its production runtime to Streamline/. The executable additionally checks the interposer's NVIDIA signature. No runtime is loaded when DLSS and FG are off. If install selection fails, consult the official SDK archive rather than copying random game DLLs.
 
-## NVIDIA Streamline integration (next phase)
+```cmd
+BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera pan --fps 60
+BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera pan --fps 60 --dlss quality
+BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --camera pan --fps 60 --dlss quality --framegen 2
+```
 
-Real DLSS SR + DLSS Frame Generation + Reflex require the signed Streamline SDK runtime (NVIDIA Developer download). DLLs are no longer in the public Git repository. Do not copy game DLLs or use an unverified download. Official: https://developer.nvidia.com/rtx/streamline/get-started
+The feature flags are opt-in. DLSS modes: off, dlaa, quality, balanced, performance, ultraperformance. FG takes the requested multiplier (1=off), subject to SDK capability, driver, hardware, OS and HDR format. Unsupported features fail explicitly; no imitation or forced unsupported multiplier. FG uses PQ HDR10; scRGB is not supported by this FG path. Enable Windows HDR and Hardware-accelerated GPU scheduling for FG. SDK queried internal rendering resolution, unjittered camera matrices, jitter and dense motion/depth MRTs feed DLSS. Animated vegetation previous positions are evaluated at the prior frame time; water uses surface depth and geometry motion; sky uses camera reprojection (clouds, balloons, specular/refraction animation are not fully represented). DLSS output precedes bloom and the original HDR conversion. Frame Generation operates at Streamline Present, with Reflex and PCL markers. No HUD-less/UI separation is necessary for the initial no-HUD scene; close ReShade overlay for FG tests.
 
-Requirements:
-- Use SDK header/runtime versions from the same package and manual hook integration. Initialize Streamline before DXGI/D3D12. Register native device, handle proxy swapchain creation/recreation, correct shutdown, feature support, and errors.
-- Separate render and display dimensions. Render scene and depth at selected internal resolution; DLSS SR consumes linear HDR input before final output encoding, produces full-resolution linear HDR for bloom/present. Keep native/TAA fallback; actual feature status must be exposed.
-- Supply actual depth and current-to-previous motion vectors (camera, wind, object motion, sky and water as appropriate), jitter conventions and reset flags, camera matrices and frame tokens. Never use static zero vectors as a purported general integration.
-- Tag HUD-less color/depth/motion, optional UI and required lifetimes; set common constants; integrate Reflex marker/sleep sequence; evaluate DLSS SR on native command list; use Streamline FG present path.
-- Test supported FG multipliers with slIsFeatureSupported and actual DLSS-G state; RTX 4080 normally supports 2x FG, not native 4x MFG. Do not pretend unsupported multipliers are working.
-- Inspect ordering of ReShade and Streamline's Present hook; determine whether X36 runs before FG (rendered frames only) or after FG (generated frames too). Validate shader motion history/rolling APL on the actual path. Report rendered FPS, displayed FPS and X36 execution count separately.
-- Verify Nsight captures with NVIDIA counters; benchmark without profiler overhead for acceptance.
-- No fake DLSS or synthetic FG. The phase-1 binary explicitly refuses --dlss/--framegen. CI can validate WARP resource and draw behavior but cannot validate hardware features without RTX hardware and SDK runtime.
+**Experimental and not hardware-validated:** CI can compile and exercise WARP HDR rendering and motion shader variants, not execute NVIDIA DLSS or FG. The initial temporal preview is fixed-resolution with deterministic scene time, keyboard scene toggles disabled and separate SDK-reported presented/rendered FPS. Existing automated sweep, reference, exact-pause, image-replay, HDR-stat and resize features remain available in the legacy/native non-SL paths as documented. ReShade/Streamline interposer ordering, whether X36 runs on generated frames, visual temporal quality, GPU feature status and actual displayed FPS require physical RTX testing. Native D3D12 reference capture/replay/inspection zoom still need feature-parity validation. Do not compare Nsight captures with uninstrumented timing as if equivalent.
 
-Reference: https://github.com/NVIDIA-RTX/Streamline/tree/main/docs
+SDK: https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16
+Manual hooking: https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideManualHooking.md

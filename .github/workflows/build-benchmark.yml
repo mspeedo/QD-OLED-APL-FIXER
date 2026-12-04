@@ -22,6 +22,7 @@ jobs:
         run: |
           git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git _deps/reshade
           git clone --depth 1 --branch slim https://github.com/crosire/reshade-shaders.git _deps/reshade-shaders
+          git clone --depth 1 --branch v2.14.16 https://github.com/NVIDIA-RTX/Streamline.git _deps/streamline
 
       - name: Setup MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
@@ -39,7 +40,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
           copy /Y dist\BenchmarkHost.exe dist\BenchmarkHost11.exe
-          cl /nologo /O2 /EHsc /W3 /std:c++17 /DBENCH_NATIVE_D3D12 /Fe:dist\BenchmarkHost12.exe tools\benchmark\BenchmarkHost.cpp d3d12.lib d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
+          cl /nologo /O2 /EHsc /W3 /std:c++17 /DBENCH_NATIVE_D3D12 /DBENCH_STREAMLINE /I _deps\streamline\include /Fe:dist\BenchmarkHost12.exe tools\benchmark\BenchmarkHost.cpp d3d12.lib d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
           dist\BenchmarkHost12.exe --check-native12
           if errorlevel 1 exit /b 1
@@ -85,6 +86,7 @@ jobs:
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\
           Copy-Item tools\benchmark\D3D12_MIGRATION.md dist\
+          Copy-Item tools\benchmark\Install-Streamline.ps1 dist\
           Copy-Item tools\benchmark\analyze_reference.py dist\
           Copy-Item tools\benchmark\requirements-reference.txt dist\
           Copy-Item tools\benchmark\run_reference.bat dist\
