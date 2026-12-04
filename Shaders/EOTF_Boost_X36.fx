@@ -3577,10 +3577,12 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                 int r1 = rowBase + 4;
                 int r2 = rowBase + 8;
                 int r3 = rowBase + 12;
-                bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r0] != 0u);
-                bool v1 = (r1 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r1] != 0u);
-                bool v2 = (r2 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r2] != 0u);
-                bool v3 = (r3 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r3] != 0u);
+                // ReShade FX logical AND does not short-circuit. Clamp every
+                // shared-memory index, while rejecting out-of-range rows as before.
+                bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r0, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
+                bool v1 = (r1 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r1, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
+                bool v2 = (r2 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r2, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
+                bool v3 = (r3 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r3, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
 
                 if (v0 && v1 && v2 && v3)
                 {
