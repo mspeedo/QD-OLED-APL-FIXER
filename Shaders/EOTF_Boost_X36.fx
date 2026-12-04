@@ -4180,8 +4180,10 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     float checkerMask = 1.0 - 0.96 * isChecker;
 
     // 4. Barten mesopic shadow weight (compensates for steeper PQ dlnL/dPQ in dark shadows)
-    float intenIn         = min(sharpenIntensity, 2.5);
-    float intenOv         = sharpenIntensity / (1.0 + 0.14 * sharpenIntensity);
+    //    Slider calibrated (0.54x) so Intensity = 1.0 matches main @ 1.0 (+1.11 Barten SQRI JND).
+    float scaledI         = sharpenIntensity * 0.54;
+    float intenIn         = min(scaledI, 2.5);
+    float intenOv         = scaledI / (1.0 + 0.14 * scaledI);
     float shadowW         = 1.0 - smoothstep(0.15, 0.35, G2);
     float shadowNoiseGate = 1.0 - shadowW * (1.0 - smoothstep(0.018, 0.046, r3));
     float effInI          = min(intenIn, 1.0) + max(intenIn - 1.0, 0.0) * (1.0 - 0.75 * shadowW);

@@ -347,11 +347,11 @@ def sharpen_hvs_diamond13(img: ImgRGB, intensity: float) -> ImgRGB:
     out: ImgRGB = [[(0.0, 0.0, 0.0)] * W for _ in range(H)]
 
     # Intensity curves:
-    # - In-bounds deblurring & out-of-bounds ridge/trough recovery both scale cleanly across
-    #   I = 0.5 -> 1.0 -> 1.5 -> 2.0 so Motion Boost and the intensity slider deliver genuine
-    #   perceptual headroom without saturating early at I = 0.5-1.0.
-    inten_in = min(intensity, 2.5)
-    inten_ov = intensity / (1.0 + 0.14 * intensity)
+    # - Calibrated (0.54x) so I = 1.0 matches main_fast9 @ 1.0 (+1.11 Barten SQRI JND),
+    #   with smooth 1.38x / 1.70x scaling headroom across I = 1.5 (Motion Boost) & I = 2.0.
+    scaled_i = intensity * 0.54
+    inten_in = min(scaled_i, 2.5)
+    inten_ov = scaled_i / (1.0 + 0.14 * scaled_i)
 
     for y in range(H):
         ym2 = y - 2 if y >= 2 else 0

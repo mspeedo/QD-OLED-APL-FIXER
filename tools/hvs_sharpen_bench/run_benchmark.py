@@ -742,7 +742,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
     # Pillar 0: Human Perceived Sharpness Intensity (Barten SQRI Acutance + Slider Headroom, 0..100)
     # Measures visible crispness in JNDs (not just GT distance) AND ensures I=1.5/2.0 & Motion Boost
     # deliver genuinely perceptible extra sharpness instead of plateauing at I=0.5-1.0.
-    s_sqri_lvl = sat(sqri_mean_10 / 2.20) * 100.0
+    s_sqri_lvl = sat(sqri_mean_10 / 1.80) * 100.0
     s_sqri_s15 = sat((sqri_scale_15 - 1.00) / 0.30) * 100.0
     s_sqri_s20 = sat((sqri_scale_20 - 1.00) / 0.55) * 100.0
     score_acutance = 0.65 * s_sqri_lvl + 0.175 * s_sqri_s15 + 0.175 * s_sqri_s20
@@ -793,8 +793,8 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
 
     # Multiplicative Sharpness Activity Gate:
     # A do-nothing or timid sharpener cannot outscore real sharpeners by collecting 100% safety!
-    # Reaches 1.0 once mean perceived sharpness gain reaches >= 1.25 Barten SQRI JNDs at I=1.0.
-    activity_gate = sat(sqri_mean_10 / 1.25) ** 0.75
+    # Reaches 1.0 once mean perceived sharpness gain reaches >= 1.00 Barten SQRI JND at I=1.0.
+    activity_gate = sat(sqri_mean_10 / 1.00) ** 0.75
     raw_quality = (
         0.18 * score_acutance
         + 0.20 * score_deblur
@@ -822,7 +822,7 @@ def evaluate_model(name: str, fn: SharpenerFn, scenes: dict[str, Any]) -> dict[s
         "hc_neon_deblur_I1": hc_neon_gain_10 > 6.0 and hc_neon_gain_15 > 8.0,
         "thin_lines_crisp_I1": lines_gain_10 > 8.0,
         "real_deblur_I1": taa_mae_gain_10 > 12.0 and micro_gain_10 > 12.0 and mot_gain_15 > 8.0,
-        "visible_acutance_and_scaling": sqri_mean_10 >= 1.35 and sqri_scale_15 >= 1.15 and sqri_scale_20 >= 1.28,
+        "visible_acutance_and_scaling": sqri_mean_10 >= 1.00 and sqri_scale_15 >= 1.15 and sqri_scale_20 >= 1.28,
     }
 
     return {

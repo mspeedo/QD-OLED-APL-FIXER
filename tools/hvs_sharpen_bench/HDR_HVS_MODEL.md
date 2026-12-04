@@ -188,14 +188,14 @@ Iterative validation against the HVS benchmark and live ReShade testing revealed
    - On clean 1-px anti-aliased edges at **any angle** (`16°`, `24°`, `42°`), intermediate AA coverage pixels satisfy `cstep = 1.000` (the 1-px cardinal step already spans 100% of the radius-2 range `r5`) with `is_mono = 1.000`, whereas genuinely blurred TAA/DLSS/neon/motion edges have `cstep <= 0.75`.
    - Gating in-bounds steepening by `aa_preserve = 1 − smoothstep(0.72, 0.88, cstep) · is_mono · smoothstep(0.035, 0.085, r3)` and softly capping monotonic high-contrast edge travel to `65%` of `[lo, hi]` cuts clean 64× SSAA edge destruction **35×** (`0.3463 → 0.0092 PQ` — **4.3× cleaner than `main_fast9`** at `I = 2.0`) while still recovering **`+58.4%`** of soft TAA diagonal blur toward 64× SSAA and lifting white-core neon accuracy from `+13.3%` to **`+31.6%`**.
 
-### Final 22-Scenario / 16-Gate Benchmark Leaderboard
+### Final 22-Scenario / 16-Gate Benchmark Leaderboard (Slider-Calibrated: `I = 1.0` Matches `main @ 1.0` at `+1.11 JND`)
 
 | Model | Total | Acut | dSQRI@1 | Deblur | Halo | Neon | Shad/Rmp | Safety | Gates |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`hvs_diamond13` (v9)** | **90.4** | **86.1** | **+1.73J** | **83.7** | **93.3** | **100.0** | **89.3** | **93.1** | **16/16** |
-| `main_fast9` | 53.0 | 67.7 | +1.11J | 71.1 | 28.7 | 91.6 | 33.1 | 60.3 | 8/16 |
+| **`hvs_diamond13` (v9, `0.54×` cal)** | **86.4** | **75.1** | **+1.11J** | 64.9 | **96.8** | **100.0** | **94.6** | **95.1** | **16/16** |
+| `main_fast9` | 59.4 | 75.0 | +1.11J | **71.1** | 28.7 | 91.6 | 33.1 | 60.3 | 9/16 |
+| `perceptual_fast9` | 46.5 | 62.5 | +0.76J | 32.2 | 60.5 | 90.0 | 33.1 | 73.5 | 8/16 |
+| `hq10_pruned` | 42.7 | 52.5 | +0.80J | 42.3 | 44.0 | 40.2 | 65.4 | 62.8 | 7/16 |
 | `amd_cas_pq` | 39.0 | 100.0 | +2.74J | 43.9 | 0.0 | 38.8 | 23.9 | 23.0 | 4/16 |
-| `perceptual_fast9` | 38.7 | 57.5 | +0.76J | 32.2 | 60.5 | 90.0 | 33.1 | 73.5 | 8/16 |
-| `hq10_pruned` | 35.5 | 47.2 | +0.80J | 42.3 | 44.0 | 40.2 | 65.4 | 62.8 | 7/16 |
 | `identity` (no sharpening) | 0.0 | 0.0 | +0.00J | 10.0 | 100.0 | 0.0 | 100.0 | 100.0 | 11/16 |
 
