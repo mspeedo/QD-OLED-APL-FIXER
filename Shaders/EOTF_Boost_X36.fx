@@ -3234,8 +3234,9 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 }
 
 groupshared uint APL_RowInclude[APL_FFH_TILE_COUNT_Y];
-groupshared int APL_StripeCount[APL_FFH_MAX_BINS];
-groupshared float APL_StripeOffset10[APL_FFH_MAX_BINS];
+groupshared int APL_StripeCount[512];
+groupshared float APL_StripeOffset10[512];
+groupshared float APL_StripeMaxNits[512];
 groupshared float4 APL_EvalWeightedMetrics[APL_FFH_MAX_BINS];
 groupshared float APL_EvalPixelCount[APL_FFH_MAX_BINS];
 groupshared float APL_FrameLutGain;
@@ -3380,18 +3381,21 @@ void RunNeuralSharpenMotionGroup(uint lane)
 
     float curr = 0.0;
     float prev = 0.0;
-    if (gs_NSMotionAction != 0)
+    if (lane < 256u)
     {
-        float2 gridUV = float2(0.10, 0.10) + (float2(gtid) + 0.5) * (0.80 / 16.0);
-        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
-        if (gs_NSMotionMode == APL_MODE_PQ)
-            curr = GetLuma2020(saturate(sampleRGB));
-        else
-            curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
-        prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid));
-        tex2Dstore(StorageNeuralMotionPrev, int2(gtid), curr);
+        if (gs_NSMotionAction != 0)
+        {
+            float2 gridUV = float2(0.10, 0.10) + (float2(gtid) + 0.5) * (0.80 / 16.0);
+            float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
+            if (gs_NSMotionMode == APL_MODE_PQ)
+                curr = GetLuma2020(saturate(sampleRGB));
+            else
+                curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
+            prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid));
+            tex2Dstore(StorageNeuralMotionPrev, int2(gtid), curr);
+        }
+        gs_NSMotionCurr[lane] = curr;
     }
-    gs_NSMotionCurr[lane] = curr;
     barrier();
 
     if (lane < 16u)
@@ -3425,19 +3429,22 @@ void RunNeuralSharpenMotionGroup(uint lane)
     }
     barrier();
 
-    float diffVal = 0.0;
-    float moveVal = 0.0;
-    if (gs_NSMotionAction == 3)
+    if (lane < 256u)
     {
-        float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
-        float rawDiff = abs(curr - prev);
-        float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
-        float d = min(rawDiff, zmDiff) * rateScale;
-        diffVal = min(d, 0.25);
-        moveVal = (d > 0.008) ? 1.0 : 0.0;
+        float diffVal = 0.0;
+        float moveVal = 0.0;
+        if (gs_NSMotionAction == 3)
+        {
+            float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
+            float rawDiff = abs(curr - prev);
+            float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
+            float d = min(rawDiff, zmDiff) * rateScale;
+            diffVal = min(d, 0.25);
+            moveVal = (d > 0.008) ? 1.0 : 0.0;
+        }
+        gs_NSMotionDiff[lane] = diffVal;
+        gs_NSMotionMove[lane] = moveVal;
     }
-    gs_NSMotionDiff[lane] = diffVal;
-    gs_NSMotionMove[lane] = moveVal;
     barrier();
 
     if (lane < 16u)
@@ -3514,9 +3521,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
         {
             [unroll]
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < 2; ++k)
             {
-                int idx = localIndex + k * 256;
+                int idx = localIndex + k * 512;
                 float pqCode = float(idx) * (1.0 / 1023.0);
                 float nits = PQToLinearScalar(pqCode) * 10000.0;
                 tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
@@ -3537,7 +3544,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
 #if APL_FULLFRAME_ROLLING_PHASES > 0
         int expectedSignature = APL_GetRollingHistogramSignature(colorHistogram);
         [loop]
-        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
+        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 512)
         {
             int rowMeta = tex2Dfetch(SamplerAPLRowMeta, int2(0, rowIndex));
             int rowCount = rowMeta & APL_FFH_ROW_META_COUNT_MASK;
@@ -3546,7 +3553,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         }
 #else
         [loop]
-        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
+        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 512)
             APL_RowInclude[rowIndex] = 1u;
 #endif
     }
@@ -3560,19 +3567,18 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     {
         if (!colorHistogram)
         {
-            // 64 active bins: stripe rows across 4 threads per bin and batch 4 rows per iteration
-            // with unconditional paired Count+Offset10 loads to overlap L2 latency without c > 0 stalls.
+            // 64 active bins across 512 threads: 8 threads per bin (5-6 rows/thread at 1440p).
             int bin = localIndex & (APL_FFH_LUMA_BINS - 1);
             int stripe = localIndex >> 6;
             int binX = bin & 15;
             int binY = bin >> 4;
             [loop]
-            for (int rowBase = stripe; rowBase < APL_FFH_TILE_COUNT_Y; rowBase += 16)
+            for (int rowBase = stripe; rowBase < APL_FFH_TILE_COUNT_Y; rowBase += 32)
             {
                 int r0 = rowBase;
-                int r1 = rowBase + 4;
-                int r2 = rowBase + 8;
-                int r3 = rowBase + 12;
+                int r1 = rowBase + 8;
+                int r2 = rowBase + 16;
+                int r3 = rowBase + 24;
                 bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r0] != 0u);
                 bool v1 = (r1 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r1] != 0u);
                 bool v2 = (r2 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[r2] != 0u);
@@ -3628,11 +3634,13 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         }
         else
         {
-            // 256 active bins: each thread reduces one bin across all valid rows.
-            int binX = localIndex & 15;
-            int binY = localIndex >> 4;
+            // 256 active bins across 512 threads: 2 threads per bin.
+            int bin = localIndex & 255;
+            int stripe = localIndex >> 8;
+            int binX = bin & 15;
+            int binY = bin >> 4;
             [loop]
-            for (int rowIndex = 0; rowIndex < APL_FFH_TILE_COUNT_Y; ++rowIndex)
+            for (int rowIndex = stripe; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 2)
             {
                 if (APL_RowInclude[rowIndex] != 0u)
                 {
@@ -3642,50 +3650,62 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                     maxSumNits += float(tex2Dfetch(SamplerAPLRowHistMaxNits, sourceCoord));
                 }
             }
+            APL_StripeCount[localIndex] = pixelCountI;
+            APL_StripeOffset10[localIndex] = offsetSum10;
+            APL_StripeMaxNits[localIndex] = maxSumNits;
         }
     }
     barrier();
 
-    float4 weighted = 0.0.xxxx;
-    float pixelCount = 0.0;
-
-    if (runHistogram && localIndex < activeBins)
+    if (localIndex < APL_FFH_MAX_BINS)
     {
-        if (!colorHistogram)
-        {
-            pixelCountI = APL_StripeCount[localIndex]
-                        + APL_StripeCount[localIndex + 64]
-                        + APL_StripeCount[localIndex + 128]
-                        + APL_StripeCount[localIndex + 192];
-            offsetSum10 = APL_StripeOffset10[localIndex]
-                        + APL_StripeOffset10[localIndex + 64]
-                        + APL_StripeOffset10[localIndex + 128]
-                        + APL_StripeOffset10[localIndex + 192];
-        }
-        if (pixelCountI > 0)
-        {
-            pixelCount = float(pixelCountI);
-            float meanLumaQ4 = APL_ReconstructMeanLumaQ4(localIndex, colorHistogram, pixelCount, offsetSum10);
-            float sceneNits = max(meanLumaQ4 * 0.25, 0.0);
-            float rawMetric = saturate(sceneNits / max(APLReferenceWhiteNits, 1.0));
-            float3 candidateMetrics = rawMetric.xxx;
+        float4 weighted = 0.0.xxxx;
+        float pixelCount = 0.0;
 
-            if (boostActive)
+        if (runHistogram && localIndex < activeBins)
+        {
+            if (!colorHistogram)
             {
-                float maxChannelNits = 0.0;
-                if (colorHistogram)
-                    maxChannelNits = max((maxSumNits / pixelCount) * 2.0, sceneNits);
-                candidateMetrics.x = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(1));
-                candidateMetrics.y = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(2));
-                candidateMetrics.z = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(3));
+                pixelCountI = (APL_StripeCount[localIndex] + APL_StripeCount[localIndex + 64])
+                            + (APL_StripeCount[localIndex + 128] + APL_StripeCount[localIndex + 192])
+                            + (APL_StripeCount[localIndex + 256] + APL_StripeCount[localIndex + 320])
+                            + (APL_StripeCount[localIndex + 384] + APL_StripeCount[localIndex + 448]);
+                offsetSum10 = (APL_StripeOffset10[localIndex] + APL_StripeOffset10[localIndex + 64])
+                            + (APL_StripeOffset10[localIndex + 128] + APL_StripeOffset10[localIndex + 192])
+                            + (APL_StripeOffset10[localIndex + 256] + APL_StripeOffset10[localIndex + 320])
+                            + (APL_StripeOffset10[localIndex + 384] + APL_StripeOffset10[localIndex + 448]);
             }
+            else
+            {
+                pixelCountI = APL_StripeCount[localIndex] + APL_StripeCount[localIndex + 256];
+                offsetSum10 = APL_StripeOffset10[localIndex] + APL_StripeOffset10[localIndex + 256];
+                maxSumNits  = APL_StripeMaxNits[localIndex] + APL_StripeMaxNits[localIndex + 256];
+            }
+            if (pixelCountI > 0)
+            {
+                pixelCount = float(pixelCountI);
+                float meanLumaQ4 = APL_ReconstructMeanLumaQ4(localIndex, colorHistogram, pixelCount, offsetSum10);
+                float sceneNits = max(meanLumaQ4 * 0.25, 0.0);
+                float rawMetric = saturate(sceneNits / max(APLReferenceWhiteNits, 1.0));
+                float3 candidateMetrics = rawMetric.xxx;
 
-            weighted = float4(rawMetric, candidateMetrics) * pixelCount;
+                if (boostActive)
+                {
+                    float maxChannelNits = 0.0;
+                    if (colorHistogram)
+                        maxChannelNits = max((maxSumNits / pixelCount) * 2.0, sceneNits);
+                    candidateMetrics.x = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(1));
+                    candidateMetrics.y = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(2));
+                    candidateMetrics.z = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(3));
+                }
+
+                weighted = float4(rawMetric, candidateMetrics) * pixelCount;
+            }
         }
-    }
 
-    APL_EvalWeightedMetrics[localIndex] = weighted;
-    APL_EvalPixelCount[localIndex] = pixelCount;
+        APL_EvalWeightedMetrics[localIndex] = weighted;
+        APL_EvalPixelCount[localIndex] = pixelCount;
+    }
     barrier();
 
     APL_REDUCE_EVAL_STAGE(128)
@@ -3769,9 +3789,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         float frameGain = max(APL_FrameLutGain, 0.0);
         bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && !EnableColorPreservingBoostMode;
         [unroll]
-        for (int k = 0; k < 4; ++k)
+        for (int k = 0; k < 2; ++k)
         {
-            int idx = localIndex + k * 256;
+            int idx = localIndex + k * 512;
             float pqCode = float(idx) * (1.0 / 1023.0);
             float nits = PQToLinearScalar(pqCode) * 10000.0;
             float boostedPQ = buildFusedBoost
@@ -4843,7 +4863,7 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass APL_Response_Solve_Smooth_And_Boost_Params
     {
-        ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<256, 1, 1>;
+        ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<512, 1, 1>;
         DispatchSizeX = 2;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
