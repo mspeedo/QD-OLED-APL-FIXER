@@ -170,7 +170,7 @@ public:
         sl::Extent in{0,0,rw,rh},out{0,0,outputW,outputH};
         sl::Resource d{sl::ResourceType::eTex2d,depth,ds},m{sl::ResourceType::eTex2d,mv,ms};
         sl::ResourceTag tags[]={ {&d,sl::kBufferTypeDepth,sl::ResourceLifecycle::eValidUntilPresent,&in},
-                                 {&m,sl::kBufferTypeMvec,sl::ResourceLifecycle::eValidUntilPresent,&in} };
+                                 {&m,sl::kBufferTypeMotionVectors,sl::ResourceLifecycle::eValidUntilPresent,&in} };
         result(tagsFn(*token,viewport,tags,2,cmd),"slSetTagForFrame(depth/motion)");
         if(sr()){
             sl::Resource ci{sl::ResourceType::eTex2d,input,is},co{sl::ResourceType::eTex2d,output,os};
