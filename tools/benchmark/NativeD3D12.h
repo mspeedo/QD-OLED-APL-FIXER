@@ -13,6 +13,7 @@
 #include <sstream>
 #include <limits>
 #include <cassert>
+#include "NativeReShade.h"
 #ifdef BENCH_STREAMLINE
 #include "StreamlineRuntime.h"
 #endif
@@ -409,7 +410,8 @@ struct Swapchain:Ref{
     ComPtr<IDXGIFactory2> streamFactory;
 #endif
     ComPtr<Context> context;ComPtr<IDXGISwapChain3> native;std::array<ComPtr<Texture>,2> buffers;DXGI_SWAP_CHAIN_DESC1 desc={};
-    ~Swapchain(){try{if(context){context->clearBindings();context->core->idle();}}catch(...){}}
+    NativeReShade nativeReShade;
+    ~Swapchain(){try{if(context){context->clearBindings();context->core->idle();}}catch(...){}nativeReShade.reset();}
     HRESULT init(IDXGIFactory2* f,Context* c,HWND wnd,const DXGI_SWAP_CHAIN_DESC1& d){
         context=c;desc=d;ComPtr<IDXGISwapChain1> sc;
 #ifdef BENCH_STREAMLINE
@@ -432,10 +434,14 @@ struct Swapchain:Ref{
     }
     HRESULT GetBuffer(UINT,Texture** out){auto* t=buffers[native->GetCurrentBackBufferIndex()].Get();if(!t)return E_FAIL;t->AddRef();*out=t;return S_OK;}
     HRESULT Present(UINT interval,UINT flags){
-        auto& c=*context->core;buffers[native->GetCurrentBackBufferIndex()]->barrier(D3D12_RESOURCE_STATE_PRESENT);c.submit();HRESULT hr=native->Present(interval,flags);c.advance(false);check(hr,"Present");return hr;
+        auto& c=*context->core;
+        buffers[native->GetCurrentBackBufferIndex()]->barrier(D3D12_RESOURCE_STATE_PRESENT);
+        c.submit();
+        nativeReShade.render();
+        HRESULT hr=native->Present(interval,flags);c.advance(false);check(hr,"Present");return hr;
     }
     HRESULT ResizeBuffers(UINT n,UINT w,UINT h,DXGI_FORMAT fmt,UINT flags){
-        context->clearBindings();context->core->idle();for(auto& b:buffers)b.Reset();HRESULT hr=native->ResizeBuffers(n,w,h,fmt,flags);HRESULT rr=rebuild();return FAILED(hr)?hr:rr;
+        context->clearBindings();context->core->idle();nativeReShade.reset();for(auto& b:buffers)b.Reset();HRESULT hr=native->ResizeBuffers(n,w,h,fmt,flags);HRESULT rr=rebuild();return FAILED(hr)?hr:rr;
     }
 };
 inline HRESULT Create(bool warp,Device** d,Context** c){

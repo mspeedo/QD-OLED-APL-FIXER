@@ -394,6 +394,7 @@ struct HostConfig
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
     bool fixedSceneStep = false;
     bool fullscreen = false;
+    bool nativeReShade = false;
 };
 
 struct WindowState
@@ -4041,6 +4042,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
         else if (std::strcmp(argv[i], "--fixed-scene-step") == 0) cfg.fixedSceneStep = true;
+        else if (std::strcmp(argv[i], "--reshade-native") == 0) cfg.nativeReShade = true;
         else if (std::strcmp(argv[i], "--fullscreen") == 0) cfg.fullscreen = true;
         else if (std::strcmp(argv[i], "--windowed") == 0) cfg.fullscreen = false;
         else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
@@ -4431,6 +4433,17 @@ static int RunBenchmark(int argc, char **argv)
     }
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
+    if(cfg.nativeReShade){
+#ifdef BENCH_NATIVE_D3D12
+        if(cfg.benchMode||cfg.referenceTest||cfg.captureNativeFrame||checkMotionPipelines)
+            throw std::runtime_error("--reshade-native is for interactive D3D12 landscape profiling");
+        bench12::NativeReShade::prepare();
+        if(cfg.framegen>1)
+            std::fprintf(stderr,"[Native ReShade] Experimental with FG: effects run once before each host Present, not independently on generated frames.\n");
+#else
+        throw std::runtime_error("--reshade-native requires BenchmarkHost12.exe");
+#endif
+    }
     const int windowedWidth=cfg.width,windowedHeight=cfg.height;
     MONITORINFO startupMonitor={sizeof(MONITORINFO)};
     if(cfg.fullscreen){
@@ -4609,9 +4622,13 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     {
         HRESULT hr=swapChain3->SetColorSpace1(colorSpace);
-        if ((cfg.referenceTest||useSL) && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
+        if ((cfg.referenceTest||useSL||cfg.nativeReShade) && FAILED(hr)) { std::fprintf(stderr,"Reference mode: HDR color space rejected.\n"); return 60; }
     }
-    else if (cfg.referenceTest) return 60;
+    else if (cfg.referenceTest||cfg.nativeReShade) return 60;
+#ifdef BENCH_NATIVE_D3D12
+    if(cfg.nativeReShade)
+        swapChain1->nativeReShade.initialize(context->core->queue.Get(),swapChain3.Get(),colorSpace);
+#endif
 
     std::fprintf(stderr,"[BenchmarkHost] Compiling landscape graphics shaders.\n");
     // --- Compile graphics shaders ---
@@ -5443,7 +5460,15 @@ static int RunBenchmark(int argc, char **argv)
                     winState.freezeDirty = true;
                     frozenFrameValid = false;
                     frozenFrame.Reset();
-                    if (swapChain3) swapChain3->SetColorSpace1(colorSpace);
+                    if (swapChain3){
+                        const HRESULT colorResult=swapChain3->SetColorSpace1(colorSpace);
+                        if(cfg.nativeReShade&&FAILED(colorResult))
+                            throw std::runtime_error("Native ReShade resize: HDR color space rejected");
+                    }
+#ifdef BENCH_NATIVE_D3D12
+                    if(cfg.nativeReShade)
+                        swapChain1->nativeReShade.initialize(context->core->queue.Get(),swapChain3.Get(),colorSpace);
+#endif
                     UINT rw=winState.pendingWidth,rh=winState.pendingHeight;
 #ifdef BENCH_STREAMLINE
                     if(useSL){
@@ -5471,7 +5496,7 @@ static int RunBenchmark(int argc, char **argv)
                     // A failed resize must not discard the old snapshot or
                     // leave the renderer without a back-buffer RTV.
                     std::fprintf(stderr, "[BenchmarkHost] ResizeBuffers failed (0x%08lX).\n", static_cast<unsigned long>(hr));
-                    if(useSL){exitCode=6;break;}
+                    if(useSL||cfg.nativeReShade){exitCode=6;break;}
                     ComPtr<ID3D11Texture2D> bb;
                     if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(bb))) ||
                         FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv)))
@@ -6361,6 +6386,7 @@ static int RunBenchmark(int argc, char **argv)
     if(useSL)streamline.enableFG(false);
 #endif
     context->core->idle();
+    swapChain1->nativeReShade.reset();
 #ifdef BENCH_STREAMLINE
     if(useSL){streamline.stop();bench12::activeStreamline=nullptr;}
 #endif
