@@ -389,6 +389,8 @@ struct HostConfig
     bool enableArtifactStress = false;
     bool rawArtifactStress = false;
     bool legacyCloudMotion = false;
+    bool legacySkyPass = false;
+    bool captureNativeFrame = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
 };
 
@@ -1765,11 +1767,8 @@ float4 StableStressCoverage(float2 ndc)
     }
     return accum*(1.0/16.0);
 }
-BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
+float4 EvalSkyStress(float2 ndc,float3 rd)
 {
-    float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
-    float4 wp4 = mul(float4(ndc, 1.0, 1.0), g_InvViewProj);
-    float3 rd  = normalize(wp4.xyz / wp4.w - g_CamPos.xyz);
     float4 stress=0.0.xxxx;
     [branch] if (g_JitterParams.z > 0.5)
     {
@@ -1780,9 +1779,17 @@ BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
             float3 raw;
             if(EvalArtifactStressNits(g_CamPos.xyz,rd,raw))stress=float4(raw,1.0);
         }
-        if(stress.a>=1.0) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb,1.0),wp4.xyz/wp4.w,1.0);
     }
-    [branch] if (g_TestParams.z > 0.5)
+    return stress;
+}
+BENCH_SKYWATER_TYPE SkyCore(FullscreenPSIn i,bool includeBalloons)
+{
+    float2 ndc=float2(i.uv.x*2.0-1.0,1.0-i.uv.y*2.0);
+    float4 wp4=mul(float4(ndc,1.0,1.0),g_InvViewProj);
+    float3 rd=normalize(wp4.xyz/wp4.w-g_CamPos.xyz);
+    float4 stress=EvalSkyStress(ndc,rd);
+    if(stress.a>=1.0)return BENCH_SKYWATER_OUTPUT(float4(stress.rgb,1.0),wp4.xyz/wp4.w,1.0);
+    [branch] if (includeBalloons && g_TestParams.z > 0.5)
     {
         float3 balloons;
         if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
@@ -1815,6 +1822,28 @@ BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 sky=EvalSkyNits(g_CamPos.xyz, rd, cloudSteps, lightSteps);
     return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+sky*(1.0-stress.a), 1.0),wp4.xyz/wp4.w,1.0);
 #endif
+}
+
+BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
+{
+    return SkyCore(i,true);
+}
+BENCH_SKYWATER_TYPE PSSkyCloudOnly(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
+{
+    return SkyCore(i,false);
+}
+BENCH_SKYWATER_TYPE PSBalloonsOnly(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
+{
+    float2 ndc=float2(i.uv.x*2.0-1.0,1.0-i.uv.y*2.0);
+    float4 wp4=mul(float4(ndc,1,1),g_InvViewProj);
+    float3 rd=normalize(wp4.xyz/wp4.w-g_CamPos.xyz);
+    float3 balloon;
+    if(!EvalBalloonsNits(g_CamPos.xyz,rd,balloon))discard;
+    // Identical priority to the combined pass: foreground stress target
+    // remains in front of balloons, including partial pixel coverage.
+    float4 stress=EvalSkyStress(ndc,rd);
+    if(stress.a>=1.0)discard;
+    return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloon*(1.0-stress.a),1),wp4.xyz/wp4.w,1.0);
 }
 
 // ============================================================================
@@ -3924,6 +3953,8 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
         else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
         else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
+        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0) cfg.legacySkyPass = true;
+        else if (std::strcmp(argv[i], "--capture-native-frame") == 0) cfg.captureNativeFrame = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
@@ -3950,6 +3981,14 @@ static HostConfig ParseArgs(int argc, char **argv)
             }
             cfg.peakNits = peak;
         }
+    }
+    if(cfg.captureNativeFrame){
+        if(cfg.referenceTest||cfg.benchMode||cfg.dlss!="off"||cfg.framegen!=1||cfg.mode!="pq")
+            throw std::runtime_error("--capture-native-frame requires ordinary PQ rendering, without DLSS/FG or reference/bench mode");
+        if(cfg.width<=0)cfg.width=3440;
+        if(cfg.height<=0)cfg.height=1440;
+        cfg.camera="static";cfg.freezeAnimation=true;cfg.enableTaa=false;
+        cfg.enableBloom=false;cfg.enableAo=false;cfg.patterns=false;cfg.flushL2=false;
     }
     if (cfg.referenceTest)
     {
@@ -4265,6 +4304,8 @@ static int RunBenchmark(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",       "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSSky",                "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSky",                "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSkyCloudOnly",       "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSBalloonsOnly",        "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWaterMain",          "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWaterMain",          "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "VSFullscreen",         "vs_5_0" },
@@ -4305,6 +4346,11 @@ static int RunBenchmark(int argc, char **argv)
     }
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
+#ifdef BENCH_NATIVE_D3D12
+    const bool splitSky=!cfg.legacySkyPass;
+#else
+    const bool splitSky=false;
+#endif
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
     std::printf("[BenchmarkHost] Output size: %dx%d (camera: %s).\n",cfg.width,cfg.height,cfg.camera.c_str());
 #ifndef BENCH_STREAMLINE
@@ -4452,6 +4498,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
     ComPtr<ID3DBlob> bVsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
+    ComPtr<ID3DBlob> bPsSkyCloud,bPsBalloons;
     ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
@@ -4472,6 +4519,10 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSSky",                "ps_5_0", bPsSky))       return 35;
+    if(splitSky||checkMotionPipelines){
+        if(!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSSkyCloudOnly","ps_5_0",bPsSkyCloud)||
+           !CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSBalloonsOnly","ps_5_0",bPsBalloons))return 35;
+    }
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "VSFullscreen",         "vs_5_0", bVsFs))        return 38;
@@ -4490,6 +4541,7 @@ static int RunBenchmark(int argc, char **argv)
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
     ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater;
+    ComPtr<ID3D11PixelShader> psSkyCloud,psBalloons;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
@@ -4507,6 +4559,8 @@ static int RunBenchmark(int argc, char **argv)
     device->CreatePixelShader( bPsMidGrass->GetBufferPointer(),  bPsMidGrass->GetBufferSize(),  nullptr, &psMidGrass);
     device->CreateVertexShader(bVsSky->GetBufferPointer(),       bVsSky->GetBufferSize(),       nullptr, &vsSky);
     device->CreatePixelShader( bPsSky->GetBufferPointer(),       bPsSky->GetBufferSize(),       nullptr, &psSky);
+    if(bPsSkyCloud&&(FAILED(device->CreatePixelShader(bPsSkyCloud->GetBufferPointer(),bPsSkyCloud->GetBufferSize(),nullptr,&psSkyCloud))||
+        FAILED(device->CreatePixelShader(bPsBalloons->GetBufferPointer(),bPsBalloons->GetBufferSize(),nullptr,&psBalloons))))return 35;
     device->CreateVertexShader(bVsWater->GetBufferPointer(),     bVsWater->GetBufferSize(),     nullptr, &vsWater);
     device->CreatePixelShader( bPsWater->GetBufferPointer(),     bPsWater->GetBufferSize(),     nullptr, &psWater);
     device->CreateVertexShader(bVsFs->GetBufferPointer(),        bVsFs->GetBufferSize(),        nullptr, &vsFs);
@@ -4580,7 +4634,7 @@ static int RunBenchmark(int argc, char **argv)
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
     NAME_SHADER(vsGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
     NAME_SHADER(vsFlowerSh);NAME_SHADER(vsFlower);NAME_SHADER(psFlower);
-    NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
+    NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(psSkyCloud);NAME_SHADER(psBalloons);NAME_SHADER(vsWater);NAME_SHADER(psWater);
     NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
     NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);
 #undef NAME_SHADER
@@ -4623,6 +4677,8 @@ static int RunBenchmark(int argc, char **argv)
         test(vsGrass.Get(),psMidGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
+        test(vsSky.Get(),psSkyCloud.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
+        test(vsSky.Get(),psBalloons.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
         test(vsWater.Get(),psWater.Get(),ilWater.Get(),3,sky,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
         test(vsFs.Get(),psAoBlur.Get(),nullptr,1,ao,nullptr,nullptr);
@@ -4682,7 +4738,7 @@ static int RunBenchmark(int argc, char **argv)
             context->core->idle();context->clearBindings();context->graphics.clear();
             std::printf("[Motion PSO test] HDR reference chart is pixel-identical across 8 frames.\n");
         }
-        std::printf("[Motion PSO test] All 20 landscape pipelines passed on WARP.\n");
+        std::printf("[Motion PSO test] All 22 landscape pipelines passed on WARP.\n");
         return 0;
     }
 #endif
@@ -5771,8 +5827,12 @@ static int RunBenchmark(int argc, char **argv)
         context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
         context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
         context->VSSetShader(vsSky.Get(), nullptr, 0);
-        context->PSSetShader(psSky.Get(), nullptr, 0);
+        context->PSSetShader(splitSky?psSkyCloud.Get():psSky.Get(), nullptr, 0);
         context->Draw(3, 0);
+        if(splitSky&&winState.enableBalloons){
+            context->PSSetShader(psBalloons.Get(),nullptr,0);
+            context->Draw(3,0);
+        }
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
         // --- PASS 2f: Depth-Aware Alpine Lake Water ---
@@ -5905,6 +5965,20 @@ static int RunBenchmark(int argc, char **argv)
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::L2Flush);
         gpuProfiler.End(context.Get());
+
+        if(cfg.captureNativeFrame){
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            ComPtr<ID3D11Texture2D> back;
+#ifdef BENCH_NATIVE_D3D12
+            const char* path=splitSky?"native-d3d12-split.hdrraw":"native-d3d12-combined.hdrraw";
+#else
+            const char* path="native-d3d11.hdrraw";
+#endif
+            const bool ok=SUCCEEDED(swapChain1->GetBuffer(0,BENCH_BUFFER_ARG(back)))&&
+                SaveReferenceNative(device.Get(),context.Get(),back.Get(),2,path);
+            std::printf("[BenchmarkHost] Native pre-ReShade frame %s: %s\n",ok?"saved":"FAILED",path);
+            exitCode=ok?0:64;break;
+        }
 
         if (cfg.referenceTest)
         {

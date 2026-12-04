@@ -355,3 +355,20 @@ non-Streamline scene are unchanged. For A/B diagnosis, pass
 Compare with the same output dimensions, scene time and AA settings; to
 separate D3D12 rasterization from temporal reconstruction, run native D3D12
 with both DLSS and FG off first.
+
+Native D3D12 sky isolation: the volumetric sky and analytic balloons are
+rendered in two depth-tested passes by default. This retains the original
+cloud density, lighting, ray steps and balloon shading, but separates their
+large divergent shaders. --legacy-sky-pass selects the combined D3D12 pass
+for A/B testing. D3D11 retains the combined pass.
+
+For deterministic pixel comparison, close ReShade or use the pre-ReShade
+capture flag (renders once and exits, PQ, static camera at time zero,
+TAA/bloom/AO off, DLSS/FG off):
+  BenchmarkHost.exe --capture-native-frame --width 3440 --height 1440
+  BenchmarkHost12.exe --capture-native-frame --width 3440 --height 1440
+  BenchmarkHost12.exe --capture-native-frame --width 3440 --height 1440 --legacy-sky-pass
+Outputs native-d3d11.hdrraw, native-d3d12-split.hdrraw and
+native-d3d12-combined.hdrraw in the current working directory respectively.
+Files use the existing PQ HDRRAW1 format. Repeat with --no-balloons if
+needed; rename existing captures before repeating to avoid overwriting them.
