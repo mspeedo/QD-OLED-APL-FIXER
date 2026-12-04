@@ -5,7 +5,7 @@ rem Usage: run_d3d12.bat [dlss] [fg] [fps] [camera] [width] [height] [peak_nits]
 set "DLSS=off"
 set "FG=1"
 set "FPS=60"
-set "CAMERA=pan"
+set "CAMERA=static"
 set "WIDTH=3440"
 set "HEIGHT=1440"
 set "PEAK=1300"

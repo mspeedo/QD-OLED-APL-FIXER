@@ -4183,6 +4183,19 @@ static int RunBenchmark(int argc, char **argv)
         }
     }
 
+    bool checkMotionPipelines=false, debugD3D12=false;
+#ifdef BENCH_NATIVE_D3D12
+    for(int i=1;i<argc;++i){
+        if(std::strcmp(argv[i],"--check-motion-pipelines")==0)checkMotionPipelines=true;
+        if(std::strcmp(argv[i],"--debug-d3d12")==0)debugD3D12=true;
+    }
+    if(checkMotionPipelines)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
+    if(checkMotionPipelines||debugD3D12){
+        ComPtr<ID3D12Debug> debug;
+        if(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))){debug->EnableDebugLayer();std::fprintf(stderr,"[D3D12] Debug layer enabled.\n");}
+        else std::fprintf(stderr,"[D3D12] Debug layer unavailable (Windows Graphics Tools optional feature).\n");
+    }
+#endif
     HostConfig cfg = ParseArgs(argc, argv);
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
 #ifndef BENCH_STREAMLINE
@@ -4235,11 +4248,11 @@ static int RunBenchmark(int argc, char **argv)
     int posX = cfg.benchMode ? 0 : std::max(0, (GetSystemMetrics(SM_CXSCREEN) - winW) / 2);
     int posY = cfg.benchMode ? 0 : std::max(0, (GetSystemMetrics(SM_CYSCREEN) - winH) / 2);
 
-    HWND hwnd = CreateWindowExW(
+    HWND hwnd = checkMotionPipelines?nullptr:CreateWindowExW(
         0, wc.lpszClassName,
         cfg.benchMode ? L"QD-OLED 3D HDR Landscape Benchmark [Running - ESC to abort]" : L"QD-OLED 3D HDR Landscape Host",
         winStyle, posX, posY, winW, winH, nullptr, nullptr, hInst, nullptr);
-    if (!hwnd) return 1;
+    if (!hwnd && !checkMotionPipelines) return 1;
 
     WindowState winState;
     winState.benchMode    = cfg.benchMode || useSL; // fixed output and no runtime scene toggles in temporal preview
@@ -4255,11 +4268,13 @@ static int RunBenchmark(int argc, char **argv)
     winState.patterns = cfg.patterns;
     winState.hdrStats = cfg.hdrStats && !cfg.benchMode && cfg.mode != "sdr";
     winState.gpuProfile = cfg.gpuProfile && !cfg.benchMode;
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
-    UpdateInteractiveTitle(hwnd, winState);
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
+    if(hwnd){
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&winState));
+        UpdateInteractiveTitle(hwnd, winState);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+    }
 
     ComPtr<IDXGIFactory2> factory2;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory2)))) return 3;
@@ -4268,7 +4283,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
 #ifdef BENCH_NATIVE_D3D12
-    if(FAILED(bench12::Create(false,&device,&context)))return 2;
+    if(FAILED(bench12::Create(checkMotionPipelines,&device,&context)))return 2;
     std::printf("[BenchmarkHost] Native D3D12 landscape backend.\n");
 #else
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &device, nullptr, &context)))
@@ -4296,13 +4311,13 @@ static int RunBenchmark(int argc, char **argv)
 
 #ifdef BENCH_NATIVE_D3D12
     auto swapChain1=bench12::adopt(new bench12::Swapchain);
-    if(FAILED(swapChain1->init(factory2.Get(),context.Get(),hwnd,scDesc)))return 4;
+    if(!checkMotionPipelines&&FAILED(swapChain1->init(factory2.Get(),context.Get(),hwnd,scDesc)))return 4;
 #else
     ComPtr<IDXGISwapChain1> swapChain1;
     if (FAILED(factory2->CreateSwapChainForHwnd(device.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1))) return 4;
 #endif
     std::fprintf(stderr,"[BenchmarkHost] Swapchain ready. Configuring HDR output.\n");
-    factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    if(hwnd)factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     ComPtr<IDXGISwapChain3> swapChain3;
 #ifdef BENCH_NATIVE_D3D12
@@ -4442,6 +4457,69 @@ static int RunBenchmark(int argc, char **argv)
 
     ComPtr<ID3D11InputLayout> ilFlower;
     if(FAILED(device->CreateInputLayout(ilGrassDesc,6,bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),&ilFlower)))return 48;
+#ifdef BENCH_NATIVE_D3D12
+    // Keep shader names in the native wrapper so a failed PSO identifies the
+    // exact pair, even on installations without the optional debug layer.
+#define NAME_SHADER(s) if(s)s->name=#s
+    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);
+    NAME_SHADER(vsBldSh);NAME_SHADER(vsBld);NAME_SHADER(psBld);
+    NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
+    NAME_SHADER(vsGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
+    NAME_SHADER(vsFlowerSh);NAME_SHADER(vsFlower);NAME_SHADER(psFlower);
+    NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
+    NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
+    NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);
+#undef NAME_SHADER
+    if(checkMotionPipelines){
+        // Use the real compiled landscape shader pairs and actual input
+        // layouts on WARP. No NVIDIA runtime, window or scene draw needed.
+        auto target=[](DXGI_FORMAT f){auto v=bench12::adopt(new bench12::View);v->format=f;return v;};
+        auto color=target(DXGI_FORMAT_R16G16B16A16_FLOAT),ambient=target(DXGI_FORMAT_R16G16B16A16_FLOAT);
+        auto motion=target(DXGI_FORMAT_R16G16_FLOAT),depthColor=target(DXGI_FORMAT_R32_FLOAT);
+        auto depth=target(DXGI_FORMAT_D32_FLOAT),pq=target(DXGI_FORMAT_R10G10B10A2_UNORM);
+        auto depthWrite=bench12::adopt(new bench12::Depth);depthWrite->desc.DepthEnable=TRUE;
+        depthWrite->desc.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;depthWrite->desc.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        auto depthRead=bench12::adopt(new bench12::Depth);depthRead->desc=depthWrite->desc;
+        depthRead->desc.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        auto alpha=bench12::adopt(new bench12::Blend);auto& bd=alpha->desc;bd.IndependentBlendEnable=TRUE;
+        auto& rt=bd.RenderTarget[0];rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_SRC_ALPHA;
+        rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;rt.SrcBlendAlpha=D3D11_BLEND_ONE;
+        rt.DestBlendAlpha=D3D11_BLEND_ZERO;rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        for(int i=0;i<3;++i)bd.RenderTarget[i].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        bench12::View* opaque[]={color.Get(),ambient.Get(),motion.Get(),depthColor.Get()};
+        bench12::View* sky[]={color.Get(),motion.Get(),depthColor.Get()};
+        bench12::View* out[]={color.Get()},*ao[]={motion.Get()},*hdr[]={pq.Get()};
+        auto test=[&](bench12::Shader* vs,bench12::Shader* ps,bench12::Layout* il,UINT count,bench12::View** rtv,bench12::View* dsv,bench12::Depth* ds,bench12::Blend* blend=nullptr){
+            if(!vs)throw std::runtime_error("Missing test vertex shader");
+            std::fprintf(stderr,"[Motion PSO test] %s / %s\n",vs->name.c_str(),ps?ps->name.c_str():"(none)");
+            context->VSSetShader(vs,nullptr,0);context->PSSetShader(ps,nullptr,0);
+            context->IASetInputLayout(il);context->OMSetRenderTargets(count,rtv,dsv);
+            context->OMSetDepthStencilState(ds,0);context->OMSetBlendState(blend,nullptr,~0u);
+            context->pipeline();
+        };
+        test(vsTerSh.Get(),nullptr,ilTer.Get(),0,nullptr,depth.Get(),depthWrite.Get());
+        test(vsBldSh.Get(),nullptr,ilBld.Get(),0,nullptr,depth.Get(),depthWrite.Get());
+        test(vsGrassSh.Get(),nullptr,ilGrass.Get(),0,nullptr,depth.Get(),depthWrite.Get());
+        test(vsTreeSh.Get(),psTreeSh.Get(),ilTree.Get(),0,nullptr,depth.Get(),depthWrite.Get());
+        test(vsFlowerSh.Get(),nullptr,ilFlower.Get(),0,nullptr,depth.Get(),depthWrite.Get());
+        test(vsTer.Get(),psTer.Get(),ilTer.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsBld.Get(),psBld.Get(),ilBld.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsTree.Get(),psTree.Get(),ilTree.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsGrass.Get(),psNearGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsGrass.Get(),psMidGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
+        test(vsWater.Get(),psWater.Get(),ilWater.Get(),3,sky,depth.Get(),depthRead.Get(),alpha.Get());
+        test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
+        test(vsFs.Get(),psAoBlur.Get(),nullptr,1,ao,nullptr,nullptr);
+        for(auto* ps:{psComp.Get(),psTaa.Get(),psBloomExt.Get(),psBloomBlur.Get()})
+            test(vsFs.Get(),ps,nullptr,1,out,nullptr,nullptr);
+        test(vsFs.Get(),psPresent.Get(),nullptr,1,hdr,nullptr,nullptr);
+        context->clearBindings();context->graphics.clear();
+        std::printf("[Motion PSO test] All 20 landscape pipelines passed on WARP.\n");
+        return 0;
+    }
+#endif
     BakedTextures tex = BakeAllTexturesParallel(device.Get());
 
     std::vector<TerrainVertex> terV;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV, terI);

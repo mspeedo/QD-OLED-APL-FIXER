@@ -83,7 +83,8 @@ One-time setup:
      can also be started without ReShade.
 
 Double-click examples (all use PQ HDR10, 3440x1440, 1300 nits, daylight,
-a moving figure-eight camera and a 60 rendered-FPS cap for comparison):
+a static camera and a 60 rendered-FPS cap for comparison; pass pan explicitly
+for the moving figure-eight camera):
   run_d3d12.bat     Native D3D12, no DLSS, no Frame Generation
   run_dlss.bat      DLSS Quality, no Frame Generation
   run_dlss_fg.bat   DLSS Quality + 2x Frame Generation
@@ -102,9 +103,9 @@ Examples:
   run_dlss_fg.bat 60 static 3840 2160
 
 Equivalent direct commands:
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss off --framegen 1
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
-  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera pan --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss off --framegen 1
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 1
+  BenchmarkHost12.exe --mode pq --width 3440 --height 1440 --fps 60 --camera static --lighting daylight --peak-nits 1300 --dlss quality --framegen 2
 
 DLSS modes:
   off, dlaa, quality, balanced, performance, ultraperformance

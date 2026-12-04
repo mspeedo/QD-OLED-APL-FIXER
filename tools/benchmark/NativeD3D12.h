@@ -2,6 +2,7 @@
 // Native D3D12 scene backend. D3D11 descriptors are used solely as legacy
 // scene-state descriptions; no D3D11 device, context or D3D11On12 is used.
 #include <d3d12.h>
+#include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 #include <atomic>
 #include <memory>
@@ -202,7 +203,7 @@ struct View:Ref{
     ~View(){if(heap)heap->release(slot);}
     D3D12_CPU_DESCRIPTOR_HANDLE handle()const{return heap->at(slot);}
 };
-struct Shader:Ref{std::vector<unsigned char> code;D3D12_SHADER_BYTECODE bytecode()const{return {code.data(),code.size()};}};
+struct Shader:Ref{std::string name;std::vector<unsigned char> code;D3D12_SHADER_BYTECODE bytecode()const{return {code.data(),code.size()};}};
 struct Layout:Ref{std::vector<D3D12_INPUT_ELEMENT_DESC> elements;};
 template<class D>struct State:Ref{D desc={};};
 using Raster=State<D3D11_RASTERIZER_DESC>;using Depth=State<D3D11_DEPTH_STENCIL_DESC>;using Blend=State<D3D11_BLEND_DESC>;using Sampler=State<D3D11_SAMPLER_DESC>;
@@ -341,9 +342,28 @@ struct Context:Ref{
             auto& b=p.BlendState.RenderTarget[i];b.SrcBlend=D3D12_BLEND_ONE;b.DestBlend=D3D12_BLEND_ZERO;b.BlendOp=D3D12_BLEND_OP_ADD;b.SrcBlendAlpha=D3D12_BLEND_ONE;b.DestBlendAlpha=D3D12_BLEND_ZERO;b.BlendOpAlpha=D3D12_BLEND_OP_ADD;b.LogicOp=D3D12_LOGIC_OP_NOOP;b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
             if(blend){auto& d=blend->desc.RenderTarget[blend->desc.IndependentBlendEnable?i:0];b.BlendEnable=d.BlendEnable;b.RenderTargetWriteMask=d.RenderTargetWriteMask;if(!d.BlendEnable)continue;b.SrcBlend=D3D12_BLEND(d.SrcBlend);b.DestBlend=D3D12_BLEND(d.DestBlend);b.BlendOp=D3D12_BLEND_OP(d.BlendOp);b.SrcBlendAlpha=D3D12_BLEND(d.SrcBlendAlpha);b.DestBlendAlpha=D3D12_BLEND(d.DestBlendAlpha);b.BlendOpAlpha=D3D12_BLEND_OP(d.BlendOpAlpha);b.RenderTargetWriteMask=d.RenderTargetWriteMask;}
         }
-        p.BlendState.IndependentBlendEnable=blend&&blend->desc.IndependentBlendEnable;
+        // Each MRT has its own format (HDR RGBA, RG motion, scalar depth).
+        // Explicit per-target descriptors avoid inheriting color blending
+        // or channel state from the first render target.
+        p.BlendState.IndependentBlendEnable=rtCount>1||(blend&&blend->desc.IndependentBlendEnable);
         p.BlendState.AlphaToCoverageEnable=blend&&blend->desc.AlphaToCoverageEnable;
-        ComPtr<ID3D12PipelineState> obj;check(core->device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&obj)),"graphics PSO");auto result=obj.Get();graphics.emplace(k,std::move(obj));return result;
+        ComPtr<ID3D12InfoQueue> info;
+        core->device.As(&info);
+        const UINT64 first=info?info->GetNumStoredMessagesAllowedByRetrievalFilter():0;
+        ComPtr<ID3D12PipelineState> obj;
+        HRESULT hr=core->device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&obj));
+        if(FAILED(hr)){
+            std::fprintf(stderr,"[D3D12] PSO failure VS=%s PS=%s RT count=%u DSV=%u independentBlend=%d\n",
+                vs->name.c_str(),ps?ps->name.c_str():"(none)",rtCount,unsigned(df),p.BlendState.IndependentBlendEnable);
+            for(UINT i=0;i<rtCount;++i)std::fprintf(stderr,"  RT%u format=%u blend=%d mask=%u\n",i,unsigned(formats[i]),p.BlendState.RenderTarget[i].BlendEnable,unsigned(p.BlendState.RenderTarget[i].RenderTargetWriteMask));
+            if(info)for(UINT64 i=first;i<info->GetNumStoredMessagesAllowedByRetrievalFilter();++i){
+                SIZE_T bytes=0;if(FAILED(info->GetMessage(i,nullptr,&bytes))||!bytes)continue;
+                std::vector<unsigned char> data(bytes);auto* msg=reinterpret_cast<D3D12_MESSAGE*>(data.data());
+                if(SUCCEEDED(info->GetMessage(i,msg,&bytes)))std::fprintf(stderr,"[D3D12 debug] %s\n",msg->pDescription);
+            }
+            else std::fprintf(stderr,"[D3D12] Debug messages unavailable; use --debug-d3d12 with Windows Graphics Tools installed.\n");
+        }
+        check(hr,"graphics PSO");auto result=obj.Get();graphics.emplace(k,std::move(obj));return result;
     }
     void prepare(bool indexed){
         core->ensure();auto* cl=core->list.Get();std::array<UINT64,15> handles={},keys={};
