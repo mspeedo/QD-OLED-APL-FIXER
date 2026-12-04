@@ -356,16 +356,16 @@ Compare with the same output dimensions, scene time and AA settings; to
 separate D3D12 rasterization from temporal reconstruction, run native D3D12
 with both DLSS and FG off first.
 
-Native D3D12 cloud troubleshooting: the combined sky/balloon pass is again
-the default; splitting it did not resolve the reported artifacts.
-D3D12 now uses a conservative sky pixel shader (strict floating-point,
-FXC optimization level 1, original lattice hash with explicit rounding
-boundaries, masked cloud ray loops rather than divergent breaks). The
-original sample positions, thresholds, cloud density and lighting are
-retained. D3D11 retains the original shader. --legacy-cloud-shader uses
-the original optimized sky variant on D3D12. --split-sky-pass optionally
-enables the previous two-pass experiment. Other shaders keep their
-original compilation options. This experiment is not yet hardware-validated.
+Native D3D12 cloud rendering: the confirmed correction is enabled by
+default (validated visually on RTX 4080 in native D3D12 without DLSS/FG).
+The combined sky pixel shader uses strict floating-point compilation,
+FXC optimization level 1, the original lattice hash with explicit
+rounding boundaries and masked cloud ray loops rather than divergent
+breaks. Sample positions, thresholds, cloud density and lighting are
+retained. The unsuccessful split-pass experiment has been removed.
+D3D11 and other shaders retain their original compilation options.
+--legacy-cloud-shader remains available for diagnostic A/B comparisons.
+The individual cause and performance cost have not been isolated.
 
 Double-click capture_cloud_comparison.bat to create three deterministic PQ
 captures (D3D11, D3D12 original and D3D12 conservative). The capture flag

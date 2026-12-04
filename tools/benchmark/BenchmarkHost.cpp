@@ -389,7 +389,6 @@ struct HostConfig
     bool enableArtifactStress = false;
     bool rawArtifactStress = false;
     bool legacyCloudMotion = false;
-    bool splitSkyPass = false;
     bool legacyCloudShader = false;
     bool captureNativeFrame = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
@@ -1849,24 +1848,6 @@ BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
 {
     return SkyCore(i,true);
 }
-BENCH_SKYWATER_TYPE PSSkyCloudOnly(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
-{
-    return SkyCore(i,false);
-}
-BENCH_SKYWATER_TYPE PSBalloonsOnly(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
-{
-    float2 ndc=float2(i.uv.x*2.0-1.0,1.0-i.uv.y*2.0);
-    float4 wp4=mul(float4(ndc,1,1),g_InvViewProj);
-    float3 rd=normalize(wp4.xyz/wp4.w-g_CamPos.xyz);
-    float3 balloon;
-    if(!EvalBalloonsNits(g_CamPos.xyz,rd,balloon))discard;
-    // Identical priority to the combined pass: foreground stress target
-    // remains in front of balloons, including partial pixel coverage.
-    float4 stress=EvalSkyStress(ndc,rd);
-    if(stress.a>=1.0)discard;
-    return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloon*(1.0-stress.a),1),wp4.xyz/wp4.w,1.0);
-}
-
 // ============================================================================
 // PASS F: DEPTH-AWARE ANIMATED ALPINE LAKE WATER
 // ============================================================================
@@ -3974,8 +3955,9 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
         else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.rawArtifactStress = true;
         else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
-        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0) cfg.splitSkyPass = false;
-        else if (std::strcmp(argv[i], "--split-sky-pass") == 0) cfg.splitSkyPass = true;
+        // The combined sky pass is permanent. Accept old flags for compatibility.
+        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0 ||
+                 std::strcmp(argv[i], "--split-sky-pass") == 0) {}
         else if (std::strcmp(argv[i], "--legacy-cloud-shader") == 0) cfg.legacyCloudShader = true;
         else if (std::strcmp(argv[i], "--capture-native-frame") == 0) cfg.captureNativeFrame = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
@@ -4327,8 +4309,6 @@ static int RunBenchmark(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",       "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSSky",                "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSky",                "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSkyCloudOnly",       "ps_5_0" },
-                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSBalloonsOnly",        "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWaterMain",          "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWaterMain",          "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "VSFullscreen",         "vs_5_0" },
@@ -4350,11 +4330,9 @@ static int RunBenchmark(int argc, char **argv)
                 if (!CompileShader(e.src, e.name, e.fn, e.prof, blob)) return 99;
             }
             const std::string safeSky="#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL;
-            for(const char* entry:{"PSSky","PSSkyCloudOnly","PSBalloonsOnly"}){
-                ComPtr<ID3DBlob> blob;
-                if(!CompileShader(safeSky.c_str(),"SafeSky.hlsl",entry,"ps_5_0",blob,
-                    D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS))return 99;
-            }
+            ComPtr<ID3DBlob> safeSkyBlob;
+            if(!CompileShader(safeSky.c_str(),"SafeSky.hlsl","PSSky","ps_5_0",safeSkyBlob,
+                D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS))return 99;
             std::printf("[BenchmarkHost] --check-shaders OK: all %zu SM5.0 HLSL shaders compiled cleanly!\n",
                         sizeof(entries) / sizeof(entries[0]));
             return 0;
@@ -4376,10 +4354,9 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
 #ifdef BENCH_NATIVE_D3D12
-    const bool splitSky=cfg.splitSkyPass;
+    // Keep the hardware-validated sky variant as the D3D12 default.
     const bool safeClouds=!cfg.legacyCloudShader;
 #else
-    const bool splitSky=false;
     const bool safeClouds=false;
 #endif
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
@@ -4529,7 +4506,6 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
     ComPtr<ID3DBlob> bVsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
-    ComPtr<ID3DBlob> bPsSkyCloud,bPsBalloons;
     ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
@@ -4551,12 +4527,8 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
     const std::string skyHLSL=safeClouds?"#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL:sceneHLSL;
     const UINT skyFlags=safeClouds?(D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS):D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    std::printf("[BenchmarkHost] Sky shader: %s (%s pass).\n",safeClouds?"strict FP / masked cloud loops":"original",splitSky?"split":"combined");
+    std::printf("[BenchmarkHost] Sky shader: %s.\n",safeClouds?"strict FP / masked cloud loops":"original");
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
-    if(splitSky||checkMotionPipelines){
-        if(!CompileShader(skyHLSL.c_str(),"Scene.hlsl","PSSkyCloudOnly","ps_5_0",bPsSkyCloud,skyFlags)||
-           !CompileShader(skyHLSL.c_str(),"Scene.hlsl","PSBalloonsOnly","ps_5_0",bPsBalloons,skyFlags))return 35;
-    }
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "VSFullscreen",         "vs_5_0", bVsFs))        return 38;
@@ -4575,7 +4547,6 @@ static int RunBenchmark(int argc, char **argv)
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
     ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater;
-    ComPtr<ID3D11PixelShader> psSkyCloud,psBalloons;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
@@ -4593,8 +4564,6 @@ static int RunBenchmark(int argc, char **argv)
     device->CreatePixelShader( bPsMidGrass->GetBufferPointer(),  bPsMidGrass->GetBufferSize(),  nullptr, &psMidGrass);
     device->CreateVertexShader(bVsSky->GetBufferPointer(),       bVsSky->GetBufferSize(),       nullptr, &vsSky);
     device->CreatePixelShader( bPsSky->GetBufferPointer(),       bPsSky->GetBufferSize(),       nullptr, &psSky);
-    if(bPsSkyCloud&&(FAILED(device->CreatePixelShader(bPsSkyCloud->GetBufferPointer(),bPsSkyCloud->GetBufferSize(),nullptr,&psSkyCloud))||
-        FAILED(device->CreatePixelShader(bPsBalloons->GetBufferPointer(),bPsBalloons->GetBufferSize(),nullptr,&psBalloons))))return 35;
     device->CreateVertexShader(bVsWater->GetBufferPointer(),     bVsWater->GetBufferSize(),     nullptr, &vsWater);
     device->CreatePixelShader( bPsWater->GetBufferPointer(),     bPsWater->GetBufferSize(),     nullptr, &psWater);
     device->CreateVertexShader(bVsFs->GetBufferPointer(),        bVsFs->GetBufferSize(),        nullptr, &vsFs);
@@ -4668,7 +4637,7 @@ static int RunBenchmark(int argc, char **argv)
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
     NAME_SHADER(vsGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
     NAME_SHADER(vsFlowerSh);NAME_SHADER(vsFlower);NAME_SHADER(psFlower);
-    NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(psSkyCloud);NAME_SHADER(psBalloons);NAME_SHADER(vsWater);NAME_SHADER(psWater);
+    NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
     NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
     NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);
 #undef NAME_SHADER
@@ -4711,8 +4680,6 @@ static int RunBenchmark(int argc, char **argv)
         test(vsGrass.Get(),psMidGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
-        test(vsSky.Get(),psSkyCloud.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
-        test(vsSky.Get(),psBalloons.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
         test(vsWater.Get(),psWater.Get(),ilWater.Get(),3,sky,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
         test(vsFs.Get(),psAoBlur.Get(),nullptr,1,ao,nullptr,nullptr);
@@ -4772,7 +4739,7 @@ static int RunBenchmark(int argc, char **argv)
             context->core->idle();context->clearBindings();context->graphics.clear();
             std::printf("[Motion PSO test] HDR reference chart is pixel-identical across 8 frames.\n");
         }
-        std::printf("[Motion PSO test] All 22 landscape pipelines passed on WARP.\n");
+        std::printf("[Motion PSO test] All 20 landscape pipelines passed on WARP.\n");
         return 0;
     }
 #endif
@@ -5861,12 +5828,8 @@ static int RunBenchmark(int argc, char **argv)
         context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
         context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
         context->VSSetShader(vsSky.Get(), nullptr, 0);
-        context->PSSetShader(splitSky?psSkyCloud.Get():psSky.Get(), nullptr, 0);
+        context->PSSetShader(psSky.Get(), nullptr, 0);
         context->Draw(3, 0);
-        if(splitSky&&winState.enableBalloons){
-            context->PSSetShader(psBalloons.Get(),nullptr,0);
-            context->Draw(3,0);
-        }
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
         // --- PASS 2f: Depth-Aware Alpine Lake Water ---
@@ -6004,7 +5967,7 @@ static int RunBenchmark(int argc, char **argv)
             context->OMSetRenderTargets(0,nullptr,nullptr);
             ComPtr<ID3D11Texture2D> back;
 #ifdef BENCH_NATIVE_D3D12
-            const char* path=safeClouds?(splitSky?"native-d3d12-safe-split.hdrraw":"native-d3d12-safe.hdrraw"):(splitSky?"native-d3d12-legacy-split.hdrraw":"native-d3d12-legacy.hdrraw");
+            const char* path=safeClouds?"native-d3d12-safe.hdrraw":"native-d3d12-legacy.hdrraw";
 #else
             const char* path="native-d3d11.hdrraw";
 #endif
