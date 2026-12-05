@@ -1,0 +1,363 @@
+[
+  {
+    "branch": "test/perceptual-anti-halo",
+    "sha": "5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad",
+    "title": "Fix out-of-bounds shared histogram row reads in v9.9.3\n\nReShade FX does not short-circuit logical AND. Clamp all four batched row-mask reads to the last allocated entry, retaining original validity predicates and accumulation order.",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3577,10 +3577,12 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/shader-benchmark-nsight",
+    "sha": "4e2d55abf48f06190b91ede914bd04a2e075f504",
+    "title": "Add HDR reference tests, screenshot replay, artifact stress and inspection zoom\n\nSquash test/shader-benchmark-artifact-stress: native SSAA/TAA reference and HDRRAW analysis, JXR/HDRRAW replay, optional artifact stress rig, cursor-centered nearest-neighbor zoom and drag pan, and automated verification.\n\nSource: bd6c4284337315bb085fab7ad23fd63ef128d8be",
+    "files": [
+      {
+        "path": ".github/workflows/build-benchmark.yml",
+        "hunks": [
+          "@@ -4,6 +4,8 @@ on:",
+          "@@ -42,16 +44,39 @@ jobs:"
+        ]
+      },
+      {
+        "path": "tools/benchmark/BenchmarkHost.cpp",
+        "hunks": [
+          "@@ -48,6 +48,10 @@",
+          "@@ -345,17 +349,24 @@ struct HostConfig",
+          "@@ -364,6 +375,7 @@ struct WindowState",
+          "@@ -1555,11 +1567,82 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result)",
+          "@@ -3456,13 +3539,23 @@ static const wchar_t *LightingLabel(int m) { return (m == 1) ? L\"Daylight\" : ((m",
+          "@@ -3495,6 +3588,8 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)",
+          "@@ -3506,12 +3601,35 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara",
+          "@@ -3539,12 +3657,23 @@ static HostConfig ParseArgs(int argc, char **argv)",
+          "@@ -3572,7 +3701,17 @@ static HostConfig ParseArgs(int argc, char **argv)",
+          "@@ -3831,9 +3970,14 @@ static void FormatHDRStats(const D3D11_MAPPED_SUBRESOURCE &map,UINT width,UINT h",
+          "@@ -3870,6 +4014,9 @@ int main(int argc, char **argv)",
+          "@@ -3899,6 +4046,10 @@ int main(int argc, char **argv)",
+          "@@ -3907,7 +4058,7 @@ int main(int argc, char **argv)",
+          "@@ -3922,12 +4073,14 @@ int main(int argc, char **argv)",
+          "@@ -3971,7 +4124,12 @@ int main(int argc, char **argv)",
+          "@@ -4043,6 +4201,17 @@ int main(int argc, char **argv)",
+          "@@ -4278,6 +4447,34 @@ int main(int argc, char **argv)",
+          "@@ -4369,6 +4566,7 @@ int main(int argc, char **argv)",
+          "@@ -4407,16 +4605,138 @@ int main(int argc, char **argv)",
+          "@@ -4460,7 +4780,7 @@ int main(int argc, char **argv)",
+          "@@ -4554,9 +4874,15 @@ int main(int argc, char **argv)",
+          "@@ -4593,16 +4919,17 @@ int main(int argc, char **argv)",
+          "@@ -4923,6 +5250,17 @@ int main(int argc, char **argv)",
+          "@@ -4962,8 +5300,9 @@ int main(int argc, char **argv)",
+          "@@ -4983,16 +5322,49 @@ int main(int argc, char **argv)"
+        ]
+      },
+      {
+        "path": "tools/benchmark/HdrImageReplay.h",
+        "hunks": [
+          "@@ -0,0 +1,401 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/InspectionZoom.h",
+        "hunks": [
+          "@@ -0,0 +1,264 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/README.txt",
+        "hunks": [
+          "@@ -38,6 +38,11 @@ measurement, then records exact D3D11 hardware GPU timestamps (median, mean,",
+          "@@ -53,6 +58,8 @@ Quick Start",
+          "@@ -64,6 +71,16 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)",
+          "@@ -222,3 +239,15 @@ effect-local definitions are restored and reloaded before completion. Forced"
+        ]
+      },
+      {
+        "path": "tools/benchmark/REFERENCE_TEST.md",
+        "hunks": [
+          "@@ -0,0 +1,68 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/ReferenceTest.h",
+        "hunks": [
+          "@@ -0,0 +1,84 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/ShaderBenchAddon.cpp",
+        "hunks": [
+          "@@ -32,6 +32,8 @@ static_assert(RESHADE_API_VERSION == 20, \"Build ShaderBench against ReShade SDK",
+          "@@ -105,6 +107,9 @@ struct SavedTechnique",
+          "@@ -749,6 +754,15 @@ static void FinishCurrentCase(reshade::api::effect_runtime *runtime, BenchRuntim",
+          "@@ -874,14 +888,78 @@ static void OnBeginEffects(",
+          "@@ -950,6 +1028,17 @@ static void OnFinishEffects(",
+          "@@ -1160,6 +1249,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID)"
+        ]
+      },
+      {
+        "path": "tools/benchmark/analyze_reference.py",
+        "hunks": [
+          "@@ -0,0 +1,186 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/requirements-reference.txt",
+        "hunks": [
+          "@@ -0,0 +1 @@"
+        ]
+      },
+      {
+        "path": "tools/benchmark/run_reference.bat",
+        "hunks": [
+          "@@ -0,0 +1,5 @@"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-5pass-no-setup",
+    "sha": "e4d675ba07280d97502d8825727a421a5554e69f",
+    "title": "Experiment: 5-pass pipeline eliminating APL setup pass and running neural motion in parallel with HL_Bilateral_V",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -685,58 +685,54 @@ uniform bool GraphUsePQSpace <",
+          "@@ -762,23 +758,7 @@ sampler3D PQHDRLUTSampler",
+          "@@ -799,82 +779,25 @@ storage2D<int> StorageAPLMeasurementClock",
+          "@@ -1223,19 +1146,19 @@ float3 PQFrameLUT_ToNits(float3 pq)",
+          "@@ -1693,8 +1616,7 @@ float4 ComputeBoostRolloffParamsFromSceneLogGain(float sceneLogGain)",
+          "@@ -2747,13 +2669,35 @@ float3 DrawAPLGraphOverlay(float2 texcoord, float3 sceneColor)",
+          "@@ -3024,6 +2968,23 @@ bool APL_MeasurementDue(bool hasPrevious)",
+          "@@ -3041,124 +3002,24 @@ void APL_UpdateSmoothClock(bool hasPrevious)",
+          "@@ -3222,13 +3083,15 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3239,6 +3102,10 @@ groupshared float APL_StripeOffset10[512];",
+          "@@ -3260,7 +3127,7 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist",
+          "@@ -3271,8 +3138,8 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist",
+          "@@ -3285,259 +3152,71 @@ float NeuralFastLinearToPQ(float linearVal)",
+          "@@ -3546,7 +3225,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3590,14 +3269,14 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3606,26 +3285,26 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3645,9 +3324,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3694,9 +3373,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3719,7 +3398,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3729,8 +3410,8 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3752,18 +3433,16 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3775,15 +3454,49 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3797,8 +3510,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -4025,7 +3737,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4102,17 +3814,231 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4407,10 +4333,10 @@ void VS_MainPass(",
+          "@@ -4515,7 +4441,7 @@ float4 PS_MainPass(",
+          "@@ -4841,16 +4767,6 @@ technique EOTF_Boost_1D_APL_LUT",
+          "@@ -4864,7 +4780,7 @@ technique EOTF_Boost_1D_APL_LUT",
+          "@@ -4914,7 +4830,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-5pass-no-setup-scalar-lut",
+    "sha": "29023e0049e8b8b255c191833ae094a93c9ec872",
+    "title": "Keep histogram group barriers outside texture-dependent measurement predicate",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3030,8 +3030,9 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3051,7 +3052,7 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-exact-offset-division",
+    "sha": "8d6b1f6adc4235b3a551f228429c724bdcf2315c",
+    "title": "Experiment: exact histogram offset via float quotient and integer correction",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -2891,7 +2891,13 @@ int APL_EncodeWithinBinOffset10(int lumaQ4, int lumaBin)"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-512-motion",
+    "sha": "7d8cb4c6f59b9d37653365a5c2031cf3508d329e",
+    "title": "Experiment: scale fused APL+Motion solver pass to 512 threads with 8-way bin striping",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3234,8 +3234,9 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3380,18 +3381,21 @@ void RunNeuralSharpenMotionGroup(uint lane)",
+          "@@ -3425,19 +3429,22 @@ void RunNeuralSharpenMotionGroup(uint lane)",
+          "@@ -3514,9 +3521,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3537,7 +3544,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3546,7 +3553,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3560,19 +3567,18 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3628,11 +3634,13 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3642,50 +3650,62 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3769,9 +3789,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -4843,7 +4863,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-reduce-solve",
+    "sha": "4986d46764ab7578d90e2a459145b33c8c7ebb4c",
+    "title": "Experiment: fuse APL row histogram reduction into solver pass",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -957,62 +957,6 @@ storage2D<int> StorageAPLRowMeta",
+          "@@ -3289,113 +3233,9 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3436,7 +3276,7 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist",
+          "@@ -3470,17 +3310,95 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr",
+          "@@ -3490,10 +3408,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr",
+          "@@ -3544,9 +3459,17 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr",
+          "@@ -4865,16 +4788,6 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-reduce-solve-motion",
+    "sha": "27d74ea742d5743856a4fac4f4ec71ed89622491",
+    "title": "Experiment: run Neural_Sharpen_Motion in parallel group 1 of fused APL solver pass",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3275,10 +3275,232 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist",
+          "@@ -3938,15 +4160,6 @@ float4 NeuralPReLU4(float4 v, float4 a)",
+          "@@ -4107,210 +4320,6 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo",
+          "@@ -4791,7 +4800,7 @@ technique EOTF_Boost_1D_APL_LUT",
+          "@@ -4847,15 +4856,6 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-unrolled-motion",
+    "sha": "849b33c87070c7a65e027047b84203c51160e461",
+    "title": "Experiment: batch 4x unconditional row loads in fused APL+Motion pass and skip PQ LUT setup outside PQ mode",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3090,7 +3090,7 @@ void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID",
+          "@@ -3560,20 +3560,66 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,",
+          "@@ -3583,19 +3629,17 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID,"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-histogram-4banks",
+    "sha": "ad7db35d74f62339b96431fac3bb3c5ca19ab636",
+    "title": "Experiment: four-bank replicated packed APL tile histogram",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3037,17 +3037,18 @@ void APL_DecodePackedFullFrameSample(",
+          "@@ -3217,7 +3218,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3252,10 +3256,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID",
+          "@@ -3264,7 +3268,10 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-apl-solve-parallel-motion",
+    "sha": "37028b9cbec7856a6dc3c0a51907e2e83f77b4e2",
+    "title": "Experiment: run Neural_Sharpen_Motion in parallel group 1 of APL solver pass (keep parallel APL reduce)",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3435,10 +3435,232 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist",
+          "@@ -4015,15 +4237,6 @@ float4 NeuralPReLU4(float4 v, float4 a)",
+          "@@ -4184,210 +4397,6 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo",
+          "@@ -4878,7 +4887,7 @@ technique EOTF_Boost_1D_APL_LUT",
+          "@@ -4934,15 +4943,6 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-direct-boost-scale",
+    "sha": "a9c12c1ecc6dc3791f18e16fd3ad3ce29371c0cb",
+    "title": "Experiment: return direct gain for uncompressed pixels, preserve roll-off scale math",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1829,21 +1829,22 @@ bool IsHighlightDetailActive(float4 boostParams)",
+          "@@ -1858,11 +1859,11 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos",
+          "@@ -1875,7 +1876,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos",
+          "@@ -2036,8 +2037,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2067,8 +2067,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-128x4",
+    "sha": "9e99e2fd9982dba5ddcc8b5b141d910d48cfc369",
+    "title": "Experiment: horizontal bilateral 128 threads by four rows",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3822,8 +3822,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3841,7 +3841,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3862,7 +3862,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4917,9 +4917,9 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-bilateral-batched",
+    "sha": "6f9580c3284f7a7a05530531bfad6fbc6613c497",
+    "title": "Experiment: batch eight horizontal bilateral rows behind one group barrier",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,8 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3835,31 +3836,38 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3871,13 +3879,13 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3888,8 +3896,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-bilateral-doublebuf-halo",
+    "sha": "7b5fc463c152b1d4b0ddc142429b3d01e3227f04",
+    "title": "Experiment: double-buffer horizontal bilateral tile row and split halo loads across warps",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,8 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3839,23 +3840,40 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3865,19 +3883,20 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3888,8 +3907,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_"
+        ]
+      }
+    ]
+  }
+]
