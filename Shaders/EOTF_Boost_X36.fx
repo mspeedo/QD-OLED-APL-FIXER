@@ -1942,6 +1942,29 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)
     return neutral.xxx + rayScale * (color - neutral.xxx);
 }
 
+// Reuse the boost stage's physical linear-light luminance when the
+// saturation transform is known not to encounter channel clipping.
+// PQ luma proxy used by the sharpener is intentionally NOT substituted.
+float3 HDRSaturationPQSharedLuma(float3 boosted, float knownLuma)
+{
+    float3 c = clamp(boosted, 0.0, 10000.0);
+    if (HDRSaturationPercent <= 100)
+        return HDRSaturationLinearRGB(c, true);
+
+    float limit = HDRSaturationLimitNits();
+    // For saturation increases the original ray solver returns identity
+    // at a zero channel or at/above the channel limit. With nonnegative
+    // RGB, max(c) < limit <= 10000 also proves that no high clipping occurred.
+    if (Max3(c) >= limit || min(c.r, min(c.g, c.b)) <= 0.0 ||
+        (c.r == c.g && c.g == c.b))
+        return c;
+
+    float rayScale = HDRSaturationRayScale(c, knownLuma, limit);
+    if (rayScale == 1.0)
+        return c;
+    return knownLuma.xxx + rayScale * (c - knownLuma.xxx);
+}
+
 float3 HDRSaturationBuffer(float3 color)
 {
     if (HDRSaturationPercent == 100)
@@ -1998,7 +2021,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
 
                 // Clamp boosted PQ luminance to [0, 10000] nits before adjusting chroma.
                 if (HDRSaturationPercent != 100)
-                    boostedColorNits = HDRSaturationLinearRGB(clamp(boostedColorNits, 0.0, 10000.0), true);
+                    boostedColorNits = HDRSaturationPQSharedLuma(boostedColorNits, originalLumaNits * colorScale);
 
                 result = LinearToPQBT2100(saturate(max(boostedColorNits, 0.0) / 10000.0));
             }
