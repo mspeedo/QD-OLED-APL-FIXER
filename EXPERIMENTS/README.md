@@ -5,7 +5,7 @@
 ## Start here
 
 - [Branch-by-branch experiment review](BRANCH_REVIEW.md) — 44 experiments, implementation summaries, measured results, decisions and pitfalls.
-- [Nsight hardware profiling](PROFILER.md) — verified CSV findings for 9.9.2, hashes and reproduction workflow.
+- [Nsight hardware profiling](PROFILER.md) — verified CSV findings for 9.9.2 and 9.9.3 (Main_Boost with sharpening enabled), hashes and reproduction workflow.
 - [Exact branch inventory](branch-inventory.json) — original names and full commit SHAs.
 - [Measurement index](measurement-index.json) — all 144 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
 - Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json).
@@ -35,8 +35,8 @@ The accepted historical winner is 256-thread fused APL/response/motion, batched 
 
 ## Next optimization round
 
-1. Rebenchmark corrected 9.9.3 with sharpen on/off and compare HDR output against 9.9.2. Refresh per-pass Nsight captures.
-2. Main_Boost: independent partial accumulators and math/texture scheduling, reuse exact intermediates; preserve neural model/halo/guide. High NOTSEL in 9.9.2 means do not blindly target fewer registers.
+1. Rebenchmark corrected 9.9.3 with sharpen on/off and compare HDR output against 9.9.2. New 9.9.3 Main_Boost sharpen-ON Nsight capture is archived: same 37 registers / 5343 reported warp latency, nearly identical stall mix; no elapsed-time conclusion. Still obtain sharpen-OFF and isolated compute pass traces.
+2. Main_Boost: independent partial accumulators and math/texture scheduling, reuse exact intermediates; preserve neural model/halo/guide. High NOTSEL in both 9.9.2 and 9.9.3 suggests do not blindly target fewer registers.
 3. Histogram build: memory latency and scheduling; retain row validation, maximum-luminance tracking, rolling phases and exact arithmetic.
 4. Horizontal/vertical: profile new filter first; revisit vertical tie only with correctness evidence.
 5. Investigate outside-pass overhead without assuming fewer passes automatically win. Preserve PQ/scRGB/SDR, LUT/OSD/graph, color preservation, motion state, no races or OOB. Keep scene reset, DLSS Quality + FG2, static camera, fullscreen, 2 s warmup, A/B/A and settings readback, verify restore/closure. Read [bridge instructions](https://github.com/mspeedo/reshade/blob/test/x36-live-bridge/tools/x36-profiler/BRIDGE.md).

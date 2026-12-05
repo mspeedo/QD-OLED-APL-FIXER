@@ -1,0 +1,280 @@
+{
+  "date": "2026-12-05",
+  "scope": "Main_Boost selected range. Version/setting labels supplied by user; CSV does not encode source commit or complete capture settings.",
+  "expected_9_9_3_source_commit": "5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad",
+  "captures": [
+    {
+      "filename": "main_boost.csv",
+      "sha256": "f52512da5081c57f2eb6ee2ae1bc71d194171eb8afd738ff726eb07d0484cef8",
+      "version": "9.9.2",
+      "sharpen": true,
+      "hash": "0x5715545a6f73063f",
+      "sample_fraction": 0.9998406374501992,
+      "reported_warps": "~11",
+      "registers": 37,
+      "peak_live_registers": 32,
+      "reported_shared_memory": "~180 - 1440",
+      "average_warp_latency": 5343,
+      "instruction_mix": 993,
+      "warp_state_samples": 25096,
+      "stall_counts": {
+        "SELECT": 2070,
+        "NOTSEL": 9511,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 502,
+        "WAIT": 3200,
+        "NOINST": 1063,
+        "DISPCH": 366,
+        "MATHTH": 2566,
+        "SHRTSB": 1305,
+        "MIOT": 636,
+        "DRAIN": 12,
+        "IMCMIS": 8,
+        "MEMBAR": 0,
+        "LGSB": 3690,
+        "TEXTHR": 119,
+        "LGTHR": 0,
+        "MISC": 48
+      },
+      "stall_percent": {
+        "SELECT": 8.248326426522155,
+        "NOTSEL": 37.8984698756774,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 2.000318775900542,
+        "WAIT": 12.75103602167676,
+        "NOINST": 4.235734778450749,
+        "DISPCH": 1.4583997449792796,
+        "MATHTH": 10.224737009882054,
+        "SHRTSB": 5.200031877590054,
+        "MIOT": 2.534268409308256,
+        "DRAIN": 0.047816385081287854,
+        "IMCMIS": 0.031877590054191905,
+        "MEMBAR": 0,
+        "LGSB": 14.703538412496016,
+        "TEXTHR": 0.47417915205610456,
+        "LGTHR": 0,
+        "MISC": 0.19126554032515142
+      },
+      "source_correlation": "None",
+      "executed_instruction_fields": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "filename": "main_boost_sharpen disabled.csv",
+      "sha256": "2924309572c8045c351169df15d53288dc4c698749206ba46c372ed9785efcae",
+      "version": "9.9.2",
+      "sharpen": false,
+      "hash": "0x5715545a6f73063f",
+      "sample_fraction": 0.999723909442297,
+      "reported_warps": "~11",
+      "registers": 37,
+      "peak_live_registers": 32,
+      "reported_shared_memory": "~180 - 1440",
+      "average_warp_latency": 3125,
+      "instruction_mix": 993,
+      "warp_state_samples": 14484,
+      "stall_counts": {
+        "SELECT": 1153,
+        "NOTSEL": 3202,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 384,
+        "WAIT": 2718,
+        "NOINST": 473,
+        "DISPCH": 121,
+        "MATHTH": 1067,
+        "SHRTSB": 1346,
+        "MIOT": 1491,
+        "DRAIN": 9,
+        "IMCMIS": 13,
+        "MEMBAR": 0,
+        "LGSB": 2420,
+        "TEXTHR": 51,
+        "LGTHR": 0,
+        "MISC": 36
+      },
+      "stall_percent": {
+        "SELECT": 7.96050814692074,
+        "NOTSEL": 22.107152720243025,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 2.651201325600663,
+        "WAIT": 18.765534382767193,
+        "NOINST": 3.2656724661695664,
+        "DISPCH": 0.8354045843689588,
+        "MATHTH": 7.366749516708092,
+        "SHRTSB": 9.293012979839823,
+        "MIOT": 10.294117647058824,
+        "DRAIN": 0.06213753106876554,
+        "IMCMIS": 0.08975421154377244,
+        "MEMBAR": 0,
+        "LGSB": 16.708091687379177,
+        "TEXTHR": 0.352112676056338,
+        "LGTHR": 0,
+        "MISC": 0.24855012427506215
+      },
+      "source_correlation": "None",
+      "executed_instruction_fields": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "filename": "main_boost 9.9.3 with sharpen.csv",
+      "sha256": "eabc9661a3a63e0456db2490d8121c1512647a1bd84bcef5f6c110c35ff23297",
+      "version": "9.9.3",
+      "sharpen": true,
+      "hash": "0xec9fe1d4a4b851af",
+      "sample_fraction": 0.999279423538831,
+      "reported_warps": "~10",
+      "registers": 37,
+      "peak_live_registers": 32,
+      "reported_shared_memory": "~204 - 1632",
+      "average_warp_latency": 5343,
+      "instruction_mix": 983,
+      "warp_state_samples": 24962,
+      "stall_counts": {
+        "SELECT": 2103,
+        "NOTSEL": 9335,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 471,
+        "WAIT": 3155,
+        "NOINST": 1038,
+        "DISPCH": 388,
+        "MATHTH": 2556,
+        "SHRTSB": 1437,
+        "MIOT": 647,
+        "DRAIN": 7,
+        "IMCMIS": 16,
+        "MEMBAR": 0,
+        "LGSB": 3671,
+        "TEXTHR": 93,
+        "LGTHR": 0,
+        "MISC": 45
+      },
+      "stall_percent": {
+        "SELECT": 8.4248057046711,
+        "NOTSEL": 37.396843201666535,
+        "THDBAR": 0,
+        "SLEEP": 0,
+        "BRANCH": 1.8868680394199182,
+        "WAIT": 12.639211601634484,
+        "NOINST": 4.1583206473840235,
+        "DISPCH": 1.5543626311994232,
+        "MATHTH": 10.239564137488983,
+        "SHRTSB": 5.756750260395801,
+        "MIOT": 2.5919397484175946,
+        "DRAIN": 0.028042624789680313,
+        "IMCMIS": 0.06409742809069786,
+        "MEMBAR": 0,
+        "LGSB": 14.706353657559491,
+        "TEXTHR": 0.37256630077718134,
+        "LGTHR": 0,
+        "MISC": 0.18027401650508773
+      },
+      "source_correlation": "None",
+      "executed_instruction_fields": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "other_sampled_shaders_9_9_3": [
+    {
+      "type": "Compute",
+      "hash": "0xbbc1e2ec9f868dc3",
+      "samples": 14,
+      "sample_fraction": 0.0005604483586869496
+    },
+    {
+      "type": "Vertex",
+      "hash": "0xf97358b83a9d04b2",
+      "samples": 4,
+      "sample_fraction": 0.0001601281024819856
+    }
+  ],
+  "compute_inventory_9_9_3": [
+    {
+      "inferred_pass": "frame setup",
+      "hash": "0x0d9c8af304c96678",
+      "group": [
+        256,
+        1,
+        1
+      ],
+      "registers": 34,
+      "reported_warps": 48,
+      "shared_bytes": 256,
+      "live_registers": 30,
+      "samples": 0
+    },
+    {
+      "inferred_pass": "histogram build",
+      "hash": "0xd93b5014d10eed1e",
+      "group": [
+        16,
+        16,
+        1
+      ],
+      "registers": 33,
+      "reported_warps": 48,
+      "shared_bytes": 2304,
+      "live_registers": 31,
+      "samples": 0
+    },
+    {
+      "inferred_pass": "fused solver/motion",
+      "hash": "0x744377be67f0b2d2",
+      "group": [
+        256,
+        1,
+        1
+      ],
+      "registers": 42,
+      "reported_warps": 40,
+      "shared_bytes": 10752,
+      "live_registers": 36,
+      "samples": 0
+    },
+    {
+      "inferred_pass": "horizontal highlight recovery",
+      "hash": "0x6ed369415d051e7c",
+      "group": [
+        128,
+        1,
+        1
+      ],
+      "registers": 40,
+      "reported_warps": 48,
+      "shared_bytes": 768,
+      "live_registers": 29,
+      "samples": 0
+    },
+    {
+      "inferred_pass": "vertical highlight recovery",
+      "hash": "0xbbc1e2ec9f868dc3",
+      "group": [
+        16,
+        16,
+        1
+      ],
+      "registers": 62,
+      "reported_warps": 32,
+      "shared_bytes": 11520,
+      "live_registers": 52,
+      "samples": 14
+    }
+  ],
+  "limitations": "Stall shares derived from raw counts in CSV columns 21–38. Header misalignment around dependency/top stall columns; do not infer meanings for extra numeric fields. Instruction Mix is not executed instructions. Sample counts and proportions are not GPU duration. No source correlation; zero executed-instruction fields unavailable. Other passes have no meaningful samples in selected interval."
+}
