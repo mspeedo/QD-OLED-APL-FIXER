@@ -1002,6 +1002,28 @@ storage2D<float> StorageHLPQ_B
     Texture = TexHLPQ_B;
 };
 
+// Full-resolution FP32 perceptual luma, built by the existing horizontal
+// highlight pass. This is the exact neural PQ-code proxy, not physical luma.
+texture TexSharedSharpenLuma
+{
+    Width = BUFFER_WIDTH;
+    Height = BUFFER_HEIGHT;
+    Format = R32F;
+};
+sampler SamplerSharedSharpenLuma
+{
+    Texture = TexSharedSharpenLuma;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+storage2D<float> StorageSharedSharpenLuma
+{
+    Texture = TexSharedSharpenLuma;
+};
+
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
 {
@@ -4002,6 +4024,28 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
+// Reuse the already loaded 2x2 origin RGB for both physical HL luma
+// and sharpening's weighted PQ-code proxy. The other three samples
+// fill disjoint cache positions. No halo writes or out-of-range stores.
+float HL_ExtractAndCacheSharpenLuma(int hx, int hy)
+{
+    int2 p = int2(hx, hy) * 2;
+    float3 c = tex2Dfetch(ReShade::BackBuffer, p).rgb;
+    tex2Dstore(StorageSharedSharpenLuma, p, GetLuma2020(saturate(c)));
+    if (p.x + 1 < BUFFER_WIDTH)
+        tex2Dstore(StorageSharedSharpenLuma, p + int2(1,0),
+            GetLuma2020(saturate(tex2Dfetch(SamplerBackBufferPoint, p + int2(1,0)).rgb)));
+    if (p.y + 1 < BUFFER_HEIGHT)
+    {
+        tex2Dstore(StorageSharedSharpenLuma, p + int2(0,1),
+            GetLuma2020(saturate(tex2Dfetch(SamplerBackBufferPoint, p + int2(0,1)).rgb)));
+        if (p.x + 1 < BUFFER_WIDTH)
+            tex2Dstore(StorageSharedSharpenLuma, p + int2(1,1),
+                GetLuma2020(saturate(tex2Dfetch(SamplerBackBufferPoint, p + int2(1,1)).rgb)));
+    }
+    return NitsToPQ(max(GetLuma2020(PQFrameLUT_ToNits(c)), 0.0));
+}
+
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
 
@@ -4042,7 +4086,10 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         float centerPQ = 0.0;
         if (hy < APL_HL_HEIGHT)
         {
-            centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
+            if (isPQ && EnableNeuralSharpen && hx < APL_HL_WIDTH)
+                centerPQ = HL_ExtractAndCacheSharpenLuma(hx, hy);
+            else
+                centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
             HL_TileRow[sIdx] = centerPQ;
         }
         // Load both halos alongside the center: no per-row atomic or intermediate barriers.
@@ -4292,7 +4339,7 @@ float NeuralPerceptualPQSat(float3 origColor, int inputMode)
     return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
 }
 
-float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
+float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ, int2 pixel, bool useSharedLuma)
 {
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
@@ -4305,15 +4352,30 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
-        p4 = GetLuma2020(saturate(origColor));
-        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
-        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
-        p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb));
-        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb));
-        p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb));
-        p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
-        p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
-        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
+        [branch]
+        if (useSharedLuma)
+        {
+            float2 invSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+            float4 a = tex2DgatherR(SamplerSharedSharpenLuma, float2(pixel) * invSize);
+            float4 b = tex2DgatherR(SamplerSharedSharpenLuma, float2(pixel + int2(1,0)) * invSize);
+            float4 c = tex2DgatherR(SamplerSharedSharpenLuma, float2(pixel + int2(0,1)) * invSize);
+            float4 d = tex2DgatherR(SamplerSharedSharpenLuma, float2(pixel + int2(1,1)) * invSize);
+            p0 = a.w; p1 = a.z; p2 = b.z;
+            p3 = a.x; p4 = a.y; p5 = b.y;
+            p6 = c.x; p7 = c.y; p8 = d.y;
+        }
+        else
+        {
+            p4 = GetLuma2020(saturate(origColor));
+            p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
+            p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
+            p2 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb));
+            p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb));
+            p5 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb));
+            p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
+            p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
+            p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
+        }
     }
     else
     {
@@ -4501,7 +4563,7 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ);
+            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ, int2(vpos.xy), IsHighlightDetailActive(boostParams));
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
