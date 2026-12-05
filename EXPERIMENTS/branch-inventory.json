@@ -1,0 +1,178 @@
+[
+  {
+    "branch": "test/perceptual-anti-halo",
+    "sha": "5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad"
+  },
+  {
+    "branch": "test/shader-benchmark-nsight",
+    "sha": "4e2d55abf48f06190b91ede914bd04a2e075f504"
+  },
+  {
+    "branch": "test/x36-live-5pass-no-setup",
+    "sha": "e4d675ba07280d97502d8825727a421a5554e69f"
+  },
+  {
+    "branch": "test/x36-live-5pass-no-setup-scalar-lut",
+    "sha": "29023e0049e8b8b255c191833ae094a93c9ec872"
+  },
+  {
+    "branch": "test/x36-live-apl-exact-offset-division",
+    "sha": "8d6b1f6adc4235b3a551f228429c724bdcf2315c"
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-512-motion",
+    "sha": "7d8cb4c6f59b9d37653365a5c2031cf3508d329e"
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-reduce-solve",
+    "sha": "4986d46764ab7578d90e2a459145b33c8c7ebb4c"
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-reduce-solve-motion",
+    "sha": "27d74ea742d5743856a4fac4f4ec71ed89622491"
+  },
+  {
+    "branch": "test/x36-live-apl-fuse-unrolled-motion",
+    "sha": "849b33c87070c7a65e027047b84203c51160e461"
+  },
+  {
+    "branch": "test/x36-live-apl-histogram-4banks",
+    "sha": "ad7db35d74f62339b96431fac3bb3c5ca19ab636"
+  },
+  {
+    "branch": "test/x36-live-apl-solve-parallel-motion",
+    "sha": "37028b9cbec7856a6dc3c0a51907e2e83f77b4e2"
+  },
+  {
+    "branch": "test/x36-live-direct-boost-scale",
+    "sha": "a9c12c1ecc6dc3791f18e16fd3ad3ce29371c0cb"
+  },
+  {
+    "branch": "test/x36-live-h-128x4",
+    "sha": "9e99e2fd9982dba5ddcc8b5b141d910d48cfc369"
+  },
+  {
+    "branch": "test/x36-live-h-bilateral-batched",
+    "sha": "6f9580c3284f7a7a05530531bfad6fbc6613c497"
+  },
+  {
+    "branch": "test/x36-live-h-bilateral-doublebuf-halo",
+    "sha": "7b5fc463c152b1d4b0ddc142429b3d01e3227f04"
+  },
+  {
+    "branch": "test/x36-live-h-bilateral-sync",
+    "sha": "195098ceeec6c49461ecb3ec8fa105f8dc6c2013"
+  },
+  {
+    "branch": "test/x36-live-h-sync-64x4",
+    "sha": "6a620fece8d0881abf8eb2c748b4d771204c7c83"
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x1",
+    "sha": "2f917bd61f9c200621fcf07a97a367cf884c78dc"
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x2",
+    "sha": "4d5270df84894e39779d6f77627481d9a3519332"
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x4",
+    "sha": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c"
+  },
+  {
+    "branch": "test/x36-live-h-sync-256x2",
+    "sha": "109ab2fc5dbc43ee845e21a86d07ead11bd65952"
+  },
+  {
+    "branch": "test/x36-live-highlight-parity-row",
+    "sha": "02b1162aa2e5d5c8a25220fc25e2606a629329f4"
+  },
+  {
+    "branch": "test/x36-live-hl-horizontal-batch4",
+    "sha": "febd1b42ef4276d833a9725cc333bbebf79b4f6a"
+  },
+  {
+    "branch": "test/x36-live-hl-vertical-single-barrier",
+    "sha": "b3831ca2c1af55773659dc0e20ede38911bedbcd"
+  },
+  {
+    "branch": "test/x36-live-log-pq-output-lut",
+    "sha": "07f1fc0acd4e86548a03459bf66203184b850317"
+  },
+  {
+    "branch": "test/x36-live-main-flat-metadata",
+    "sha": "01682379a8119a222b5405ad3f03e9187120259c"
+  },
+  {
+    "branch": "test/x36-live-main-format-specialization",
+    "sha": "5fe6f6aeef10bcdc7a27c4c077a6a7bbbb88d2c0"
+  },
+  {
+    "branch": "test/x36-live-main-highlight-hoist",
+    "sha": "7c805f1a3b7cdda588cb2ad38da26166b1bd6345"
+  },
+  {
+    "branch": "test/x36-live-main-hoist-rolloff",
+    "sha": "16241e6bd03b066e4298badffa41933980f77d13"
+  },
+  {
+    "branch": "test/x36-live-main-neural-l1-stream",
+    "sha": "057150e82f7e758b14376630bbc3ef0dea34af23"
+  },
+  {
+    "branch": "test/x36-live-main-scrgb-sat-direct",
+    "sha": "545cdafe93e6f0b1e5534cedf2de7ccb5cc4a9e3"
+  },
+  {
+    "branch": "test/x36-live-main-vecpq-only",
+    "sha": "95477908f20c349fed6e066fc11896259fc88f02"
+  },
+  {
+    "branch": "test/x36-live-neural-lifetime-reduce",
+    "sha": "dd68f9c202d4335a1445b7239dad6704bdbcc652"
+  },
+  {
+    "branch": "test/x36-live-neural-lifetime-vecpq",
+    "sha": "f230cddd66439423222c2d8b0f301113c13fe6d8"
+  },
+  {
+    "branch": "test/x36-live-neural-luma-gather",
+    "sha": "f87c30e1b43a190974665b0a68347881614f6ea1"
+  },
+  {
+    "branch": "test/x36-live-neural-prune-zero",
+    "sha": "800b8be06e4a475564a349d70122317249168e24"
+  },
+  {
+    "branch": "test/x36-live-neural-static-offsets",
+    "sha": "df5d06ae750334650f5fa8ee3c1e652f9f44c215"
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-coalesced",
+    "sha": "e43240cf0dc6d303f888796c72216002e48aad07"
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-fused-main",
+    "sha": "2dd9bf7f42d7dc7e05898be6c9be24dbd5c808f6"
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-r32",
+    "sha": "55399ff90b7f9b33da1d47e90ff87d8cad15e543"
+  },
+  {
+    "branch": "test/x36-live-neural-zero-mask",
+    "sha": "ac2e7ed768d1419534be452d63967b1fb4ae6cad"
+  },
+  {
+    "branch": "test/x36-live-saturation-homogeneous",
+    "sha": "6af87479aebbf4e7156cbd52b4df9b336003caa5"
+  },
+  {
+    "branch": "test/x36-live-saturation-ray-unnormalized",
+    "sha": "ce0ab41328c057a95c49ee1c7587db89dcd15c74"
+  },
+  {
+    "branch": "test/x36-live-v-bilateral-single-barrier",
+    "sha": "cf351b591f917ce4927e3b59192df3e46e603a43"
+  }
+]
