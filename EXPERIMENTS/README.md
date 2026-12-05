@@ -1,14 +1,15 @@
 # X36 experiment archive
 
-**Snapshot: 2026-12-05.** Permanent record of all 44 test branches present at the time, their exact commit tips, source-change review and measured outcomes. The archive is based on the 9.9 main tree and is NOT a production shader branch.
+**Snapshot: 2026-12-05, updated with post-9.9.3 experiments.** Permanent record of 67 experimental branch tips (44 original + 23 additional), source-change review and measured outcomes. The archive is based on the 9.9 main tree and is NOT a production shader branch.
 
 ## Start here
 
-- [Branch-by-branch experiment review](BRANCH_REVIEW.md) — 44 experiments, implementation summaries, measured results, decisions and pitfalls.
+- [Branch-by-branch experiment review](BRANCH_REVIEW.md) — original 44 experiments, implementation summaries, measured results, decisions and pitfalls.
+- [Post-9.9.3 experiments and decisions](POST_993.md) — 23 additional branches, 29 job records, architectural findings and current constraints.
 - [Nsight hardware profiling](PROFILER.md) — verified CSV findings for 9.9.2 and 9.9.3 (Main_Boost with sharpening enabled), hashes and reproduction workflow.
 - [Exact branch inventory](branch-inventory.json) — original names and full commit SHAs.
-- [Measurement index](measurement-index.json) — all 144 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
-- Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json).
+- [Measurement index](measurement-index.json) — all 173 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
+- Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json), [batch 9 / S14](measurements-9.json), [batch 10 / S15](measurements-10.json).
 - Source tip review metadata: [1](tip-review-01.json), [2](tip-review-02.json), [3](tip-review-03.json).
 
 ## Most important result
@@ -27,13 +28,17 @@ The accepted historical winner is 256-thread fused APL/response/motion, batched 
 
 ### Current active shader
 
-**Use corrected v9.9.3 [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad)**, branch test/perceptual-anti-halo, not the historical candidate. It combines 9.9.2's perceptual anti-halo and pre-sharpen highlight-detail guide with the winner, then clamps batched row-mask reads to avoid out-of-bounds indexing under ReShade FX's non-short-circuit AND. Static merge verification and indexing checks passed; no matched GPU timing or visual equivalence result for this exact combined tip was found in the archived reports.
+**Use corrected v9.9.3 [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad)**, branch test/perceptual-anti-halo, not the historical candidate. It combines 9.9.2's perceptual anti-halo and pre-sharpen highlight-detail guide with the winner, then clamps batched row-mask reads to avoid out-of-bounds indexing under ReShade FX's non-short-circuit AND. Static merge verification and indexing checks passed. The new S14/S15 reports provide matched live GPU comparisons using the corrected baseline; no visual-equivalence result yet. See [post-9.9.3 findings](POST_993.md).
 
 ## Coverage and provenance
+
+Updated total: **173 root jobs across 15 anonymized sessions** (160 ok, 13 errors; 122 with timing data), including 29 new jobs. Original snapshot coverage is described below for provenance. New candidate source and settings are recorded in [POST_993.md](POST_993.md).
 
 144 root job result records from 13 mailbox sessions: 134 status ok, 10 status error, 99 with capture/window/step timing data. All 144 read successfully. 41 exact experimental branch tips matched measured records; one original 5-pass candidate had no timing, one is a benchmark tool revision, and the current combined shader is not yet measured in these results. 42 unique recorded shader commit SHAs (including main) are all preserved by the snapshot. All original job IDs, sanitized settings, timing medians, p95s, sample counts, available per-pass metrics, comparison decisions and drift figures are stored in JSON when available. Not every job was a measurement. Raw CSV timings, diagnostic logs, session credentials/identifiers, user paths, and raw GPU traces are not copied from the private mailbox. Compiler errors described in prior experiment notes are distinguished from exact job outcomes. No missing measurements fabricated; earlier deleted experiments outside the existing 44 refs are not a complete historical census.
 
 ## Next optimization round
+
+Current direction supersedes the older suggestions below: preserve stock ReShade compatibility and original highlight recovery. The new experiments rejected dynamic 3D LUT, fused/quarter-res HL, rational PQ encoding and shared-intermediate approaches; no production candidate. See the [updated research guardrails](POST_993.md#future-research-guardrails). Mixed precision and provably safe early exits are potential next steps; exact-zero neural bypass was previously slower.
 
 1. Rebenchmark corrected 9.9.3 with sharpen on/off and compare HDR output against 9.9.2. New 9.9.3 Main_Boost sharpen-ON Nsight capture is archived: same 37 registers / 5343 reported warp latency, nearly identical stall mix; no elapsed-time conclusion. Still obtain sharpen-OFF and isolated compute pass traces.
 2. Main_Boost: independent partial accumulators and math/texture scheduling, reuse exact intermediates; preserve neural model/halo/guide. High NOTSEL in both 9.9.2 and 9.9.3 suggests do not blindly target fewer registers.
@@ -42,6 +47,8 @@ The accepted historical winner is 256-thread fused APL/response/motion, batched 
 5. Investigate outside-pass overhead without assuming fewer passes automatically win. Preserve PQ/scRGB/SDR, LUT/OSD/graph, color preservation, motion state, no races or OOB. Keep scene reset, DLSS Quality + FG2, static camera, fullscreen, 2 s warmup, A/B/A and settings readback, verify restore/closure. Read [bridge instructions](https://github.com/mspeedo/reshade/blob/test/x36-live-bridge/tools/x36-profiler/BRIDGE.md).
 
 ## Delete/recover branches safely
+
+The archive update itself is a second multi-parent anchor whose first parent is the previous archive head and whose additional parents are the 23 new verified test tips. The original 44-tip anchor remains an ancestor. No test branches were deleted. Retain the active corrected production ref separately. Do not squash/rebase this archive.
 
 Archive anchor [8f087f3](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/8f087f31f32f949f869c7e8d16009d054bf83240) is an intentional multi-parent commit. Its first parent is main and the other 44 parents are the exact original test branch tips. All 45 parent SHAs were independently verified through GitHub. It preserves Git reachability without merging any experimental source tree into main or combining incompatible code. **Keep this archive ref.** Do not squash/rebase it onto main, since that can discard the history anchors.
 

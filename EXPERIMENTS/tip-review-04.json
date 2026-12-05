@@ -1,0 +1,140 @@
+[
+  {
+    "branch": "test/x36-993-dynamic-lut17-fused-h",
+    "sha": "972bfebc907ed9e249b8c9d813385a70663bab91",
+    "implementation": "Fused 17^3 RGBA16F dynamic PQ RGB cube in appended horizontal-filter groups; below-knee only.",
+    "decision": "Reject: fastest actual LUT but coarse interpolation; quality risk."
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut17",
+    "sha": "c689ad2bb610839efb3a5328275bf42ca66f2c85",
+    "implementation": "Standalone 17^3 dynamic cube generation pass.",
+    "decision": "Prepared, not benchmarked."
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut33-fused-h",
+    "sha": "89467ba570240566e79fe72755d620f9f04ab174",
+    "implementation": "Fused 33^3 cube generation into independent groups of existing horizontal pass; six passes retained.",
+    "decision": "Reject: 5.42% median gain is below target and interpolation unvalidated."
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut33",
+    "sha": "0aa5ddfce358587fbcc039fa5268ae4b125dcc2e",
+    "implementation": "33^3 RGBA16F trilinear cube, one extra compute dispatch; exact spatial fallback outside conservative max-channel knee domain.",
+    "decision": "Reject: generation and dispatch overhead absorb most saving."
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut65-fused-h",
+    "sha": "fdccc4c205f2a6a9005961208ad651bb8576addc",
+    "implementation": "Fused 65^3 cube; larger working set and improved nominal sampling density.",
+    "decision": "Reject: small gain; numerical/visual parity unproven."
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut65",
+    "sha": "64a96ae224d3cf4715750d0d9b323534d0e96054",
+    "implementation": "Standalone 65^3 dynamic cube generation pass.",
+    "decision": "Prepared, not benchmarked."
+  },
+  {
+    "branch": "test/x36-993-histogram-fixed-offset",
+    "sha": "9a955b5218d3dc9075107f317d943a4fcf676736",
+    "implementation": "Exact bounded fixed-point histogram offset division.",
+    "decision": "Tie; not retained."
+  },
+  {
+    "branch": "test/x36-993-hl-bypass-ceiling",
+    "sha": "a596c01812ee61a5bd6b7c40d06061c8562af983",
+    "implementation": "Remove both bilateral passes and main spatial reconstruction while retaining standard roll-off, sharpening, saturation and APL.",
+    "decision": "DIAGNOSTIC ONLY; intentionally removes critical visual feature. Initial S15/9 failed (unreachable code); fixed in measured tip."
+  },
+  {
+    "branch": "test/x36-993-hl-fused-tile32",
+    "sha": "1a7f79a5cd9c8ef8294ebd8f61482cb6dd0b71d3",
+    "implementation": "32x32 half-resolution tiles, 12-texel 2D halos, shared H/V intermediates with explicit FP16 round-trip.",
+    "decision": "Reject: redundant halo extraction; no pixel equivalence established."
+  },
+  {
+    "branch": "test/x36-993-hl-quarter-res",
+    "sha": "443235f101ce659823410a1d79b56190bb415e51",
+    "implementation": "Quarter-resolution bilateral base, scaled tap spacing and full-resolution joint bilateral guide.",
+    "decision": "Reject: changes sampling footprint and fine-detail behavior. Preserve existing half-resolution bilateral algorithm."
+  },
+  {
+    "branch": "test/x36-993-horizontal-halo-lanes",
+    "sha": "84e22eb17daecb56768d6445f80796238eadd51e",
+    "implementation": "Distribute horizontal halo loads across more lanes and publish knee at existing row barrier.",
+    "decision": "Tie by median; marginal mean change."
+  },
+  {
+    "branch": "test/x36-993-inline-vertical-recovery",
+    "sha": "29b9a77a43b5b49924654f6225b781f232d3c1f8",
+    "implementation": "Move vertical recovery into main full-resolution pass.",
+    "decision": "Reject: main-pass work increases substantially."
+  },
+  {
+    "branch": "test/x36-993-lut-fastpath-ceiling",
+    "sha": "b91d25c32dcc44a270d4a7fbb421096086f34023",
+    "implementation": "Below-knee PQ diagnostic bypass of boost/saturation color math, retaining spatial fallback and sharpening.",
+    "decision": "DIAGNOSTIC ONLY; deliberately incorrect colors; bounds this specific fast path, not all color processing."
+  },
+  {
+    "branch": "test/x36-993-neural-dual-accumulator",
+    "sha": "7b2d1d307efe1d47a2b31a46606b96cca5597ccb",
+    "implementation": "Independent cross/diagonal neural layer 1 accumulators.",
+    "decision": "Tie; not retained."
+  },
+  {
+    "branch": "test/x36-993-neural-quad-pq",
+    "sha": "a0c03549378657c0861c961a337e68dc3376999c",
+    "implementation": "D3D11/12 PQ quad derivative reuse for neighbor samples; original fallback elsewhere.",
+    "decision": "Small gain; edge/odd-size/quad and API parity risks."
+  },
+  {
+    "branch": "test/x36-993-parallel-pq-decode-table",
+    "sha": "33e852fbdde63a416f7ceee9e462e894800e3bbc",
+    "implementation": "Parallel frame PQ decode setup in independent workgroups.",
+    "decision": "Tie; not retained."
+  },
+  {
+    "branch": "test/x36-993-pq-rational-encode",
+    "sha": "060cca4c54fd02e067c3c25bb2d17da331cfd756",
+    "implementation": "Rational approximation of ST.2084 final output encoding using nested square roots and polynomial ratio.",
+    "decision": "Reject: slower; approximation accuracy not independently reproduced here."
+  },
+  {
+    "branch": "test/x36-993-quad-halo-pq-setup",
+    "sha": "e6f3f6c6204f9978691f0ac33a96e3a283cb5aaa",
+    "implementation": "Combine PQ quad reuse, halo lane distribution and parallel PQ decode setup.",
+    "decision": "Reject: 1.67% median / 1.79% window-mean gain insufficient for added complexity and compatibility risk. Validate decode table guards if revisited."
+  },
+  {
+    "branch": "test/x36-993-shared-hl-neural-luma",
+    "sha": "78bca724ea63515615dd886c8674519a855f8f3a",
+    "implementation": "Reuse highlight extraction RGB reads, populate full-resolution R32F neural PQ-proxy cache, four gathers in main.",
+    "decision": "Reject: 19.8 MB extra cache, expensive writes and no main-pass gain."
+  },
+  {
+    "branch": "test/x36-993-shared-pq-luma-saturation",
+    "sha": "a61d3de16a6849532a20043077d05b4c7b83cd7e",
+    "implementation": "Share boosted physical luminance with saturation for unclipped positive RGB; retain fallback.",
+    "decision": "Reject: marginal gain; floating-point order and clipping guard parity not independently validated."
+  },
+  {
+    "branch": "test/x36-993-shared-rolloff-response",
+    "sha": "4888e297d057c4a2dce3f947ac649f7b62653bb9",
+    "implementation": "Frame-local 4096-entry RGBA32F scalar roll-off and compression table, built inside H dispatch; reuse physical PQ guide.",
+    "decision": "Tie; extra lookup cancels savings; table interpolation not equivalent by construction."
+  },
+  {
+    "branch": "test/x36-993-shared-scrgb-luma",
+    "sha": "d2eb7eea36820d89cf804fb53edd203b771da54c",
+    "implementation": "Carry signed scRGB physical luminance through sharpening scale, boost and saturation.",
+    "decision": "Inconclusive: measured gain smaller than baseline drift. FG requires PQ in benchmark; retry with FG off."
+  },
+  {
+    "branch": "test/x36-993-vertical-direct",
+    "sha": "ce7ff53137b717b3b06837b9dff6c8c3ba1841e6",
+    "implementation": "Direct vertical filter instead of current shared implementation.",
+    "decision": "Reject: slower vertical pass."
+  }
+]

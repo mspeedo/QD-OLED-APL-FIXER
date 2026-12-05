@@ -174,5 +174,97 @@
   {
     "branch": "test/x36-live-v-bilateral-single-barrier",
     "sha": "cf351b591f917ce4927e3b59192df3e46e603a43"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut17-fused-h",
+    "sha": "972bfebc907ed9e249b8c9d813385a70663bab91"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut17",
+    "sha": "c689ad2bb610839efb3a5328275bf42ca66f2c85"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut33-fused-h",
+    "sha": "89467ba570240566e79fe72755d620f9f04ab174"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut33",
+    "sha": "0aa5ddfce358587fbcc039fa5268ae4b125dcc2e"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut65-fused-h",
+    "sha": "fdccc4c205f2a6a9005961208ad651bb8576addc"
+  },
+  {
+    "branch": "test/x36-993-dynamic-lut65",
+    "sha": "64a96ae224d3cf4715750d0d9b323534d0e96054"
+  },
+  {
+    "branch": "test/x36-993-histogram-fixed-offset",
+    "sha": "9a955b5218d3dc9075107f317d943a4fcf676736"
+  },
+  {
+    "branch": "test/x36-993-hl-bypass-ceiling",
+    "sha": "a596c01812ee61a5bd6b7c40d06061c8562af983"
+  },
+  {
+    "branch": "test/x36-993-hl-fused-tile32",
+    "sha": "1a7f79a5cd9c8ef8294ebd8f61482cb6dd0b71d3"
+  },
+  {
+    "branch": "test/x36-993-hl-quarter-res",
+    "sha": "443235f101ce659823410a1d79b56190bb415e51"
+  },
+  {
+    "branch": "test/x36-993-horizontal-halo-lanes",
+    "sha": "84e22eb17daecb56768d6445f80796238eadd51e"
+  },
+  {
+    "branch": "test/x36-993-inline-vertical-recovery",
+    "sha": "29b9a77a43b5b49924654f6225b781f232d3c1f8"
+  },
+  {
+    "branch": "test/x36-993-lut-fastpath-ceiling",
+    "sha": "b91d25c32dcc44a270d4a7fbb421096086f34023"
+  },
+  {
+    "branch": "test/x36-993-neural-dual-accumulator",
+    "sha": "7b2d1d307efe1d47a2b31a46606b96cca5597ccb"
+  },
+  {
+    "branch": "test/x36-993-neural-quad-pq",
+    "sha": "a0c03549378657c0861c961a337e68dc3376999c"
+  },
+  {
+    "branch": "test/x36-993-parallel-pq-decode-table",
+    "sha": "33e852fbdde63a416f7ceee9e462e894800e3bbc"
+  },
+  {
+    "branch": "test/x36-993-pq-rational-encode",
+    "sha": "060cca4c54fd02e067c3c25bb2d17da331cfd756"
+  },
+  {
+    "branch": "test/x36-993-quad-halo-pq-setup",
+    "sha": "e6f3f6c6204f9978691f0ac33a96e3a283cb5aaa"
+  },
+  {
+    "branch": "test/x36-993-shared-hl-neural-luma",
+    "sha": "78bca724ea63515615dd886c8674519a855f8f3a"
+  },
+  {
+    "branch": "test/x36-993-shared-pq-luma-saturation",
+    "sha": "a61d3de16a6849532a20043077d05b4c7b83cd7e"
+  },
+  {
+    "branch": "test/x36-993-shared-rolloff-response",
+    "sha": "4888e297d057c4a2dce3f947ac649f7b62653bb9"
+  },
+  {
+    "branch": "test/x36-993-shared-scrgb-luma",
+    "sha": "d2eb7eea36820d89cf804fb53edd203b771da54c"
+  },
+  {
+    "branch": "test/x36-993-vertical-direct",
+    "sha": "ce7ff53137b717b3b06837b9dff6c8c3ba1841e6"
   }
 ]

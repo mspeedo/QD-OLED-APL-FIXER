@@ -106,3 +106,8 @@ Five compute shader entries are consistent with the new six-pass technique (five
 ## Reproduction
 
 Benchmark [5a704e2](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5a704e25e2a0202a03913cfa91c5f77d21dc947a) supports native ReShade without dxgi.dll proxy. Instrumented [ReShade 52970fe](https://github.com/mspeedo/reshade/commit/52970fe1a0733434b21da0e3587e176638715710) has opt-in named GPU markers. Run run_nsight_native.bat or BenchmarkHost12.exe --reshade-native --mode pq --width 3440 --height 1440 --fps 120 --dlss quality --framegen 2 --camera static --lighting daylight --fullscreen --no-artifact-stress; use ReShade64.dll. X36_NSIGHT_MARKERS=1 enables release events. Select named pass timeline range and export Shader Pipelines. Native execution is once per host present; do not assume same FG placement or timing as proxy. Refresh remaining pass captures for corrected 9.9.3 before attributing compute stalls.
+
+
+## Post-9.9.3 live bridge results (not new Nsight captures)
+
+See [POST_993.md](POST_993.md) and [S14](measurements-9.json)/[S15](measurements-10.json) for the latest controlled comparisons, including mean and median timings. No new hardware-counter CSVs were provided. Do not interpret shader timing deltas as new stall-counter measurements or outside-pass time as an isolated backbuffer-copy duration.

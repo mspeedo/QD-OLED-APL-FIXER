@@ -309,3 +309,8 @@ All 44 existing test refs, pinned to the original tip. Decisions below distingui
 - Tip change: Experiment: one barrier for vertical highlight bilateral tile and halo
 - Assessment: NO CLEAR GAIN: .246784 vs original .246784/.248832 controls. Later improved variant tested on fused baseline (hl-vertical-single-barrier); tied total.
 - Evidence: S02/20 standalone 0.246784 ms (n=1644)
+
+
+## Post-9.9.3 update
+
+The additional 23 test branches, 29 job records, implementation notes, performance findings and decisions are documented in [POST_993.md](POST_993.md). The original branch-by-branch review above is preserved as the historical snapshot.
