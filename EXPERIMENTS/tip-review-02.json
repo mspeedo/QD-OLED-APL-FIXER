@@ -1,0 +1,248 @@
+[
+  {
+    "branch": "test/x36-live-h-bilateral-sync",
+    "sha": "195098ceeec6c49461ecb3ec8fa105f8dc6c2013",
+    "title": "Experiment: remove horizontal bilateral row atomic and redundant synchronization",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3808,7 +3808,6 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3845,21 +3844,14 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3896,6 +3888,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-sync-64x4",
+    "sha": "6a620fece8d0881abf8eb2c748b4d771204c7c83",
+    "title": "Experiment: horizontal synchronization with 64 threads and four rows",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3821,7 +3821,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3854,7 +3854,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4911,8 +4911,8 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x1",
+    "sha": "2f917bd61f9c200621fcf07a97a367cf884c78dc",
+    "title": "Experiment: combined horizontal bilateral 128 threads x 1 rows",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3822,7 +3822,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3840,7 +3840,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3888,8 +3888,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4913,7 +4912,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x2",
+    "sha": "4d5270df84894e39779d6f77627481d9a3519332",
+    "title": "Experiment: combined horizontal bilateral 128 threads x 2 rows",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3822,7 +3822,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3840,7 +3840,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4913,7 +4913,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-sync-128x4",
+    "sha": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "title": "Experiment: combine horizontal synchronization reduction with 128x4 geometry",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3821,8 +3821,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3840,7 +3840,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3854,7 +3854,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4911,9 +4911,9 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-h-sync-256x2",
+    "sha": "109ab2fc5dbc43ee845e21a86d07ead11bd65952",
+    "title": "Experiment: combined horizontal bilateral 256 threads x 2 rows",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3807,7 +3807,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -3821,8 +3821,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3840,7 +3840,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3854,7 +3854,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4911,9 +4911,9 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-highlight-parity-row",
+    "sha": "02b1162aa2e5d5c8a25220fc25e2606a629329f4",
+    "title": "Experiment: parity-aware highlight reconstruction with two taps on even scanlines",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1795,16 +1795,25 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-hl-horizontal-batch4",
+    "sha": "febd1b42ef4276d833a9725cc333bbebf79b4f6a",
+    "title": "Experiment: batch four horizontal bilateral rows with one group barrier",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3996,7 +3996,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)",
+          "@@ -4020,35 +4020,38 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4077,8 +4080,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-hl-vertical-single-barrier",
+    "sha": "b3831ca2c1af55773659dc0e20ede38911bedbcd",
+    "title": "Experiment: remove vertical bilateral tile atomic and load halos before single barrier",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4083,7 +4083,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -4108,41 +4107,28 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-log-pq-output-lut",
+    "sha": "07f1fc0acd4e86548a03459bf66203184b850317",
+    "title": "Experiment: log-domain PQ output encode LUT in independent fused solve workgroup",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -878,6 +878,27 @@ storage2D<float> StoragePQFrameBoost",
+          "@@ -1229,6 +1250,18 @@ float3 PQFrameLUT_ToNits(float3 pq)",
+          "@@ -1951,7 +1984,7 @@ float3 HDRSaturationBuffer(float3 color)",
+          "@@ -1996,7 +2029,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -3495,6 +3528,20 @@ void RunNeuralSharpenMotionGroup(uint lane)",
+          "@@ -4844,7 +4891,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-flat-metadata",
+    "sha": "01682379a8119a222b5405ad3f03e9187120259c",
+    "title": "Experiment: mark frame-uniform main-pass metadata as noninterpolated",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4402,8 +4402,8 @@ void VS_MainPass(",
+          "@@ -4477,8 +4477,8 @@ void VS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-format-specialization",
+    "sha": "5fe6f6aeef10bcdc7a27c4c077a6a7bbbb88d2c0",
+    "title": "Experiment: specialize Main Boost and sharpening by uniform HDR input format",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1994,12 +1994,12 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)",
+          "@@ -2010,15 +2010,15 @@ float3 HDRSaturationBuffer(float3 color)",
+          "@@ -2032,7 +2032,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2063,7 +2063,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2079,7 +2079,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -4483,22 +4483,45 @@ float4 PS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-highlight-hoist",
+    "sha": "7c805f1a3b7cdda588cb2ad38da26166b1bd6345",
+    "title": "Experiment: hoist highlight reconstruction constants and activation into vertex metadata",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1793,7 +1793,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo",
+          "@@ -1803,8 +1803,6 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)",
+          "@@ -1829,7 +1827,7 @@ bool IsHighlightDetailActive(float4 boostParams)",
+          "@@ -1848,16 +1846,15 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos",
+          "@@ -1867,10 +1864,10 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos",
+          "@@ -2010,7 +2007,7 @@ float3 HDRSaturationBuffer(float3 color)",
+          "@@ -2036,7 +2033,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2067,7 +2064,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -4399,7 +4396,8 @@ void VS_MainPass(",
+          "@@ -4460,6 +4458,8 @@ void VS_MainPass(",
+          "@@ -4480,7 +4480,8 @@ float4 PS_MainPass(",
+          "@@ -4499,7 +4500,7 @@ float4 PS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-hoist-rolloff",
+    "sha": "16241e6bd03b066e4298badffa41933980f77d13",
+    "title": "Experiment: hoist BT.2390 shoulder constants into main vertex shader",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1829,7 +1829,7 @@ bool IsHighlightDetailActive(float4 boostParams)",
+          "@@ -1839,16 +1839,16 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float4 boos",
+          "@@ -2010,7 +2010,7 @@ float3 HDRSaturationBuffer(float3 color)",
+          "@@ -2036,7 +2036,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2067,7 +2067,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -4398,7 +4398,8 @@ void VS_MainPass(",
+          "@@ -4454,6 +4455,11 @@ void VS_MainPass(",
+          "@@ -4473,7 +4479,8 @@ float4 PS_MainPass(",
+          "@@ -4492,7 +4499,7 @@ float4 PS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-neural-l1-stream",
+    "sha": "057150e82f7e758b14376630bbc3ef0dea34af23",
+    "title": "Experiment: stream L1 neural features and use max PReLU while keeping anti-halo after neural layers",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4156,21 +4156,42 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo"
+        ]
+      }
+    ]
+  }
+]
