@@ -1804,8 +1804,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
-    if (!IsHighlightDetailActive(boostParams))
-        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+    // Diagnostic deliberately omits spatial highlight detail; no stale texture reads.
+    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
     float origPQ = NitsToPQ(safeInputLumaNits);
     if (rolledOffPQ <= origPQ)
@@ -4914,24 +4914,7 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
-    pass HL_Extract_And_Bilateral_H
-    {
-        ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-    pass HL_Bilateral_V
-    {
-        ComputeShader = CS_HL_BilateralV<16, 16, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
-        DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
+    // DIAGNOSTIC ONLY: omit highlight base passes to measure the ceiling.
     pass Main_Boost
     {
         VertexShader = VS_MainPass;
