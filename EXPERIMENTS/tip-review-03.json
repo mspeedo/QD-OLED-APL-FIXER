@@ -1,0 +1,212 @@
+[
+  {
+    "branch": "test/x36-live-main-scrgb-sat-direct",
+    "sha": "545cdafe93e6f0b1e5534cedf2de7ccb5cc4a9e3",
+    "title": "Experiment: eliminate dead PQ saturation inlining in scRGB path and reuse invNeutral",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1927,7 +1927,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)",
+          "@@ -1940,7 +1941,7 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)",
+          "@@ -2063,7 +2064,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2079,7 +2080,8 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -4512,6 +4514,7 @@ float4 PS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-main-vecpq-only",
+    "sha": "95477908f20c349fed6e066fc11896259fc88f02",
+    "title": "Experiment: vectorize scRGB neural PQ conversion on top of direct scRGB saturation without moving anti-halo",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4026,6 +4026,14 @@ float NeuralFastLinearToPQ(float linearVal)",
+          "@@ -4115,16 +4123,22 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-lifetime-reduce",
+    "sha": "dd68f9c202d4335a1445b7239dad6704bdbcc652",
+    "title": "Experiment: shorten neural sharpening register lifetimes by moving anti-halo mask before layers and streaming L1 features",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4113,16 +4113,16 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo",
+          "@@ -4140,34 +4140,56 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-lifetime-vecpq",
+    "sha": "f230cddd66439423222c2d8b0f301113c13fe6d8",
+    "title": "Experiment: vectorize scRGB neural PQ conversion and remove dead PQ saturation inlining",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -2063,7 +2063,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2079,7 +2079,8 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -4024,6 +4025,14 @@ float NeuralFastLinearToPQ(float linearVal)",
+          "@@ -4114,15 +4123,21 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-luma-gather",
+    "sha": "f87c30e1b43a190974665b0a68347881614f6ea1",
+    "title": "Experiment: precompute FP32 neural luminance, gather 3x3 neighborhood in fused main pass",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1070,7 +1070,7 @@ sampler SamplerBackBufferPoint",
+          "@@ -4170,59 +4170,41 @@ float NeuralTiledScalar(int inputMode, float sharpenIntensity,",
+          "@@ -4539,7 +4521,7 @@ float4 PS_MainPass(",
+          "@@ -4989,7 +4971,7 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-prune-zero",
+    "sha": "800b8be06e4a475564a349d70122317249168e24",
+    "title": "Experiment: explicitly prune zero-output-weight neural hidden unit",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4057,16 +4057,15 @@ float RunNeuralSharpenHDRFast("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-static-offsets",
+    "sha": "df5d06ae750334650f5fa8ee3c1e652f9f44c215",
+    "title": "Experiment: use hardware constant texel offsets for neural sharpening neighborhood reads",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4096,39 +4096,34 @@ float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-coalesced",
+    "sha": "e43240cf0dc6d303f888796c72216002e48aad07",
+    "title": "Experiment: coalesced 32x8 center and halo loads for tiled neural sharpening",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4170,12 +4170,22 @@ float NeuralTiledScalar(int inputMode, float sharpenIntensity,",
+          "@@ -4192,20 +4202,30 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-fused-main",
+    "sha": "2dd9bf7f42d7dc7e05898be6c9be24dbd5c808f6",
+    "title": "Experiment: fuse tiled neural inference with boost and saturation, retain pixel LUT and overlays",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1070,12 +1070,12 @@ sampler SamplerBackBufferPoint",
+          "@@ -1086,7 +1086,7 @@ sampler SamplerNeuralTiledOutput",
+          "@@ -4175,6 +4175,9 @@ float NeuralTiledScalar(int inputMode, float sharpenIntensity,",
+          "@@ -4227,6 +4230,29 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)",
+          "@@ -4237,18 +4263,18 @@ void CS_NeuralSharpenTiled(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)",
+          "@@ -4559,9 +4585,9 @@ float4 PS_MainPass("
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-tiled-r32",
+    "sha": "55399ff90b7f9b33da1d47e90ff87d8cad15e543",
+    "title": "Experiment: 16x16 tiled neural inference with FP32 scalar intermediate",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1070,6 +1070,26 @@ sampler SamplerBackBufferPoint",
+          "@@ -4088,43 +4108,9 @@ float NeuralAntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,",
+          "@@ -4172,17 +4158,77 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo",
+          "@@ -4493,7 +4539,7 @@ float4 PS_MainPass(",
+          "@@ -4943,6 +4989,15 @@ technique EOTF_Boost_1D_APL_LUT"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-neural-zero-mask",
+    "sha": "ac2e7ed768d1419534be452d63967b1fb4ae6cad",
+    "title": "Experiment: bypass neural inference where existing sharpening masks are exactly zero",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -4147,6 +4147,12 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-saturation-homogeneous",
+    "sha": "6af87479aebbf4e7156cbd52b4df9b336003caa5",
+    "title": "Experiment: reuse unboosted scRGB luminance and apply homogeneous saturation ray",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1994,6 +1994,24 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)",
+          "@@ -2059,7 +2077,8 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste",
+          "@@ -2079,7 +2098,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float4 boostParams, float booste"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-saturation-ray-unnormalized",
+    "sha": "ce0ab41328c057a95c49ee1c7587db89dcd15c74",
+    "title": "Experiment: eliminate neutral normalization divisions from saturation ray math",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -1871,8 +1871,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)",
+          "@@ -1884,10 +1884,13 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)",
+          "@@ -1902,7 +1905,8 @@ float HDRSaturationRayScale(float3 rec2020, float neutral, float channelLimit)"
+        ]
+      }
+    ]
+  },
+  {
+    "branch": "test/x36-live-v-bilateral-single-barrier",
+    "sha": "cf351b591f917ce4927e3b59192df3e46e603a43",
+    "title": "Experiment: one barrier for vertical highlight bilateral tile and halo",
+    "files": [
+      {
+        "path": "Shaders/EOTF_Boost_X36.fx",
+        "hunks": [
+          "@@ -3900,7 +3900,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_",
+          "@@ -3925,14 +3924,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea",
+          "@@ -3941,24 +3933,17 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea"
+        ]
+      }
+    ]
+  }
+]
