@@ -4507,7 +4507,12 @@ float4 PS_MainPass(
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
+            // Diagnostic only: deliberately bypass below-knee PQ color math.
+            // Keeps sharpening, compute passes, spatial highlight fallback, and output write.
+            if (inputMode == APL_MODE_PQ && HDRSaturationPercent != 100 && !EnableColorPreservingBoostMode && Max3(saturate(color)) <= mainMeta.w)
+                finalColor = color;
+            else
+                finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
         }
         else
         {
