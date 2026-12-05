@@ -762,6 +762,28 @@ sampler3D PQHDRLUTSampler
 
 #endif
 
+// Experimental frame-local scalar response: rolled-off PQ and compression
+// as a function of the exact source PQ guide. No spatial filter approximation.
+texture TexSharedRolloffResponse
+{
+    Width = 4096;
+    Height = 1;
+    Format = RGBA32F;
+};
+sampler SamplerSharedRolloffResponse
+{
+    Texture = TexSharedRolloffResponse;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    MipFilter = POINT;
+};
+storage2D<float4> StorageSharedRolloffResponse
+{
+    Texture = TexSharedRolloffResponse;
+};
+
 texture TexAPLInstant
 {
     Width = 1;
@@ -1785,33 +1807,31 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (pqRange <= 0.0 || fullyBoostedNits <= boostedKneeNits)
         return fullyBoostedNits;
 
-    float fullyBoostedPQ = NitsToPQ(fullyBoostedNits);
     float kneeStart = rolloffMeta.x;
-    float e1 = saturate((fullyBoostedPQ - PQ_BLACK) / pqRange);
-
-    if (e1 < kneeStart)
-        return fullyBoostedNits;
-
-    float shoulderSpan = rolloffMeta.y;
     float compressionSpan = rolloffMeta.z;
-    float u = saturate((e1 - kneeStart) / shoulderSpan);
-    float shoulderPower = rolloffMeta.w;
-    float oneMinusU = max(1.0 - u, 0.0);
-
-    // Exact analytical derivative de2/de1 = (1 - u)^(shoulderPower - 1),
-    // and (1 - u)^shoulderPower = (1 - u) * slope.
-    float slope = pow(oneMinusU, max(shoulderPower - 1.0, 0.0));
-    float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
-    float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
-
+    // Keep the original analytical path when spatial recovery is disabled.
     if (!IsHighlightDetailActive(boostParams))
-        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+    {
+        float fullyBoostedPQ = NitsToPQ(fullyBoostedNits);
+        float e1 = saturate((fullyBoostedPQ - PQ_BLACK) / pqRange);
+        if (e1 < kneeStart)
+            return fullyBoostedNits;
+        float u = saturate((e1 - kneeStart) / rolloffMeta.y);
+        float oneMinusU = max(1.0 - u, 0.0);
+        float slope = pow(oneMinusU, max(rolloffMeta.w - 1.0, 0.0));
+        float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
+        float rolled = saturate(e2 * pqRange + PQ_BLACK);
+        return max(PQToLinearScalar(rolled) * 10000.0, safeInputLumaNits);
+    }
 
+    // Reuse the physical source PQ needed by the exact joint bilateral guide.
     float origPQ = NitsToPQ(safeInputLumaNits);
+    float2 response = tex2Dlod(SamplerSharedRolloffResponse,
+        float4((origPQ * 4095.0 + 0.5) / 4096.0, 0.5, 0.0, 0.0)).rg;
+    float rolledOffPQ = response.x;
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
-
-    float compression = saturate(1.0 - slope);
+    float compression = saturate(response.y);
     if (compression > 1e-4)
     {
         float guidePQ = saturate(origPQ - sharpenDeltaPQ);
@@ -4002,6 +4022,33 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
+// Independent groups in the existing horizontal dispatch populate the
+// scalar response, using the same frame gain and shoulder equations as Main.
+void BuildSharedRolloffResponse(uint idx, float4 bp)
+{
+    if (idx >= 4096u)
+        return;
+    float srcPQ = float(idx) / 4095.0;
+    float srcNits = PQToLinearScalar(srcPQ) * 10000.0;
+    float boostedPQ = NitsToPQ(srcNits * max(bp.r, 0.0));
+    float knee = saturate(bp.b);
+    float span = max(1.0 - knee, 1e-6);
+    float compSpan = max(bp.a, 1e-6);
+    float power = max(span / compSpan, 1.0);
+    float e1 = saturate((boostedPQ - PQ_BLACK) / bp.g);
+    float rolled = boostedPQ;
+    float compression = 0.0;
+    if (e1 >= knee)
+    {
+        float u = saturate((e1 - knee) / span);
+        float oneMinusU = max(1.0 - u, 0.0);
+        float slope = pow(oneMinusU, max(power - 1.0, 0.0));
+        rolled = saturate((knee + compSpan * (1.0 - oneMinusU * slope)) * bp.g + PQ_BLACK);
+        compression = saturate(1.0 - slope);
+    }
+    tex2Dstore(StorageSharedRolloffResponse, int2(int(idx), 0), float4(rolled, compression, 0.0, 0.0));
+}
+
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
 
@@ -4014,6 +4061,15 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
+
+    const uint hlGroupsY = (APL_HL_HEIGHT + 3) / 4;
+    const uint hlGroupsX = (APL_HL_WIDTH + 127) / 128;
+    if (groupID.y >= hlGroupsY)
+    {
+        uint idx = ((groupID.y - hlGroupsY) * hlGroupsX + groupID.x) * 128u + threadID.x;
+        BuildSharedRolloffResponse(idx, boostParams);
+        return;
+    }
 
     int lx = int(threadID.x);
     int groupBaseX = int(groupID.x) * 128;
@@ -4918,7 +4974,7 @@ technique EOTF_Boost_1D_APL_LUT
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
+        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4 + (32 + (APL_HL_WIDTH + 127) / 128 - 1) / ((APL_HL_WIDTH + 127) / 128);
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
