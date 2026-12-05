@@ -3046,8 +3046,21 @@ void APL_UpdateSmoothClock(bool hasPrevious)
 
 [shader("compute")]
 // Pass 1: build frame constants, copy APL history, and clear updated rows.
-void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID)
+void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+    // The decode table is independent of scene gain and measurement cadence.
+    // Groups 1..4 write disjoint entries alongside the original setup group.
+    if (groupID.x != 0u)
+    {
+        if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ && (EnableEOTFBoost || ShowOSD || HDRSaturationPercent != 100))
+        {
+            int idx = int((groupID.x - 1u) * 256u + threadID.x);
+            float pqCode = float(idx) * (1.0 / 1023.0);
+            tex2Dstore(StoragePQFrameNits, int2(idx, 0), PQToLinearScalar(pqCode) * 10000.0);
+        }
+        return;
+    }
+
     bool aplActive = NeedsAPLProcessing();
     bool boostActive = IsEOTFBoostActive();
     int localIndex = int(threadID.x);
@@ -3515,17 +3528,6 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             tex2Dstore(StorageAPL, int2(0, 0), 0.0.xxxx);
             tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
         }
-        if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
-        {
-            [unroll]
-            for (int k = 0; k < 4; ++k)
-            {
-                int idx = localIndex + k * 256;
-                float pqCode = float(idx) * (1.0 / 1023.0);
-                float nits = PQToLinearScalar(pqCode) * 10000.0;
-                tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
-            }
-        }
         return;
     }
 
@@ -3770,20 +3772,20 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     }
     barrier();
 
-    if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
+    // Only the unsaturated, hue-limiter-off PQ fast path reads this table.
+    if (boostActive && ResolveEffectiveAPLInputMode() == APL_MODE_PQ && HDRSaturationPercent == 100 && !EnableColorPreservingBoostMode)
     {
         float frameGain = max(APL_FrameLutGain, 0.0);
-        bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && !EnableColorPreservingBoostMode;
+        bool buildFusedBoost = frameGain > 1.000001;
         [unroll]
         for (int k = 0; k < 4; ++k)
         {
             int idx = localIndex + k * 256;
             float pqCode = float(idx) * (1.0 / 1023.0);
-            float nits = PQToLinearScalar(pqCode) * 10000.0;
+            float nits = tex2Dfetch(SamplerPQFrameNits, int2(idx, 0)).r;
             float boostedPQ = buildFusedBoost
                 ? LinearToPQBT2100(saturate((nits * frameGain) / 10000.0))
                 : pqCode;
-            tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
             tex2Dstore(StoragePQFrameBoost, int2(idx, 0), boostedPQ);
         }
     }
@@ -4030,9 +4032,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
     if (lx == 0)
         HL_SourceKneePQ_H = ComputeHighlightDetailSourceKneePQ(boostParams);
-    barrier();
-
-    float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
     [loop]
     for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
@@ -4045,13 +4044,16 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
             centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
             HL_TileRow[sIdx] = centerPQ;
         }
-        // Load both halos alongside the center: no per-row atomic or intermediate barriers.
-        if (hy < APL_HL_HEIGHT && lx < maxOff)
+        // Each participating lane loads one halo texel. The row barrier also
+        // publishes the knee written by lane zero before the first iteration.
+        if (hy < APL_HL_HEIGHT && lx < 2 * maxOff)
         {
-            HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
+            int dx = (lx < maxOff) ? lx - maxOff : 128 + lx - maxOff;
+            HL_TileRow[APL_HL_HALO + dx] = HL_ExtractPQAt(groupBaseX + dx, hy, isPQ);
         }
         barrier();
+
+        float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
         if (hy < APL_HL_HEIGHT && hx < APL_HL_WIDTH)
         {
@@ -4292,7 +4294,7 @@ float NeuralPerceptualPQSat(float3 origColor, int inputMode)
     return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
 }
 
-float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
+float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int2 pixel, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
 {
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
@@ -4305,6 +4307,27 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     [branch]
     if (inputMode == APL_MODE_PQ)
     {
+#if __RENDERER__ == 0xb000 || __RENDERER__ == 0xc000
+        // D3D full-resolution pixel quads share the two inner neighbors in
+        // each direction. All pixels take this uniform input-mode branch.
+        // Orient the patch with the outside corner at p0. Both the network
+        // features and the four-cell halo mask are invariant to reflections.
+        float2 towardQuad = 1.0 - 2.0 * float2(pixel & int2(1, 1));
+        float2 stepUV = towardQuad * float2(px, py);
+        p4 = GetLuma2020(saturate(origColor));
+        p3 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv - float2(stepUV.x, 0.0), 0.0, 0.0)).rgb));
+        p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv - float2(0.0, stepUV.y), 0.0, 0.0)).rgb));
+        p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv - stepUV, 0.0, 0.0)).rgb));
+        p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv + stepUV, 0.0, 0.0)).rgb));
+        float2 acrossX = float2(p4, p1);
+        float2 acrossY = float2(p4, p3);
+        float2 innerX = acrossX + towardQuad.x * ddx_fine(acrossX);
+        float2 innerY = acrossY + towardQuad.y * ddy_fine(acrossY);
+        p5 = innerX.x;
+        p2 = innerX.y;
+        p7 = innerY.x;
+        p6 = innerY.y;
+#else
         p4 = GetLuma2020(saturate(origColor));
         p0 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb));
         p1 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb));
@@ -4314,6 +4337,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         p6 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb));
         p7 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb));
         p8 = GetLuma2020(saturate(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb));
+#endif
     }
     else
     {
@@ -4501,7 +4525,7 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ);
+            color = ApplyNeuralSharpenHDRFast(color, texcoord, int2(vpos.xy), inputMode, sharpenIntensity, sharpenDeltaPQ);
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
@@ -4856,7 +4880,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass APL_FrameSetup_And_RowHistogramClear
     {
         ComputeShader = CS_SetupAndClearAPLFullFrameRowHistograms<256, 1, 1>;
-        DispatchSizeX = 1;
+        DispatchSizeX = 5;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
