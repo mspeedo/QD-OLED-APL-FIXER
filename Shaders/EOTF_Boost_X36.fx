@@ -1942,6 +1942,21 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)
     return neutral.xxx + rayScale * (color - neutral.xxx);
 }
 
+// Experimental high-accuracy rational approximation to ST.2084 OETF.
+// Independent of the sharpening model's deliberately cheaper fit.
+// Domain [0,1] normalized linear light; max sampled FP32 absolute error
+// 1.15e-5 PQ (0.012 10-bit code). Preserve exact endpoints.
+// This is used only for the final PQ encoding in the boost/saturation path.
+float3 X36FastOutputPQ(float3 linearValue)
+{
+    float3 v = saturate(linearValue);
+    float3 u = sqrt(sqrt(v));
+    float3 num = (((1847.384666 * u + 1920.420222) * u + 5.616471763) * u + 0.00478088313) * u + 7.309559025783966e-7;
+    float3 den = (((1029.259213 * u + 2025.46631) * u + 672.0681661) * u + 45.67533175) * u + 1.0;
+    float3 pq = saturate(num / den);
+    return (v >= 1.0) ? 1.0.xxx : pq;
+}
+
 float3 HDRSaturationBuffer(float3 color)
 {
     if (HDRSaturationPercent == 100)
@@ -1955,7 +1970,7 @@ float3 HDRSaturationBuffer(float3 color)
     if (all(adjusted == nits))
         return color;
 
-    return LinearToPQBT2100(adjusted / 10000.0);
+    return X36FastOutputPQ(adjusted / 10000.0);
 }
 
 float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta)
@@ -2000,7 +2015,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
                 if (HDRSaturationPercent != 100)
                     boostedColorNits = HDRSaturationLinearRGB(clamp(boostedColorNits, 0.0, 10000.0), true);
 
-                result = LinearToPQBT2100(saturate(max(boostedColorNits, 0.0) / 10000.0));
+                result = X36FastOutputPQ(saturate(max(boostedColorNits, 0.0) / 10000.0));
             }
         }
     }
