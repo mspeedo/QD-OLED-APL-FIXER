@@ -2827,20 +2827,26 @@ void APL_HistogramLumaBinBoundsQ4(int lumaBin, out int lowerQ4, out int upperQ4)
     lowerQ4 = min(lowerQ4, upperQ4);
 }
 
+// Fixed-point 1023/range for each reachable Q4 exponent. For every position
+// in a bin, (position * multiplier + bias) >> 22 must equal the original
+// round-half-up integer quotient. The 10000-nit clamp truncates exponent 15
+// to range 7232; bias 2096487 handles its half-way cases. The maximum
+// product plus bias fits in uint32, including at the last pixel of a bin.
+static const uint APL_OffsetMultiplierQ22[16] =
+{
+    4290772992u, 4290772992u, 0u, 4290772992u,
+    1430257664u, 612967570u, 286051532u, 138412032u,
+    68107507u, 33785614u, 16826560u, 8396816u,
+    4194304u, 2096127u, 1047808u, 593304u
+};
+
 int APL_EncodeWithinBinOffset10(int lumaQ4, int lumaBin)
 {
-    int lowerQ4 = 0;
-    int upperQ4 = 0;
-    APL_HistogramLumaBinBoundsQ4(lumaBin, lowerQ4, upperQ4);
-
-    uint rangeQ4 = uint(upperQ4 - lowerQ4);
-    if (rangeQ4 == 0u)
-        return 0;
-
-    uint positionQ4 = uint(clamp(lumaQ4, lowerQ4, upperQ4) - lowerQ4);
-    uint numerator = positionQ4 * uint(APL_FFH_PACK_OFFSET_SCALE);
-    uint offset10 = (numerator + (rangeQ4 >> 1)) / rangeQ4;
-    return int(min(offset10, uint(APL_FFH_PACK_OFFSET_SCALE)));
+    int exponent = lumaBin >> 2;
+    int positionBits = (exponent < 2) ? 1 : exponent - 2;
+    uint position = uint(lumaQ4) & ((1u << positionBits) - 1u);
+    uint bias = (exponent == 15) ? 2096487u : 2097152u;
+    return int((position * APL_OffsetMultiplierQ22[exponent] + bias) >> 22);
 }
 
 float APL_ReconstructMeanLumaQ4(int binIndex, bool colorHistogram, float pixelCount, float offsetSum10)
