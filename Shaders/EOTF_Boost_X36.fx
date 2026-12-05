@@ -762,12 +762,12 @@ sampler3D PQHDRLUTSampler
 
 #endif
 
-// Experimental dynamic below-knee PQ color cube (GPU-generated, 33^3).
+// Experimental dynamic below-knee PQ color cube (GPU-generated, 65^3).
 texture3D TexDynamicColorCube
 {
-    Width = 33;
-    Height = 33;
-    Depth = 33;
+    Width = 65;
+    Height = 65;
+    Depth = 65;
     Format = RGBA16F;
 };
 sampler3D SamplerDynamicColorCube
@@ -4028,7 +4028,7 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
 // The appended groups write the cube independently of highlight groups.
 void BuildDynamicColorCubeNode(uint3 id)
 {
-    if (any(id >= 33u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
+    if (any(id >= 65u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
         !EnableEOTFBoost || HDRSaturationPercent == 100 || EnableColorPreservingBoostMode)
         return;
 
@@ -4037,7 +4037,7 @@ void BuildDynamicColorCubeNode(uint3 id)
         return;
 
     float knee = (bp.g > 0.0) ? ComputeHighlightDetailSourceKneePQ(bp) : 1.0;
-    float3 pq = float3(id) * (knee / 32.0);
+    float3 pq = float3(id) * (knee / 64.0);
     float3 nits = PQFrameLUT_ToNits(pq);
     float luma = max(GetLuma2020(nits), 0.0);
     float3 outPQ = pq;
@@ -4063,8 +4063,8 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     if (groupID.y >= hlGroupsY)
     {
         uint idx = ((groupID.y - hlGroupsY) * hlGroupsX + groupID.x) * 128u + threadID.x;
-        if (idx < 35937u)
-            BuildDynamicColorCubeNode(uint3(idx % 33u, (idx / 33u) % 33u, idx / 1089u));
+        if (idx < 274625u)
+            BuildDynamicColorCubeNode(uint3(idx % 65u, (idx / 65u) % 65u, idx / 4225u));
         return;
     }
     if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
@@ -4268,7 +4268,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 
 float3 SampleDynamicColorCube(float3 pq, float knee)
 {
-    float3 uvw = (saturate(pq / max(knee, 1e-6)) * 32.0 + 0.5) / 33.0;
+    float3 uvw = (saturate(pq / max(knee, 1e-6)) * 64.0 + 0.5) / 65.0;
     return tex3Dlod(SamplerDynamicColorCube, float4(uvw, 0.0)).rgb;
 }
 
@@ -4993,7 +4993,7 @@ technique EOTF_Boost_1D_APL_LUT
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4 + (281 + (APL_HL_WIDTH + 127) / 128 - 1) / ((APL_HL_WIDTH + 127) / 128);
+        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4 + (2146 + (APL_HL_WIDTH + 127) / 128 - 1) / ((APL_HL_WIDTH + 127) / 128);
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
