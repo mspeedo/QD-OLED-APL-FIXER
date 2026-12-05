@@ -762,12 +762,12 @@ sampler3D PQHDRLUTSampler
 
 #endif
 
-// Experimental dynamic below-knee PQ color cube (GPU-generated, 33^3).
+// Experimental dynamic below-knee PQ color cube (GPU-generated, 65^3).
 texture3D TexDynamicColorCube
 {
-    Width = 33;
-    Height = 33;
-    Depth = 33;
+    Width = 65;
+    Height = 65;
+    Depth = 65;
     Format = RGBA16F;
 };
 sampler3D SamplerDynamicColorCube
@@ -4232,7 +4232,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 [shader("compute")]
 void CS_BuildDynamicColorCube(uint3 id : SV_DispatchThreadID)
 {
-    if (any(id >= 33u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
+    if (any(id >= 65u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
         !EnableEOTFBoost || HDRSaturationPercent == 100 || EnableColorPreservingBoostMode)
         return;
 
@@ -4241,7 +4241,7 @@ void CS_BuildDynamicColorCube(uint3 id : SV_DispatchThreadID)
         return;
 
     float knee = (bp.g > 0.0) ? ComputeHighlightDetailSourceKneePQ(bp) : 1.0;
-    float3 pq = float3(id) * (knee / 32.0);
+    float3 pq = float3(id) * (knee / 64.0);
     float3 nits = PQFrameLUT_ToNits(pq);
     float luma = max(GetLuma2020(nits), 0.0);
     float3 outPQ = pq;
@@ -4257,7 +4257,7 @@ void CS_BuildDynamicColorCube(uint3 id : SV_DispatchThreadID)
 
 float3 SampleDynamicColorCube(float3 pq, float knee)
 {
-    float3 uvw = (saturate(pq / max(knee, 1e-6)) * 32.0 + 0.5) / 33.0;
+    float3 uvw = (saturate(pq / max(knee, 1e-6)) * 64.0 + 0.5) / 65.0;
     return tex3Dlod(SamplerDynamicColorCube, float4(uvw, 0.0)).rgb;
 }
 
@@ -4999,9 +4999,9 @@ technique EOTF_Boost_1D_APL_LUT
     pass Dynamic_Color_Cube
     {
         ComputeShader = CS_BuildDynamicColorCube<8, 4, 4>;
-        DispatchSizeX = 5;
-        DispatchSizeY = 9;
-        DispatchSizeZ = 9;
+        DispatchSizeX = 9;
+        DispatchSizeY = 17;
+        DispatchSizeZ = 17;
         GenerateMipMaps = false;
     }
 
