@@ -959,8 +959,8 @@ storage2D<int> StorageAPLRowMeta
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
 // highlight detail recovery (Extract -> Bilateral H -> Bilateral V -> JBU Main).
-#define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
-#define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
+#define APL_HL_WIDTH  ((BUFFER_WIDTH  + 3) / 4)
+#define APL_HL_HEIGHT ((BUFFER_HEIGHT + 3) / 4)
 
 texture TexHLPQ_A
 {
@@ -1739,7 +1739,8 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
-    float2 fh = float2(pixelCoord) * 0.5;
+    // Quarter-resolution experiment: preserve full-resolution joint bilateral guide.
+    float2 fh = float2(pixelCoord) * 0.25;
     float2 p0 = clamp(floor(fh), 0.0.xx, float2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
     float2 f = saturate(fh - p0);
 
@@ -3994,7 +3995,7 @@ float ComputeHighlightDetailSourceKneePQ(float4 boostParams)
 float HL_ExtractPQAt(int hx, int hy, bool isPQ)
 {
     int2 pHalf = clamp(int2(hx, hy), int2(0, 0), int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
-    int2 pFull = min(pHalf * 2, int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    int2 pFull = min(pHalf * 4, int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
     float3 color = tex2Dfetch(ReShade::BackBuffer, pFull).rgb;
     float sceneNits = isPQ
         ? max(GetLuma2020(PQFrameLUT_ToNits(color)), 0.0)
@@ -4022,7 +4023,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
     bool isPQ = (ResolveEffectiveAPLInputMode() == APL_MODE_PQ);
     float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
+    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.425;
     int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
     const float inv2S2Log2 = 0.05888551; // 0.5 * log2(e) / (3.5 * 3.5)
     float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
@@ -4110,7 +4111,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
     int clampedX = min(hx, APL_HL_WIDTH - 1);
 
     float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
+    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.425;
     int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
 
     if (tx == 0 && ty == 0)
