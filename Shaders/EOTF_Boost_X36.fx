@@ -1942,6 +1942,19 @@ float3 HDRSaturationLinearRGB(float3 color, bool isPQLinear)
     return neutral.xxx + rayScale * (color - neutral.xxx);
 }
 
+// scRGB only: use a previously evaluated signed linear-light neutral.
+// Keep the original Rec.709 -> Rec.2020 conversion and ray solver.
+float3 HDRSaturationScRGBSharedNeutral(float3 color, float neutral)
+{
+    if (HDRSaturationPercent == 100 || (color.r == color.g && color.g == color.b))
+        return color;
+    float3 rec2020 = HDRSaturationRec709ToRec2020(color);
+    float rayScale = HDRSaturationRayScale(rec2020, neutral, HDRSaturationLimitNits() / SIGNAL_REFERENCE_NITS);
+    if (rayScale == 1.0)
+        return color;
+    return neutral.xxx + rayScale * (color - neutral.xxx);
+}
+
 float3 HDRSaturationBuffer(float3 color)
 {
     if (HDRSaturationPercent == 100)
@@ -1958,7 +1971,7 @@ float3 HDRSaturationBuffer(float3 color)
     return LinearToPQBT2100(adjusted / 10000.0);
 }
 
-float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta)
+float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, float sourceKneePQ, int2 pixelCoord, float4 rolloffMeta, float sharedScRGBLuma)
 {
     float3 result = color;
 
@@ -2007,7 +2020,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
     else
     {
         float3 linearColor = color;
-        float originalLumaNits = max(GetLuma709(linearColor) * SIGNAL_REFERENCE_NITS, 0.0);
+        float originalLumaNits = max(sharedScRGBLuma * SIGNAL_REFERENCE_NITS, 0.0);
 
         if (originalLumaNits <= 1e-6)
         {
@@ -2027,7 +2040,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
                 colorScale = SoftLimitBoostScale(colorScale, maxHuePreservingScale, COLOR_PRESERVING_BOOST_KNEE);
             }
 
-            result = HDRSaturationBuffer(linearColor * colorScale);
+            result = HDRSaturationScRGBSharedNeutral(linearColor * colorScale, sharedScRGBLuma * colorScale);
         }
     }
 
@@ -4292,7 +4305,7 @@ float NeuralPerceptualPQSat(float3 origColor, int inputMode)
     return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
 }
 
-float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
+float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ, inout float sharedScRGBLuma)
 {
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
@@ -4318,7 +4331,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
     else
     {
         float scrgbScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-        p4 = NeuralFastLinearToPQ(max(GetLuma709(origColor), 0.0) * scrgbScale);
+        p4 = NeuralFastLinearToPQ(max(sharedScRGBLuma, 0.0) * scrgbScale);
         p0 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
         p1 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
         p2 = NeuralFastLinearToPQ(max(GetLuma709(tex2Dlod(SamplerBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), 0.0) * scrgbScale);
@@ -4392,6 +4405,7 @@ float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, flo
         float yOld = NeuralFastPQToLinear(p4);
         float yNew = NeuralFastPQToLinear(saturate(p4 + appliedDeltaPQ));
         float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
+        sharedScRGBLuma *= ratio;
         return origColor * ratio;
     }
 }
@@ -4494,24 +4508,27 @@ float4 PS_MainPass(
     bool shaderActive = (inputMode < APL_MODE_SDR);
     bool boostActive = EnableEOTFBoost && shaderActive;
     float sharpenDeltaPQ = 0.0;
+    float sharedScRGBLuma = 0.0;
     float3 finalColor = color;
 
     if (shaderActive)
     {
+        if (inputMode != APL_MODE_PQ)
+            sharedScRGBLuma = GetLuma709(color);
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ);
+            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ, sharedScRGBLuma);
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
+            finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta, sharedScRGBLuma);
         }
         else
         {
-            finalColor = HDRSaturationBuffer(color);
+            finalColor = (inputMode == APL_MODE_PQ) ? HDRSaturationBuffer(color) : HDRSaturationScRGBSharedNeutral(color, sharedScRGBLuma);
         }
 
 #if PQHDRLUT_ENABLE
