@@ -1806,24 +1806,6 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
 
     // Diagnostic deliberately omits spatial highlight detail; no stale texture reads.
     return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
-
-    float origPQ = NitsToPQ(safeInputLumaNits);
-    if (rolledOffPQ <= origPQ)
-        return safeInputLumaNits;
-
-    float compression = saturate(1.0 - slope);
-    if (compression > 1e-4)
-    {
-        float guidePQ = saturate(origPQ - sharpenDeltaPQ);
-        float basePQ = SampleHighlightBasePQ(pixelCoord, guidePQ);
-        float detailPQ = clamp(guidePQ - basePQ, -0.06, 0.06);
-
-        float rollOffCeilingPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
-        float ceilingPQ = max(origPQ, rollOffCeilingPQ);
-        rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY * compression * detailPQ, origPQ, ceilingPQ);
-    }
-
-    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 }
 
 float Max3(float3 v)
