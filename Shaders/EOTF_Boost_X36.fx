@@ -4088,115 +4088,52 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     }
 }
 
-groupshared float HL_TileCol[(128 + APL_HL_HALO * 2) * 16];
-groupshared uint HL_TileHasBright;
-groupshared float HL_SourceKneePQ_V;
-
 [shader("compute")]
-void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
+void CS_HL_BilateralV(uint3 dispatchID : SV_DispatchThreadID)
 {
     if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+        return;
+
+    int2 pixel = int2(dispatchID.xy);
+    if (pixel.x >= APL_HL_WIDTH || pixel.y >= APL_HL_HEIGHT)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
 
-    int tx = int(threadID.x);
-    int ty = int(threadID.y);
-    int groupBaseX = int(groupID.x) * 16;
-    int groupBaseY = int(groupID.y) * 128;
-    int hx = groupBaseX + tx;
-    int clampedX = min(hx, APL_HL_WIDTH - 1);
-
-    float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
-    int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
-
-    if (tx == 0 && ty == 0)
+    float centerPQ = tex2Dfetch(SamplerHLPQ_B, pixel).r;
+    float outPQ = centerPQ;
+    if (centerPQ >= ComputeHighlightDetailSourceKneePQ(boostParams) - 0.015)
     {
-        HL_TileHasBright = 0u;
-        HL_SourceKneePQ_V = ComputeHighlightDetailSourceKneePQ(boostParams);
-    }
-    barrier();
-
-    float vThresh = HL_SourceKneePQ_V - 0.015;
-    bool hasBright = false;
-
-    [unroll]
-    for (int r = 0; r < 8; ++r)
-    {
-        int ly = ty + r * 16;
-        int hy = groupBaseY + ly;
-        float v = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, min(hy, APL_HL_HEIGHT - 1))).r;
-        HL_TileCol[(APL_HL_HALO + ly) * 16 + tx] = v;
-        if (hx < APL_HL_WIDTH && hy < APL_HL_HEIGHT && v >= vThresh)
-            hasBright = true;
-    }
-    if (hasBright)
-        atomicOr(HL_TileHasBright, 1u);
-    barrier();
-
-    if (HL_TileHasBright != 0u)
-    {
-        for (int h = ty; h < maxOff; h += 16)
+        float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+        float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
+        const float inv2S2Log2 = 0.05888551;
+        float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
+        float sumVal = centerPQ;
+        float sumW = 1.0;
+        [unroll]
+        for (int k = 1; k <= 7; ++k)
         {
-            int hyTop = max(groupBaseY - 1 - h, 0);
-            int hyBot = min(groupBaseY + 128 + h, APL_HL_HEIGHT - 1);
-            HL_TileCol[(APL_HL_HALO - 1 - h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyTop)).r;
-            HL_TileCol[(APL_HL_HALO + 128 + h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyBot)).r;
+            int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
+            float spatialTerm = float(k * k) * inv2S2Log2;
+
+            float sPos = tex2Dfetch(SamplerHLPQ_B, int2(pixel.x, min(pixel.y + off, APL_HL_HEIGHT - 1))).r;
+            float dPos = sPos - centerPQ;
+            float wPos = exp2(-spatialTerm - (dPos * dPos) * inv2R2Log2);
+            sumVal += sPos * wPos;
+            sumW += wPos;
+
+            float sNeg = tex2Dfetch(SamplerHLPQ_B, int2(pixel.x, max(pixel.y - off, 0))).r;
+            float dNeg = sNeg - centerPQ;
+            float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * inv2R2Log2);
+            sumVal += sNeg * wNeg;
+            sumW += wNeg;
         }
+        outPQ = sumVal / sumW;
     }
-    barrier();
-
-    if (hx >= APL_HL_WIDTH)
-        return;
-
-    const float inv2S2Log2 = 0.05888551; // 0.5 * log2(e) / (3.5 * 3.5)
-    float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
-
-    [unroll]
-    for (int r = 0; r < 8; ++r)
-    {
-        int ly = ty + r * 16;
-        int hy = groupBaseY + ly;
-        if (hy < APL_HL_HEIGHT)
-        {
-            int sy = APL_HL_HALO + ly;
-            float centerPQ = HL_TileCol[sy * 16 + tx];
-            float outPQ = centerPQ;
-
-            if (centerPQ >= vThresh)
-            {
-                float sumVal = centerPQ;
-                float sumW = 1.0;
-                [unroll]
-                for (int k = 1; k <= 7; ++k)
-                {
-                    int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
-                    float spatialTerm = float(k * k) * inv2S2Log2;
-
-                    float sPos = HL_TileCol[(sy + off) * 16 + tx];
-                    float dPos = sPos - centerPQ;
-                    float wPos = exp2(-spatialTerm - (dPos * dPos) * inv2R2Log2);
-                    sumVal += sPos * wPos;
-                    sumW += wPos;
-
-                    float sNeg = HL_TileCol[(sy - off) * 16 + tx];
-                    float dNeg = sNeg - centerPQ;
-                    float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * inv2R2Log2);
-                    sumVal += sNeg * wNeg;
-                    sumW += wNeg;
-                }
-                outPQ = sumVal / sumW;
-            }
-
-            tex2Dstore(StorageHLPQ_A, int2(hx, hy), outPQ);
-        }
-    }
+    tex2Dstore(StorageHLPQ_A, pixel, outPQ);
 }
-
-
 
 // ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
@@ -4925,9 +4862,9 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass HL_Bilateral_V
     {
-        ComputeShader = CS_HL_BilateralV<16, 16, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
-        DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
+        ComputeShader = CS_HL_BilateralV<32, 8, 1>;
+        DispatchSizeX = (APL_HL_WIDTH + 31) / 32;
+        DispatchSizeY = (APL_HL_HEIGHT + 7) / 8;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
