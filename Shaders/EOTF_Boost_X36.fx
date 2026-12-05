@@ -4025,12 +4025,48 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
     return NitsToPQ(sceneNits);
 }
 
+// The appended groups write the cube independently of highlight groups.
+void BuildDynamicColorCubeNode(uint3 id)
+{
+    if (any(id >= 33u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
+        !EnableEOTFBoost || HDRSaturationPercent == 100 || EnableColorPreservingBoostMode)
+        return;
+
+    float4 bp = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    if (bp.r <= 1.000001)
+        return;
+
+    float knee = (bp.g > 0.0) ? ComputeHighlightDetailSourceKneePQ(bp) : 1.0;
+    float3 pq = float3(id) * (knee / 32.0);
+    float3 nits = PQFrameLUT_ToNits(pq);
+    float luma = max(GetLuma2020(nits), 0.0);
+    float3 outPQ = pq;
+    if (luma <= 1e-6)
+        outPQ = HDRSaturationBuffer(pq);
+    else
+    {
+        float3 boosted = clamp(nits * bp.r, 0.0, 10000.0);
+        outPQ = LinearToPQBT2100(saturate(max(HDRSaturationLinearRGB(boosted, true), 0.0) / 10000.0));
+    }
+    tex3Dstore(StorageDynamicColorCube, int3(id), float4(outPQ, 1.0));
+}
+
+
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
 
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+    const uint hlGroupsY = (APL_HL_HEIGHT + 3) / 4;
+    const uint hlGroupsX = (APL_HL_WIDTH + 127) / 128;
+    if (groupID.y >= hlGroupsY)
+    {
+        uint idx = ((groupID.y - hlGroupsY) * hlGroupsX + groupID.x) * 128u + threadID.x;
+        if (idx < 35937u)
+            BuildDynamicColorCubeNode(uint3(idx % 33u, (idx / 33u) % 33u, idx / 1089u));
+        return;
+    }
     if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
@@ -4229,31 +4265,6 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 // The cube spans PQ RGB [0, source knee]. Every channel is below the knee,
 // so its weighted linear luminance is below it too. Preserve exact spatial
 // processing outside that domain. No signed scRGB or hue limiter approximation.
-[shader("compute")]
-void CS_BuildDynamicColorCube(uint3 id : SV_DispatchThreadID)
-{
-    if (any(id >= 33u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
-        !EnableEOTFBoost || HDRSaturationPercent == 100 || EnableColorPreservingBoostMode)
-        return;
-
-    float4 bp = tex2Dfetch(SamplerBoostParams, int2(0, 0));
-    if (bp.r <= 1.000001)
-        return;
-
-    float knee = (bp.g > 0.0) ? ComputeHighlightDetailSourceKneePQ(bp) : 1.0;
-    float3 pq = float3(id) * (knee / 32.0);
-    float3 nits = PQFrameLUT_ToNits(pq);
-    float luma = max(GetLuma2020(nits), 0.0);
-    float3 outPQ = pq;
-    if (luma <= 1e-6)
-        outPQ = HDRSaturationBuffer(pq);
-    else
-    {
-        float3 boosted = clamp(nits * bp.r, 0.0, 10000.0);
-        outPQ = LinearToPQBT2100(saturate(max(HDRSaturationLinearRGB(boosted, true), 0.0) / 10000.0));
-    }
-    tex3Dstore(StorageDynamicColorCube, int3(id), float4(outPQ, 1.0));
-}
 
 float3 SampleDynamicColorCube(float3 pq, float knee)
 {
@@ -4982,7 +4993,7 @@ technique EOTF_Boost_1D_APL_LUT
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
+        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4 + (281 + (APL_HL_WIDTH + 127) / 128 - 1) / ((APL_HL_WIDTH + 127) / 128);
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
@@ -4993,15 +5004,6 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
         DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-    pass Dynamic_Color_Cube
-    {
-        ComputeShader = CS_BuildDynamicColorCube<8, 4, 4>;
-        DispatchSizeX = 5;
-        DispatchSizeY = 9;
-        DispatchSizeZ = 9;
         GenerateMipMaps = false;
     }
 
