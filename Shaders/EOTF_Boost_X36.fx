@@ -4198,6 +4198,118 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 
 
 
+// Experimental exact separable filter in one dispatch. Fixed halo 12 covers
+// the production radius 2.0 (round(7 * 2 * .85) = 12).
+// The horizontal intermediate is explicitly rounded to FP16, as in TexHLPQ_B.
+#define HL_FUSED_TILE 32
+#define HL_FUSED_HALO 12
+#define HL_FUSED_SIDE 56
+groupshared float HL_FusedRaw[3136];
+groupshared float HL_FusedH[1792];
+groupshared float HL_FusedKnee;
+
+[shader("compute")]
+void CS_HL_FusedTile(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
+{
+    if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+        return;
+    float4 bp = tex2Dfetch(SamplerBoostParams, int2(0,0));
+    if (!IsHighlightDetailActive(bp))
+        return;
+
+    int lane = int(threadID.x);
+    int2 basePixel = int2(groupID.xy) * HL_FUSED_TILE;
+    bool isPQ = (ResolveEffectiveAPLInputMode() == APL_MODE_PQ);
+    float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
+    float inv2R2Log2 = 0.72134752 / (sigmaR * sigmaR);
+    const float inv2S2Log2 = 0.05888551;
+    if (lane == 0)
+        HL_FusedKnee = ComputeHighlightDetailSourceKneePQ(bp);
+
+    // Every raw sample, including the 2-D halo, is extracted once.
+    for (int i = lane; i < 3136; i += 256)
+    {
+        int2 p = basePixel + int2(i % HL_FUSED_SIDE, i / HL_FUSED_SIDE) - HL_FUSED_HALO;
+        HL_FusedRaw[i] = HL_ExtractPQAt(p.x, p.y, isPQ);
+    }
+    barrier();
+
+    // Horizontal results for all rows, including the vertical halo.
+    float hThresh = HL_FusedKnee - 3.0 * sigmaR;
+    for (int j = lane; j < 1792; j += 256)
+    {
+        int x = j % HL_FUSED_TILE;
+        int y = j / HL_FUSED_TILE;
+        int si = y * HL_FUSED_SIDE + x + HL_FUSED_HALO;
+        float center = HL_FusedRaw[si];
+        float outPQ = center;
+        if (center >= hThresh)
+        {
+            float sumVal = center;
+            float sumW = 1.0;
+            [unroll]
+            for (int k = 1; k <= 7; ++k)
+            {
+                int off = min(max(1, int(round(float(k) * stepHalf))), HL_FUSED_HALO);
+                float st = float(k * k) * inv2S2Log2;
+                float sp = HL_FusedRaw[si + off];
+                float dp = sp - center;
+                float wp = exp2(-st - (dp * dp) * inv2R2Log2);
+                sumVal += sp * wp;
+                sumW += wp;
+                float sn = HL_FusedRaw[si - off];
+                float dn = sn - center;
+                float wn = exp2(-st - (dn * dn) * inv2R2Log2);
+                sumVal += sn * wn;
+                sumW += wn;
+            }
+            outPQ = sumVal / sumW;
+        }
+        HL_FusedH[j] = f16tof32(f32tof16(outPQ));
+    }
+    barrier();
+
+    // Vertical results for the interior. Raw halo rows are clamped before H,
+    // reproducing the original vertical edge replication for valid columns.
+    float vThresh = HL_FusedKnee - 0.015;
+    for (int t = lane; t < 1024; t += 256)
+    {
+        int x = t % HL_FUSED_TILE;
+        int y = t / HL_FUSED_TILE;
+        int2 p = basePixel + int2(x,y);
+        if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
+        {
+            int si = (y + HL_FUSED_HALO) * HL_FUSED_TILE + x;
+            float center = HL_FusedH[si];
+            float outPQ = center;
+            if (center >= vThresh)
+            {
+                float sumVal = center;
+                float sumW = 1.0;
+                [unroll]
+                for (int k = 1; k <= 7; ++k)
+                {
+                    int off = min(max(1, int(round(float(k) * stepHalf))), HL_FUSED_HALO) * HL_FUSED_TILE;
+                    float st = float(k * k) * inv2S2Log2;
+                    float sp = HL_FusedH[si + off];
+                    float dp = sp - center;
+                    float wp = exp2(-st - (dp * dp) * inv2R2Log2);
+                    sumVal += sp * wp;
+                    sumW += wp;
+                    float sn = HL_FusedH[si - off];
+                    float dn = sn - center;
+                    float wn = exp2(-st - (dn * dn) * inv2R2Log2);
+                    sumVal += sn * wn;
+                    sumW += wn;
+                }
+                outPQ = sumVal / sumW;
+            }
+            tex2Dstore(StorageHLPQ_A, p, outPQ);
+        }
+    }
+}
+
 // ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
 // ============================================================================
@@ -4914,20 +5026,11 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
-    pass HL_Extract_And_Bilateral_H
+    pass HL_Fused_Separable
     {
-        ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 127) / 128;
-        DispatchSizeY = (APL_HL_HEIGHT + 3) / 4;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-    pass HL_Bilateral_V
-    {
-        ComputeShader = CS_HL_BilateralV<16, 16, 1>;
-        DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
-        DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
+        ComputeShader = CS_HL_FusedTile<256, 1, 1>;
+        DispatchSizeX = (APL_HL_WIDTH + 31) / 32;
+        DispatchSizeY = (APL_HL_HEIGHT + 31) / 32;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
