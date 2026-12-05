@@ -4030,9 +4030,6 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
 
     if (lx == 0)
         HL_SourceKneePQ_H = ComputeHighlightDetailSourceKneePQ(boostParams);
-    barrier();
-
-    float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
     [loop]
     for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
@@ -4045,13 +4042,16 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
             centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
             HL_TileRow[sIdx] = centerPQ;
         }
-        // Load both halos alongside the center: no per-row atomic or intermediate barriers.
-        if (hy < APL_HL_HEIGHT && lx < maxOff)
+        // Each participating lane loads one halo texel. The row barrier also
+        // publishes the knee written by lane zero before the first iteration.
+        if (hy < APL_HL_HEIGHT && lx < 2 * maxOff)
         {
-            HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
+            int dx = (lx < maxOff) ? lx - maxOff : 128 + lx - maxOff;
+            HL_TileRow[APL_HL_HALO + dx] = HL_ExtractPQAt(groupBaseX + dx, hy, isPQ);
         }
         barrier();
+
+        float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
 
         if (hy < APL_HL_HEIGHT && hx < APL_HL_WIDTH)
         {
