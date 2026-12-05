@@ -3046,8 +3046,21 @@ void APL_UpdateSmoothClock(bool hasPrevious)
 
 [shader("compute")]
 // Pass 1: build frame constants, copy APL history, and clear updated rows.
-void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID)
+void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+    // The decode table is independent of scene gain and measurement cadence.
+    // Groups 1..4 write disjoint entries alongside the original setup group.
+    if (groupID.x != 0u)
+    {
+        if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ && (EnableEOTFBoost || ShowOSD || HDRSaturationPercent != 100))
+        {
+            int idx = int((groupID.x - 1u) * 256u + threadID.x);
+            float pqCode = float(idx) * (1.0 / 1023.0);
+            tex2Dstore(StoragePQFrameNits, int2(idx, 0), PQToLinearScalar(pqCode) * 10000.0);
+        }
+        return;
+    }
+
     bool aplActive = NeedsAPLProcessing();
     bool boostActive = IsEOTFBoostActive();
     int localIndex = int(threadID.x);
@@ -3515,17 +3528,6 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             tex2Dstore(StorageAPL, int2(0, 0), 0.0.xxxx);
             tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
         }
-        if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
-        {
-            [unroll]
-            for (int k = 0; k < 4; ++k)
-            {
-                int idx = localIndex + k * 256;
-                float pqCode = float(idx) * (1.0 / 1023.0);
-                float nits = PQToLinearScalar(pqCode) * 10000.0;
-                tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
-            }
-        }
         return;
     }
 
@@ -3770,20 +3772,20 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     }
     barrier();
 
-    if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
+    // Only the unsaturated, hue-limiter-off PQ fast path reads this table.
+    if (boostActive && ResolveEffectiveAPLInputMode() == APL_MODE_PQ && HDRSaturationPercent == 100 && !EnableColorPreservingBoostMode)
     {
         float frameGain = max(APL_FrameLutGain, 0.0);
-        bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && !EnableColorPreservingBoostMode;
+        bool buildFusedBoost = frameGain > 1.000001;
         [unroll]
         for (int k = 0; k < 4; ++k)
         {
             int idx = localIndex + k * 256;
             float pqCode = float(idx) * (1.0 / 1023.0);
-            float nits = PQToLinearScalar(pqCode) * 10000.0;
+            float nits = tex2Dfetch(SamplerPQFrameNits, int2(idx, 0)).r;
             float boostedPQ = buildFusedBoost
                 ? LinearToPQBT2100(saturate((nits * frameGain) / 10000.0))
                 : pqCode;
-            tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
             tex2Dstore(StoragePQFrameBoost, int2(idx, 0), boostedPQ);
         }
     }
@@ -4856,7 +4858,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass APL_FrameSetup_And_RowHistogramClear
     {
         ComputeShader = CS_SetupAndClearAPLFullFrameRowHistograms<256, 1, 1>;
-        DispatchSizeX = 1;
+        DispatchSizeX = 5;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
