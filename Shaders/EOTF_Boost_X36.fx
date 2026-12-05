@@ -762,6 +762,29 @@ sampler3D PQHDRLUTSampler
 
 #endif
 
+// Experimental dynamic below-knee PQ color cube (GPU-generated, 33^3).
+texture3D TexDynamicColorCube
+{
+    Width = 33;
+    Height = 33;
+    Depth = 33;
+    Format = RGBA16F;
+};
+sampler3D SamplerDynamicColorCube
+{
+    Texture = TexDynamicColorCube;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    AddressW = CLAMP;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    MipFilter = POINT;
+};
+storage3D<float4> StorageDynamicColorCube
+{
+    Texture = TexDynamicColorCube;
+};
+
 texture TexAPLInstant
 {
     Width = 1;
@@ -4203,6 +4226,41 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 // ============================================================================
 
 #if HDR_PIPELINE_COMPILED
+// The cube spans PQ RGB [0, source knee]. Every channel is below the knee,
+// so its weighted linear luminance is below it too. Preserve exact spatial
+// processing outside that domain. No signed scRGB or hue limiter approximation.
+[shader("compute")]
+void CS_BuildDynamicColorCube(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= 33u) || ResolveEffectiveAPLInputMode() != APL_MODE_PQ ||
+        !EnableEOTFBoost || HDRSaturationPercent == 100 || EnableColorPreservingBoostMode)
+        return;
+
+    float4 bp = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    if (bp.r <= 1.000001)
+        return;
+
+    float knee = (bp.g > 0.0) ? ComputeHighlightDetailSourceKneePQ(bp) : 1.0;
+    float3 pq = float3(id) * (knee / 32.0);
+    float3 nits = PQFrameLUT_ToNits(pq);
+    float luma = max(GetLuma2020(nits), 0.0);
+    float3 outPQ = pq;
+    if (luma <= 1e-6)
+        outPQ = HDRSaturationBuffer(pq);
+    else
+    {
+        float3 boosted = clamp(nits * bp.r, 0.0, 10000.0);
+        outPQ = LinearToPQBT2100(saturate(max(HDRSaturationLinearRGB(boosted, true), 0.0) / 10000.0));
+    }
+    tex3Dstore(StorageDynamicColorCube, int3(id), float4(outPQ, 1.0));
+}
+
+float3 SampleDynamicColorCube(float3 pq, float knee)
+{
+    float3 uvw = (saturate(pq / max(knee, 1e-6)) * 32.0 + 0.5) / 33.0;
+    return tex3Dlod(SamplerDynamicColorCube, float4(uvw, 0.0)).rgb;
+}
+
 // Lightweight 2D HDR-trained D4-invariant neural sharpener (HDR Fast: 9->4->4->1, 56 FMAs).
 // Runs fused inside PS_MainPass under a screen-wide uniform [branch] (zero overhead when disabled).
 float4 NeuralPReLU4(float4 v, float4 a)
@@ -4507,7 +4565,13 @@ float4 PS_MainPass(
         if (boostActive && mainMeta.y > 1e-6)
         {
             int2 pixelCoord = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-            finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
+            // The original path is retained outside the cube domain and for
+            // all other input modes/settings. Experimental interpolation only.
+            if (inputMode == APL_MODE_PQ && HDRSaturationPercent != 100 && !EnableColorPreservingBoostMode &&
+                boostParams.r > 1.000001 && Max3(saturate(color)) <= mainMeta.w)
+                finalColor = SampleDynamicColorCube(saturate(color), mainMeta.w);
+            else
+                finalColor = ApplyBoostAndHDRSaturation(color, sharpenDeltaPQ, boostParams, mainMeta.z, mainMeta.w, pixelCoord, rolloffMeta);
         }
         else
         {
@@ -4929,6 +4993,15 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
         DispatchSizeZ = 1;
+        GenerateMipMaps = false;
+    }
+
+    pass Dynamic_Color_Cube
+    {
+        ComputeShader = CS_BuildDynamicColorCube<8, 4, 4>;
+        DispatchSizeX = 5;
+        DispatchSizeY = 9;
+        DispatchSizeZ = 9;
         GenerateMipMaps = false;
     }
 
