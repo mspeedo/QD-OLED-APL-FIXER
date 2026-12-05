@@ -1,0 +1,1181 @@
+[
+  {
+    "source_blob": "344c8d2a4b7dc8cd9918918c49d4364818e814f6",
+    "session": "S02",
+    "job": 36,
+    "status": "ok",
+    "shader_commit": "4d5270df84894e39779d6f77627481d9a3519332",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "4d5270df84894e39779d6f77627481d9a3519332",
+      "total_median_ms": 0.243712,
+      "valid_samples": 1665,
+      "technique": {
+        "median": 0.243712,
+        "p95": 0.4096,
+        "n": 1665
+      },
+      "sum_pass": {
+        "median": 0.195456,
+        "p95": 0.359616,
+        "n": 1665
+      },
+      "outside_pass": {
+        "median": 0.048096,
+        "p95": 0.0518272,
+        "n": 1665
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008032,
+          "p95": 0.009024,
+          "n": 1665
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1665
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1665
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1665
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1665
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.191488,
+          "n": 1665
+        },
+        "Main_Boost": {
+          "median": 0.11776,
+          "p95": 0.11776,
+          "n": 1665
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1665
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "1970db0ae5f9f2646fde243beccbe67333c0c5ff",
+    "session": "S02",
+    "job": 37,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.241664,
+      "valid_samples": 1664,
+      "technique": {
+        "median": 0.241664,
+        "p95": 0.410624,
+        "n": 1664
+      },
+      "sum_pass": {
+        "median": 0.193248,
+        "p95": 0.3557984,
+        "n": 1664
+      },
+      "outside_pass": {
+        "median": 0.04816,
+        "p95": 0.0524752,
+        "n": 1664
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008096,
+          "p95": 0.00928,
+          "n": 1664
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1664
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1664
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1664
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1664
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1664
+        },
+        "Main_Boost": {
+          "median": 0.115712,
+          "p95": 0.116736,
+          "n": 1664
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1664
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "79921622c5646ce41a2961d724618f87a24810a8",
+    "session": "S02",
+    "job": 38,
+    "status": "ok",
+    "shader_commit": "109ab2fc5dbc43ee845e21a86d07ead11bd65952",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "109ab2fc5dbc43ee845e21a86d07ead11bd65952",
+      "total_median_ms": 0.24064,
+      "valid_samples": 1684,
+      "technique": {
+        "median": 0.24064,
+        "p95": 0.412672,
+        "n": 1684
+      },
+      "sum_pass": {
+        "median": 0.193504,
+        "p95": 0.362952,
+        "n": 1684
+      },
+      "outside_pass": {
+        "median": 0.048352,
+        "p95": 0.21382559999999995,
+        "n": 1684
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008096,
+          "p95": 0.009344,
+          "n": 1684
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1684
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1684
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1684
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1684
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.026624,
+          "p95": 0.027648,
+          "n": 1684
+        },
+        "Main_Boost": {
+          "median": 0.115712,
+          "p95": 0.116736,
+          "n": 1684
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1684
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "0fc4ac37f551658eac7887acbd545fa0f4c294df",
+    "session": "S02",
+    "job": 39,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.24064,
+      "valid_samples": 1664,
+      "technique": {
+        "median": 0.24064,
+        "p95": 0.410624,
+        "n": 1664
+      },
+      "sum_pass": {
+        "median": 0.193536,
+        "p95": 0.3597024,
+        "n": 1664
+      },
+      "outside_pass": {
+        "median": 0.048288,
+        "p95": 0.051904,
+        "n": 1664
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008096,
+          "p95": 0.009312,
+          "n": 1664
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1664
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.006144,
+          "n": 1664
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1664
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1664
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1664
+        },
+        "Main_Boost": {
+          "median": 0.116736,
+          "p95": 0.11776,
+          "n": 1664
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1664
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "b8e28a94716a015618f7a81627be1712ab32797f",
+    "session": "S02",
+    "job": 40,
+    "status": "ok",
+    "shader_commit": "2f917bd61f9c200621fcf07a97a367cf884c78dc",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "2f917bd61f9c200621fcf07a97a367cf884c78dc",
+      "total_median_ms": 0.244736,
+      "valid_samples": 1672,
+      "technique": {
+        "median": 0.244736,
+        "p95": 0.411648,
+        "n": 1672
+      },
+      "sum_pass": {
+        "median": 0.197664,
+        "p95": 0.362272,
+        "n": 1672
+      },
+      "outside_pass": {
+        "median": 0.048256,
+        "p95": 0.051328,
+        "n": 1672
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.007904,
+          "p95": 0.009728,
+          "n": 1672
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1672
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1672
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1672
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1672
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.029696,
+          "p95": 0.10408959999997075,
+          "n": 1672
+        },
+        "Main_Boost": {
+          "median": 0.116736,
+          "p95": 0.11776,
+          "n": 1672
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1672
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "449710d7d4b398cfc5be4bb3958872806ec2fcbe",
+    "session": "S02",
+    "job": 41,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.24064,
+      "valid_samples": 1668,
+      "technique": {
+        "median": 0.24064,
+        "p95": 0.412672,
+        "n": 1668
+      },
+      "sum_pass": {
+        "median": 0.193728,
+        "p95": 0.3586879999999999,
+        "n": 1668
+      },
+      "outside_pass": {
+        "median": 0.048192,
+        "p95": 0.052052799999999996,
+        "n": 1668
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008032,
+          "p95": 0.009568,
+          "n": 1668
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1668
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1668
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1668
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1668
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1668
+        },
+        "Main_Boost": {
+          "median": 0.116736,
+          "p95": 0.11776,
+          "n": 1668
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1668
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "b258788923ff7ddf646eeefdd96c6a422c679293",
+    "session": "S02",
+    "job": 42,
+    "status": "ok",
+    "shader_commit": "5fe6f6aeef10bcdc7a27c4c077a6a7bbbb88d2c0",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "5fe6f6aeef10bcdc7a27c4c077a6a7bbbb88d2c0",
+      "total_median_ms": 0.243712,
+      "valid_samples": 1651,
+      "technique": {
+        "median": 0.243712,
+        "p95": 0.413696,
+        "n": 1651
+      },
+      "sum_pass": {
+        "median": 0.195744,
+        "p95": 0.36208,
+        "n": 1651
+      },
+      "outside_pass": {
+        "median": 0.048288,
+        "p95": 0.051935999999999996,
+        "n": 1651
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.007904,
+          "p95": 0.009216,
+          "n": 1651
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1651
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1651
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1651
+        },
+        "HL_Bilateral_V": {
+          "median": 0.01024,
+          "p95": 0.01024,
+          "n": 1651
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.18688,
+          "n": 1651
+        },
+        "Main_Boost": {
+          "median": 0.118784,
+          "p95": 0.119808,
+          "n": 1651
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1651
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "960c8eeb3743bcf306adee1a0872154d061b5f44",
+    "session": "S02",
+    "job": 43,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.242688,
+      "valid_samples": 1680,
+      "technique": {
+        "median": 0.242688,
+        "p95": 0.408576,
+        "n": 1680
+      },
+      "sum_pass": {
+        "median": 0.195456,
+        "p95": 0.357824,
+        "n": 1680
+      },
+      "outside_pass": {
+        "median": 0.048128,
+        "p95": 0.051555199999999995,
+        "n": 1680
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.007808,
+          "p95": 0.008768,
+          "n": 1680
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1680
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.006144,
+          "n": 1680
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1680
+        },
+        "HL_Bilateral_V": {
+          "median": 0.01024,
+          "p95": 0.01024,
+          "n": 1680
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1680
+        },
+        "Main_Boost": {
+          "median": 0.11776,
+          "p95": 0.119808,
+          "n": 1680
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.008192,
+          "n": 1680
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "de29b77e08f7115289c734b2d9750ae79af7bace",
+    "session": "S02",
+    "job": 44,
+    "status": "ok",
+    "shader_commit": "16241e6bd03b066e4298badffa41933980f77d13",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "16241e6bd03b066e4298badffa41933980f77d13",
+      "total_median_ms": 0.241664,
+      "valid_samples": 1661,
+      "technique": {
+        "median": 0.241664,
+        "p95": 0.4096,
+        "n": 1661
+      },
+      "sum_pass": {
+        "median": 0.193312,
+        "p95": 0.358656,
+        "n": 1661
+      },
+      "outside_pass": {
+        "median": 0.048224,
+        "p95": 0.051808,
+        "n": 1661
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008064,
+          "p95": 0.009024,
+          "n": 1661
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1661
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.006144,
+          "n": 1661
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1661
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1661
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.187392,
+          "n": 1661
+        },
+        "Main_Boost": {
+          "median": 0.115712,
+          "p95": 0.116736,
+          "n": 1661
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1661
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "15fa71bd6c4a66dd15fdee8aeca7856580b71e00",
+    "session": "S02",
+    "job": 45,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.242688,
+      "valid_samples": 1700,
+      "technique": {
+        "median": 0.242688,
+        "p95": 0.410624,
+        "n": 1700
+      },
+      "sum_pass": {
+        "median": 0.19488,
+        "p95": 0.20309599999999997,
+        "n": 1700
+      },
+      "outside_pass": {
+        "median": 0.048224,
+        "p95": 0.0521936,
+        "n": 1700
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008192,
+          "p95": 0.009249599999999998,
+          "n": 1700
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1700
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1700
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1700
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1700
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1700
+        },
+        "Main_Boost": {
+          "median": 0.11776,
+          "p95": 0.11776,
+          "n": 1700
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1700
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "f5991a9f69ab7b26c75a0ba20390fab55295d116",
+    "session": "S02",
+    "job": 46,
+    "status": "ok",
+    "error_codes": []
+  },
+  {
+    "source_blob": "05ff332c1bb88b52310089513cfcd625ab94e131",
+    "session": "S02",
+    "job": 47,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.242688,
+      "valid_samples": 1730,
+      "technique": {
+        "median": 0.242688,
+        "p95": 0.411648,
+        "n": 1730
+      },
+      "sum_pass": {
+        "median": 0.19488,
+        "p95": 0.3605616,
+        "n": 1730
+      },
+      "outside_pass": {
+        "median": 0.04832,
+        "p95": 0.053062399999999996,
+        "n": 1730
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.00784,
+          "p95": 0.009216,
+          "n": 1730
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1730
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1730
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1730
+        },
+        "HL_Bilateral_V": {
+          "median": 0.01024,
+          "p95": 0.01024,
+          "n": 1730
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.188416,
+          "n": 1730
+        },
+        "Main_Boost": {
+          "median": 0.116736,
+          "p95": 0.11776,
+          "n": 1730
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1730
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "69d254b49cb346df4846b1f53d80088aed7c6ea3",
+    "session": "S02",
+    "job": 48,
+    "status": "ok",
+    "shader_commit": "16241e6bd03b066e4298badffa41933980f77d13",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "16241e6bd03b066e4298badffa41933980f77d13",
+      "total_median_ms": 0.239616,
+      "valid_samples": 1676,
+      "technique": {
+        "median": 0.239616,
+        "p95": 0.4096,
+        "n": 1676
+      },
+      "sum_pass": {
+        "median": 0.19232,
+        "p95": 0.358496,
+        "n": 1676
+      },
+      "outside_pass": {
+        "median": 0.048352,
+        "p95": 0.051944000000000004,
+        "n": 1676
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.007904,
+          "p95": 0.009408,
+          "n": 1676
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1676
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1676
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1676
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1676
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.188672,
+          "n": 1676
+        },
+        "Main_Boost": {
+          "median": 0.114688,
+          "p95": 0.116736,
+          "n": 1676
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1676
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "d327d00f2a84e0e3e25d47b557bc7cfdc84d1e4c",
+    "session": "S02",
+    "job": 49,
+    "status": "ok",
+    "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+    "seconds": 10,
+    "warmup_ms": 2000,
+    "capture": {
+      "shader_commit": "500c3ac2059e552b0f1fc6bfc4b2ab0e9d68911c",
+      "total_median_ms": 0.241664,
+      "valid_samples": 1668,
+      "technique": {
+        "median": 0.241664,
+        "p95": 0.4096,
+        "n": 1668
+      },
+      "sum_pass": {
+        "median": 0.194784,
+        "p95": 0.3563695999999999,
+        "n": 1668
+      },
+      "outside_pass": {
+        "median": 0.048128,
+        "p95": 0.051264,
+        "n": 1668
+      },
+      "passes": {
+        "APL_FrameSetup_And_RowHistogramClear": {
+          "median": 0.008,
+          "p95": 0.009216,
+          "n": 1668
+        },
+        "APL_FullFrame_RowHistogramBuild": {
+          "median": 0.014336,
+          "p95": 0.01536,
+          "n": 1668
+        },
+        "APL_FullFrame_RowHistogramReduce": {
+          "median": 0.006144,
+          "p95": 0.007168,
+          "n": 1668
+        },
+        "APL_Response_Solve_Smooth_And_Boost_Params": {
+          "median": 0.008192,
+          "p95": 0.009216,
+          "n": 1668
+        },
+        "HL_Bilateral_V": {
+          "median": 0.009216,
+          "p95": 0.01024,
+          "n": 1668
+        },
+        "HL_Extract_And_Bilateral_H": {
+          "median": 0.0256,
+          "p95": 0.026624,
+          "n": 1668
+        },
+        "Main_Boost": {
+          "median": 0.11776,
+          "p95": 0.118784,
+          "n": 1668
+        },
+        "Neural_Sharpen_Motion": {
+          "median": 0.00512,
+          "p95": 0.007168,
+          "n": 1668
+        }
+      },
+      "sharpen": "1.000000000",
+      "settings": {
+        "EnableEOTFBoost": "1.000000000",
+        "EnableHighlightDetailRecovery": "1.000000000",
+        "EnableNeuralSharpen": "1.000000000",
+        "EnableColorPreservingBoostMode": "0.000000000",
+        "EnablePQHDRLUT": "",
+        "ShowOSD": "0.000000000",
+        "NeuralSharpenIntensity": "1.000000000",
+        "NeuralSharpenMotionBoost": "0.500000000",
+        "TransitionSpeed": "0.150000006",
+        "HDRSaturationPercent": "120.000000000",
+        "APLMeasurementRate": "0.000000000",
+        "MaxAPLBoostStrength": "0.899999976",
+        "BoostRollOffShape": "1.250000000"
+      }
+    },
+    "error_codes": []
+  },
+  {
+    "source_blob": "6c50d18cff5ad067dfbaab067c568894fe62aa6c",
+    "session": "S02",
+    "job": 50,
+    "status": "ok",
+    "error_codes": []
+  },
+  {
+    "source_blob": "ffb847b5f019a2c761883bed487bb86c9a475205",
+    "session": "S03",
+    "job": 1,
+    "status": "ok",
+    "error_codes": []
+  },
+  {
+    "source_blob": "6a3038dbb69c3683b1938f99f4406c79953bdf9d",
+    "session": "S03",
+    "job": 2,
+    "status": "ok",
+    "error_codes": []
+  },
+  {
+    "source_blob": "1f6423465ddf8b2164f63412a337908ab978889d",
+    "session": "S03",
+    "job": 3,
+    "status": "ok",
+    "error_codes": []
+  }
+]
