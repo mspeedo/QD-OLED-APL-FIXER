@@ -1,10 +1,62 @@
 # X36 experiment archive
 
-Snapshot of all 44 test branches present on 2026-12-05. Branch tips are preserved as ancestors of this dedicated archive branch; the source tree is based on main, not a combination of incompatible experiments. The inventory records original branch names and exact tips. No production or test branch is modified.
+**Snapshot: 2026-12-05.** Permanent record of all 44 test branches present at the time, their exact commit tips, source-change review and measured outcomes. The archive is based on the 9.9 main tree and is NOT a production shader branch.
 
-**Keep `test/perceptual-anti-halo` until its active v9.9.3 shader is promoted to the intended development or release branch.** Archived ancestry protects the code, but this archive branch is not the active 9.9.3 source tree.
+## Start here
 
-| Original branch | Commit |
+- [Branch-by-branch experiment review](BRANCH_REVIEW.md) — 44 experiments, implementation summaries, measured results, decisions and pitfalls.
+- [Nsight hardware profiling](PROFILER.md) — verified CSV findings for 9.9.2, hashes and reproduction workflow.
+- [Exact branch inventory](branch-inventory.json) — original names and full commit SHAs.
+- [Measurement index](measurement-index.json) — all 144 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
+- Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json).
+- Source tip review metadata: [1](tip-review-01.json), [2](tip-review-02.json), [3](tip-review-03.json).
+
+## Most important result
+
+The accepted historical winner is 256-thread fused APL/response/motion, batched row loads, hoisted roll-off and optimized horizontal filter: [849b33c](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/849b33c87070c7a65e027047b84203c51160e461).
+
+| Controlled measurement | A baseline ms | B candidate ms | Saving |
+|---|---:|---:|---:|
+| S08/1 hoist + horizontal | .265216 | .250880 | 5.41% |
+| S08/2 winner, sharpen ON | .264704 | .237568 | 10.25% |
+| S12/4 winner, repeat ON | .263680 | .237568 | 9.90% |
+| S12/6 winner, repeat ON | .264192 | .237568 | 10.08% |
+| S13/1 winner, sharpen OFF | .210432 | .189440 | 9.98% |
+
+512-thread variant ties at .237568 ms; vertical single-barrier variant also ties total. More aggressive horizontal batching, log PQ encode LUT and five-pass/no-setup designs lost versus the winner; tiled neural inference, gather luminance prepass, zero mask skip and register-lifetime rewrites did not show a superior solution. Consult the branch-specific controls rather than comparing absolute timings from different sessions.
+
+### Current active shader
+
+**Use corrected v9.9.3 [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad)**, branch test/perceptual-anti-halo, not the historical candidate. It combines 9.9.2's perceptual anti-halo and pre-sharpen highlight-detail guide with the winner, then clamps batched row-mask reads to avoid out-of-bounds indexing under ReShade FX's non-short-circuit AND. Static merge verification and indexing checks passed; no matched GPU timing or visual equivalence result for this exact combined tip was found in the archived reports.
+
+## Coverage and provenance
+
+144 root job result records from 13 mailbox sessions: 134 status ok, 10 status error, 99 with capture/window/step timing data. All 144 read successfully. 41 exact experimental branch tips matched measured records; one original 5-pass candidate had no timing, one is a benchmark tool revision, and the current combined shader is not yet measured in these results. 42 unique recorded shader commit SHAs (including main) are all preserved by the snapshot. All original job IDs, sanitized settings, timing medians, p95s, sample counts, available per-pass metrics, comparison decisions and drift figures are stored in JSON when available. Not every job was a measurement. Raw CSV timings, diagnostic logs, session credentials/identifiers, user paths, and raw GPU traces are not copied from the private mailbox. Compiler errors described in prior experiment notes are distinguished from exact job outcomes. No missing measurements fabricated; earlier deleted experiments outside the existing 44 refs are not a complete historical census.
+
+## Next optimization round
+
+1. Rebenchmark corrected 9.9.3 with sharpen on/off and compare HDR output against 9.9.2. Refresh per-pass Nsight captures.
+2. Main_Boost: independent partial accumulators and math/texture scheduling, reuse exact intermediates; preserve neural model/halo/guide. High NOTSEL in 9.9.2 means do not blindly target fewer registers.
+3. Histogram build: memory latency and scheduling; retain row validation, maximum-luminance tracking, rolling phases and exact arithmetic.
+4. Horizontal/vertical: profile new filter first; revisit vertical tie only with correctness evidence.
+5. Investigate outside-pass overhead without assuming fewer passes automatically win. Preserve PQ/scRGB/SDR, LUT/OSD/graph, color preservation, motion state, no races or OOB. Keep scene reset, DLSS Quality + FG2, static camera, fullscreen, 2 s warmup, A/B/A and settings readback, verify restore/closure. Read [bridge instructions](https://github.com/mspeedo/reshade/blob/test/x36-live-bridge/tools/x36-profiler/BRIDGE.md).
+
+## Delete/recover branches safely
+
+Archive anchor [8f087f3](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/8f087f31f32f949f869c7e8d16009d054bf83240) is an intentional multi-parent commit. Its first parent is main and the other 44 parents are the exact original test branch tips. All 45 parent SHAs were independently verified through GitHub. It preserves Git reachability without merging any experimental source tree into main or combining incompatible code. **Keep this archive ref.** Do not squash/rebase it onto main, since that can discard the history anchors.
+
+The active test/perceptual-anti-halo branch contains v9.9.3; retain it or move it to a development/release branch before deletion. The other test refs can be removed once the inventory is verified against their current tips. No branches are deleted by this archive. Example recovery after deletion:
+
+```sh
+git fetch origin archive/x36-experiments
+git branch test/x36-live-apl-fuse-unrolled-motion 849b33c87070c7a65e027047b84203c51160e461
+# Or create an active branch from the corrected version:
+git branch dev/x36 5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad
+```
+
+All original refs appear below. Full commit IDs in inventory permit restoration under the original or a new branch name.
+
+| Original branch | Exact tip |
 |---|---|
 | `test/perceptual-anti-halo` | [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad) |
 | `test/shader-benchmark-nsight` | [4e2d55a](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/4e2d55abf48f06190b91ede914bd04a2e075f504) |
