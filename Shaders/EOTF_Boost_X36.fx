@@ -4022,15 +4022,19 @@ float ComputeHighlightDetailSourceKneePQ(float4 boostParams)
     return NitsToPQ(sourceKneeNits);
 }
 
-float HL_ExtractPQAt(int hx, int hy, bool isPQ)
+float HL_ExtractPQAt(int hx, int hy, bool isPQ, float darkSkipPQ)
 {
     int2 pHalf = clamp(int2(hx, hy), int2(0, 0), int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
     int2 pFull = min(pHalf * 2, int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
     float3 color = tex2Dfetch(ReShade::BackBuffer, pFull).rgb;
-    float sceneNits = isPQ
-        ? max(GetLuma2020(PQFrameLUT_ToNits(color)), 0.0)
-        : max(GetLuma709(color) * SIGNAL_REFERENCE_NITS, 0.0);
-    return NitsToPQ(sceneNits);
+    if (isPQ)
+    {
+        float maxC = max(max(color.r, color.g), color.b);
+        if (maxC < darkSkipPQ)
+            return maxC;
+        return NitsToPQ(max(GetLuma2020(PQFrameLUT_ToNits(color)), 0.0));
+    }
+    return NitsToPQ(max(GetLuma709(color) * SIGNAL_REFERENCE_NITS, 0.0));
 }
 
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
@@ -4064,6 +4068,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     barrier();
 
     float hThresh = HL_SourceKneePQ_H - 3.0 * sigmaR;
+    float darkSkipPQ = HL_SourceKneePQ_H - 5.0 * sigmaR;
 
     [loop]
     for (int rowOffset = 0; rowOffset < 4; ++rowOffset)
@@ -4073,14 +4078,14 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
         float centerPQ = 0.0;
         if (hy < APL_HL_HEIGHT)
         {
-            centerPQ = HL_ExtractPQAt(hx, hy, isPQ);
+            centerPQ = HL_ExtractPQAt(hx, hy, isPQ, darkSkipPQ);
             HL_TileRow[sIdx] = centerPQ;
         }
         // Load both halos alongside the center: no per-row atomic or intermediate barriers.
         if (hy < APL_HL_HEIGHT && lx < maxOff)
         {
-            HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ);
-            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ);
+            HL_TileRow[APL_HL_HALO - 1 - lx] = HL_ExtractPQAt(groupBaseX - 1 - lx, hy, isPQ, darkSkipPQ);
+            HL_TileRow[APL_HL_HALO + 128 + lx] = HL_ExtractPQAt(groupBaseX + 128 + lx, hy, isPQ, darkSkipPQ);
         }
         barrier();
 
