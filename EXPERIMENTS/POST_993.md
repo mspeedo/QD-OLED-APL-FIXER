@@ -213,3 +213,53 @@ Prioritize mathematically safe early exits with demonstrably zero effect and sel
 - Assessment: Reject: slower vertical pass.
 - Evidence: S14/6
 
+---
+
+## Post-main (`3bc0cb7`) pass-consolidation & dark-skip experiments — 2026-12-06
+
+### Decision
+
+Keep production `main` ([3bc0cb7](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/3bc0cb708fb2b405fec01e097e9a343357056bb4), v9.9.3 + `NeuralSharpenMotionBoost = 0.0` default + automatic `__FILE_NAME_HASH__` texture isolation) unchanged. Both 5-pass and 4-pass APL pass consolidation produced clean, repeatable, zero-drift wins (+3.35% to +5.85%), confirming why the earlier `29023e0` 5-pass test regressed, but the owner declined promotion due to complexity-to-gain tradeoff. Pre-baked 3D LUTs were also ruled out based on `S15/1–5` bounds: fused generation already cut per-frame build cost to ~0–1 µs, so even 0 µs pre-baking caps out at ~6% (`33³`, interpolation risk) or ~2.7% (`65³`, L1/L2 cache thrashing), and live APL gain varies continuously per frame.
+
+### Measurements (`S16`, anonymized)
+
+7 additional job records in [measurements-11.json](measurements-11.json): 2 initial preset-not-ready errors (`S16/1–2`) and 5 valid `precompiled_pair_v1` ABABA runs (`S16/3–7`, 5 windows × 4 s, 2 s warmup, scene reset per window). All timed runs report baseline SHA-256 `fe912f986bf8e448da0d4650a5b183b7f3fb9e8030c18e963975c27d9e5acbf3` (`main` @ `3bc0cb7`), RTX 4080, PQ 3440×1440, DLSS Quality (2293×960) + FG2, static daylight, Boost + HL Detail + Sat 120%, `ShowOSD = false`. No rendered-image visual diff was captured.
+
+| Job | Candidate | Sharpen | A median ms | B median ms | Median saving | A mean ms | B mean ms | Mean saving | Drift | Valid samples |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| S16/3 | `test/x36-main-5pass-texlut` (`9b5a3e1`) | ON | 0.244736 | 0.236544 | +8.19 µs (+3.35%) | 0.244885 | 0.236730 | +8.16 µs (+3.33%) | 0.000 ms | 3,552 |
+| S16/4 | `test/x36-main-5pass-texlut` (`9b5a3e1`) | OFF | 0.191488 | 0.183296 | +8.19 µs (+4.28%) | 0.191877 | 0.183641 | +8.24 µs (+4.29%) | 0.000 ms | 3,582 |
+| S16/5 | `test/x36-main-hl-dark-skip` (`82362cb`) | ON | 0.244736 | 0.245760 | −1.02 µs (−0.42%) | 0.245089 | 0.245489 | −0.40 µs (−0.16%) | 0.000 ms | 3,548 |
+| S16/6 | `test/x36-main-4pass-lastgroup` (`1d92cdb`) | ON | 0.244736 | 0.233984 | +10.75 µs (+4.39%) | 0.245050 | 0.233979 | +11.07 µs (+4.52%) | 0.000 ms | 3,547 |
+| S16/7 | `test/x36-main-4pass-lastgroup` (`1d92cdb`) | OFF | 0.192512 | 0.181248 | +11.26 µs (+5.85%) | 0.192232 | 0.181047 | +11.18 µs (+5.82%) | 0.000 ms | 2,306 |
+
+### Key findings (`S16`)
+
+- **5-pass diagnosis confirmed (`S16/3–4`):** Keeping hardware-filtered `TexAPLFastPQNits` (populated once on frame 0 in `HL_Bilateral_V` extra group) eliminated the constant-buffer serialization that caused `29023e0` to regress (`HistogramBuild` stayed at `0.0156 ms` vs `0.0319 ms`). Removing `APL_FrameSetup_And_RowHistogramClear` (−7.08 µs) plus one pass of `outside_pass_ms` (`0.04093 → 0.03814 ms`, −2.79 µs) yielded a rock-solid **+8.19 µs** (+3.35% ON / +4.28% OFF). Audit noted three fixable prototype edge cases (frame-0 max-boost flash before `TexAPLFastPQNits` init, `EnableEOTFBoost` OFF→ON phase-0 double-accumulate, stale `ShowOSD` peak-nits until rolling phases cycle), plus 8/8 UAV saturation in Pass 2 and ~3.4 KB extra `groupshared` in `HL_Bilateral_V`.
+- **4-pass last-group solve (`S16/6–7`):** Fusing the 256-thread solver into the last completing workgroup of `APL_FullFrame_RowHistogramBuild` (7 UAVs, moving static `TexPQFrameNits` init to frame 0 in `HL_Bilateral_V`) cut `outside_pass_ms` another 2.89 µs (`0.03814 → 0.03525 ms`) with fused Pass 1 at `0.02980 ms` (slightly faster than 5-pass's `0.01562 + 0.01440 = 0.03002 ms`), reaching **+10.75–11.26 µs** (+4.4–4.5% ON, +5.8% OFF). Not promoted because ReShade FX lacks `globallycoherent` (cross-group UAV reads without atomic loads carry cross-API/vendor risk) and total gain stays below the complexity threshold.
+- **PQ dark-pixel skip in `HL_ExtractPQAt` (`S16/5`):** Returning `Max3(color)` for pixels >5σ below `HL_SourceKneePQ_H` regressed `HL_Extract_And_Bilateral_H` mean `0.02584 → 0.02624 ms` (−0.42% total median), confirming the horizontal pass is memory/sync-bound.
+
+### Branch-by-branch record (3 additional verified tips)
+
+#### test/x36-main-5pass-texlut
+
+- Source: [9b5a3e1](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/9b5a3e13abaca79f53654ad8aa79578b6ccd1131) (9b5a3e13abaca79f53654ad8aa79578b6ccd1131)
+- Implementation: 5-pass pipeline eliminating `APL_FrameSetup_And_RowHistogramClear` while retaining hardware-filtered `TexAPLFastPQNits` (initialized once on frame 0 in `HL_Bilateral_V` extra workgroup); consolidates APL state into `TexAPLState`, clears next-phase 256 bins at the end of Pass 2, hosts motion in `HL_Bilateral_V`.
+- Assessment: Not promoted: repeatable +3.35% ON / +4.28% OFF (+8.2 µs), but ~500-line complexity, 8/8 UAV saturation, and edge-case hardening are not worth the gain over `main`.
+- Evidence: S16/3, S16/4
+
+#### test/x36-main-4pass-lastgroup
+
+- Source: [1d92cdb](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/1d92cdb2e029d98b4390eb0458533b1b874ced85) (1d92cdb2e029d98b4390eb0458533b1b874ced85)
+- Implementation: 4-pass pipeline fusing 256-thread APL reduce/solve/smooth/next-phase clear into the final completing workgroup of `APL_FullFrame_RowHistogramBuild` via `memoryBarrier()` and atomic counter in `TexAPLMeasurementClock[5]`; initializes static `TexPQFrameNits` once on frame 0 in `HL_Bilateral_V` (7 UAVs in Pass 1).
+- Assessment: Not promoted: fastest exact variant tested (+4.39% median / +4.52% mean ON, +5.85% OFF; +11.1 µs), but non-atomic cross-group UAV visibility lacks `globallycoherent` in ReShade FX and complexity outweighs gain.
+- Evidence: S16/6, S16/7
+
+#### test/x36-main-hl-dark-skip
+
+- Source: [82362cb](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/82362cbfdf625e41d1762655d0822921922bafc9) (82362cbfdf625e41d1762655d0822921922bafc9)
+- Implementation: Early-return `Max3(color)` in PQ `HL_ExtractPQAt` when `Max3(color) < HL_SourceKneePQ_H - 5 * sigmaR` to skip LUT decode and `NitsToPQ`.
+- Assessment: Reject: slight regression (−0.42% median); confirms `HL_Extract_And_Bilateral_H` is memory/sync-bound.
+- Evidence: S16/5
+
+

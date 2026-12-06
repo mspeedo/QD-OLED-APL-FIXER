@@ -1,16 +1,16 @@
 # X36 experiment archive
 
-**Snapshot: 2026-12-05, updated with post-9.9.3 experiments.** Permanent record of 67 experimental branch tips (44 original + 23 additional), source-change review and measured outcomes. The archive is based on the 9.9 main tree and is NOT a production shader branch.
+**Snapshot: 2026-12-06, updated with post-main (`3bc0cb7`) pass-consolidation and dark-skip experiments.** Permanent record of 70 experimental branch tips (44 original + 23 post-9.9.3 + 3 post-main), source-change review and measured outcomes. The archive is based on the 9.9 main tree and is NOT a production shader branch.
 
 ## Start here
 
 - [Branch-by-branch experiment review](BRANCH_REVIEW.md) — original 44 experiments, implementation summaries, measured results, decisions and pitfalls.
-- [Post-9.9.3 experiments and decisions](POST_993.md) — 23 additional branches, 29 job records, architectural findings and current constraints.
+- [Post-9.9.3 and post-main experiments and decisions](POST_993.md) — 23 post-9.9.3 + 3 post-main branches, 36 job records (`S14–S16`), architectural findings and current constraints.
 - [Nsight hardware profiling](PROFILER.md) — verified CSV findings for 9.9.2 and 9.9.3 (Main_Boost with sharpening enabled), hashes and reproduction workflow.
-- [Exact branch inventory](branch-inventory.json) — original names and full commit SHAs.
-- [Measurement index](measurement-index.json) — all 173 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
-- Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json), [batch 9 / S14](measurements-9.json), [batch 10 / S15](measurements-10.json).
-- Source tip review metadata: [1](tip-review-01.json), [2](tip-review-02.json), [3](tip-review-03.json).
+- [Exact branch inventory](branch-inventory.json) — original names and full commit SHAs (70 tips).
+- [Measurement index](measurement-index.json) — all 180 archived bridge job results, with source blob hashes for provenance; sessions anonymized.
+- Detailed timing data: [batch 1](measurements-1.json), [batch 2](measurements-2.json), [batch 3](measurements-3.json), [batch 4](measurements-4.json), [batch 5](measurements-5.json), [batch 6](measurements-6.json), [batch 7](measurements-7.json), [batch 8](measurements-8.json), [batch 9 / S14](measurements-9.json), [batch 10 / S15](measurements-10.json), [batch 11 / S16](measurements-11.json).
+- Source tip review metadata: [1](tip-review-01.json), [2](tip-review-02.json), [3](tip-review-03.json), [4](tip-review-04.json), [5](tip-review-05.json).
 
 ## Most important result
 
@@ -24,15 +24,15 @@ The accepted historical winner is 256-thread fused APL/response/motion, batched 
 | S12/6 winner, repeat ON | .264192 | .237568 | 10.08% |
 | S13/1 winner, sharpen OFF | .210432 | .189440 | 9.98% |
 
-512-thread variant ties at .237568 ms; vertical single-barrier variant also ties total. More aggressive horizontal batching, log PQ encode LUT and five-pass/no-setup designs lost versus the winner; tiled neural inference, gather luminance prepass, zero mask skip and register-lifetime rewrites did not show a superior solution. Consult the branch-specific controls rather than comparing absolute timings from different sessions.
+512-thread variant ties at .237568 ms; vertical single-barrier variant also ties total. More aggressive horizontal batching, log PQ encode LUT and constant-buffer five-pass designs lost versus the winner; tiled neural inference, gather luminance prepass, zero mask skip and register-lifetime rewrites did not show a superior solution. Later texture-LUT 5-pass (`9b5a3e1`, +3.35% ON / +4.28% OFF) and last-group 4-pass (`1d92cdb`, +4.39–4.52% ON / +5.85% OFF) proved clean gains over `main` (`3bc0cb7`) in `S16`, but were declined due to added complexity. Consult the branch-specific controls rather than comparing absolute timings from different sessions.
 
 ### Current active shader
 
-**Use corrected v9.9.3 [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad)**, branch test/perceptual-anti-halo, not the historical candidate. It combines 9.9.2's perceptual anti-halo and pre-sharpen highlight-detail guide with the winner, then clamps batched row-mask reads to avoid out-of-bounds indexing under ReShade FX's non-short-circuit AND. Static merge verification and indexing checks passed. The new S14/S15 reports provide matched live GPU comparisons using the corrected baseline; no visual-equivalence result yet. See [post-9.9.3 findings](POST_993.md).
+**Use production `main` ([3bc0cb7](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/3bc0cb708fb2b405fec01e097e9a343357056bb4))**, which ships v9.9.3 (promoted from [5f3cd55](https://github.com/mspeedo/QD-OLED-APL-FIXER/commit/5f3cd55fcb1c6a0ff0429e622a264d8afa7362ad)) with `NeuralSharpenMotionBoost = 0.0` default and automatic `__FILE_NAME_HASH__` texture isolation. See [post-9.9.3 and post-main findings](POST_993.md).
 
 ## Coverage and provenance
 
-Updated total: **173 root jobs across 15 anonymized sessions** (160 ok, 13 errors; 122 with timing data), including 29 new jobs. Original snapshot coverage is described below for provenance. New candidate source and settings are recorded in [POST_993.md](POST_993.md).
+Updated total: **180 root jobs across 16 anonymized sessions** (165 ok, 15 errors; 127 with timing data), including 7 new `S16` jobs (5 timed ABABA runs, 2 initial preset-not-ready errors). Original snapshot coverage is described below for provenance. New candidate source and settings are recorded in [POST_993.md](POST_993.md).
 
 144 root job result records from 13 mailbox sessions: 134 status ok, 10 status error, 99 with capture/window/step timing data. All 144 read successfully. 41 exact experimental branch tips matched measured records; one original 5-pass candidate had no timing, one is a benchmark tool revision, and the current combined shader is not yet measured in these results. 42 unique recorded shader commit SHAs (including main) are all preserved by the snapshot. All original job IDs, sanitized settings, timing medians, p95s, sample counts, available per-pass metrics, comparison decisions and drift figures are stored in JSON when available. Not every job was a measurement. Raw CSV timings, diagnostic logs, session credentials/identifiers, user paths, and raw GPU traces are not copied from the private mailbox. Compiler errors described in prior experiment notes are distinguished from exact job outcomes. No missing measurements fabricated; earlier deleted experiments outside the existing 44 refs are not a complete historical census.
 

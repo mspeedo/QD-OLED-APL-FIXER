@@ -1,0 +1,20 @@
+[
+  {
+    "branch": "test/x36-main-5pass-texlut",
+    "sha": "9b5a3e13abaca79f53654ad8aa79578b6ccd1131",
+    "implementation": "5-pass pipeline eliminating APL setup pass while retaining hardware-filtered TexAPLFastPQNits (populated once on frame 0 in HL_Bilateral_V extra group); consolidates APL state into R32F TexAPLState, clears next-phase 256 bins in Pass 2, hosts motion in HL_Bilateral_V.",
+    "decision": "Not promoted: repeatable +8.19 us (+3.35% sharpen ON / +4.28% sharpen OFF, 0.000 ms drift) confirms CB-serialization diagnosis of 29023e0, but ~500-line state-packing complexity, 8/8 UAV saturation, and fixable frame-0/toggle edge cases are not worth the modest gain over main."
+  },
+  {
+    "branch": "test/x36-main-4pass-lastgroup",
+    "sha": "1d92cdb2e029d98b4390eb0458533b1b874ced85",
+    "implementation": "4-pass pipeline fusing 256-thread APL reduce/solve/smooth/next-phase clear into the last completing workgroup of APL_FullFrame_RowHistogramBuild via memoryBarrier() and atomic counter in TexAPLMeasurementClock[5]; moves static 1024-entry TexPQFrameNits init to frame 0 in HL_Bilateral_V (7 UAVs in Pass 1).",
+    "decision": "Not promoted: fastest exact variant tested (+10.75 us median / +11.07 us mean ON = +4.4-4.5%; +11.26 us / +5.85% OFF, 0.000 ms drift), but relies on non-atomic UAV reads across workgroups without globallycoherent (cross-API/vendor risk) and remains below the ~10% complexity bar."
+  },
+  {
+    "branch": "test/x36-main-hl-dark-skip",
+    "sha": "82362cbfdf625e41d1762655d0822921922bafc9",
+    "implementation": "Early-return Max3(color) in PQ HL_ExtractPQAt when Max3(color) < HL_SourceKneePQ_H - 5*sigmaR to skip PQFrameLUT_ToNits and NitsToPQ on dark half-res pixels.",
+    "decision": "Reject: slight regression (-1.02 us / -0.42% median, HL_H mean 0.02584 -> 0.02624 ms); confirms HL_Extract_And_Bilateral_H is memory/sync-bound."
+  }
+]

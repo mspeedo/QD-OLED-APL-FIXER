@@ -266,5 +266,17 @@
   {
     "branch": "test/x36-993-vertical-direct",
     "sha": "ce7ff53137b717b3b06837b9dff6c8c3ba1841e6"
+  },
+  {
+    "branch": "test/x36-main-4pass-lastgroup",
+    "sha": "1d92cdb2e029d98b4390eb0458533b1b874ced85"
+  },
+  {
+    "branch": "test/x36-main-5pass-texlut",
+    "sha": "9b5a3e13abaca79f53654ad8aa79578b6ccd1131"
+  },
+  {
+    "branch": "test/x36-main-hl-dark-skip",
+    "sha": "82362cbfdf625e41d1762655d0822921922bafc9"
   }
 ]
