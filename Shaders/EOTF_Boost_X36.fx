@@ -34,6 +34,37 @@
 
 #include "ReShade.fxh"
 
+// Isolate all owned textures by effect filename, including identical shader copies.
+// Keep this alias list in sync with the texture declarations below.
+#if !defined(__FILE_NAME_HASH__)
+    #error "X36 requires ReShade 6.0 or newer for automatic texture isolation."
+#endif
+#define X36_TEXTURE_JOIN_IMPL(name, suffix) name ## suffix
+#define X36_TEXTURE_JOIN(name, suffix) X36_TEXTURE_JOIN_IMPL(name, suffix)
+#define TexAPL X36_TEXTURE_JOIN(X36_TexAPL_, __FILE_NAME_HASH__)
+#define TexCandidateBoostParams X36_TEXTURE_JOIN(X36_TexCandidateBoostParams_, __FILE_NAME_HASH__)
+#define TexBoostParams X36_TEXTURE_JOIN(X36_TexBoostParams_, __FILE_NAME_HASH__)
+#define PQHDRLUTTexture X36_TEXTURE_JOIN(X36_PQHDRLUTTexture_, __FILE_NAME_HASH__)
+#define TexAPLInstant X36_TEXTURE_JOIN(X36_TexAPLInstant_, __FILE_NAME_HASH__)
+#define TexAPLMeasurementClock X36_TEXTURE_JOIN(X36_TexAPLMeasurementClock_, __FILE_NAME_HASH__)
+#define TexAPLPrev X36_TEXTURE_JOIN(X36_TexAPLPrev_, __FILE_NAME_HASH__)
+#define TexAPLFastPQNits X36_TEXTURE_JOIN(X36_TexAPLFastPQNits_, __FILE_NAME_HASH__)
+#define TexPQFrameNits X36_TEXTURE_JOIN(X36_TexPQFrameNits_, __FILE_NAME_HASH__)
+#define TexPQFrameBoost X36_TEXTURE_JOIN(X36_TexPQFrameBoost_, __FILE_NAME_HASH__)
+#define TexAPLRowHistCount X36_TEXTURE_JOIN(X36_TexAPLRowHistCount_, __FILE_NAME_HASH__)
+#define TexAPLRowHistOffset10 X36_TEXTURE_JOIN(X36_TexAPLRowHistOffset10_, __FILE_NAME_HASH__)
+#define TexAPLRowHistMaxNits X36_TEXTURE_JOIN(X36_TexAPLRowHistMaxNits_, __FILE_NAME_HASH__)
+#define TexAPLRowMeta X36_TEXTURE_JOIN(X36_TexAPLRowMeta_, __FILE_NAME_HASH__)
+#define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
+#define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
+#define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
+#define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
+#define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
+#define TexGraphParams X36_TEXTURE_JOIN(X36_TexGraphParams_, __FILE_NAME_HASH__)
+#define TexGraphProjection X36_TEXTURE_JOIN(X36_TexGraphProjection_, __FILE_NAME_HASH__)
+#define TexGraphCurves X36_TEXTURE_JOIN(X36_TexGraphCurves_, __FILE_NAME_HASH__)
+#define TexGraphLines X36_TEXTURE_JOIN(X36_TexGraphLines_, __FILE_NAME_HASH__)
+
 
 // ============================================================================
 // 1. COMPILE-TIME FEATURE SWITCHES & PREPROCESSOR OPTIONS
