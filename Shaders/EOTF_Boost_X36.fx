@@ -788,18 +788,12 @@ sampler3D PQHDRLUTSampler
 // Single-channel R32I supports typed UAV reads on D3D11/D3D12.
 // Slots 0..2: measurement cadence (lastMs, credit, lastRate).
 // Slots 3..4: wall-clock smoothing (lastSmoothMs, deltaMs).
+// Slot 5: global workgroup completion counter for 4-pass last-group APL solve.
 texture TexAPLMeasurementClock
 {
-    Width = 5;
+    Width = 6;
     Height = 1;
     Format = R32I;
-};
-sampler2D<int> SamplerAPLMeasurementClock
-{
-    Texture = TexAPLMeasurementClock;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
 };
 storage2D<int> StorageAPLMeasurementClock
 {
@@ -3023,14 +3017,14 @@ bool APL_IsMeasurementDuePure(bool hasPrevious)
     if (!hasPrevious || rate <= 0)
         return true;
 
-    int lastRate = tex2Dfetch(SamplerAPLMeasurementClock, int2(2, 0));
+    int lastRate = tex2Dfetch(StorageAPLMeasurementClock, int2(2, 0));
     if (rate != lastRate)
         return true;
 
-    uint lastMs = uint(tex2Dfetch(SamplerAPLMeasurementClock, int2(0, 0)));
+    uint lastMs = uint(tex2Dfetch(StorageAPLMeasurementClock, int2(0, 0)));
     uint deltaMs = MeasurementClockMs - lastMs;
     int total = int(min(deltaMs, 1000u)) * rate
-              + tex2Dfetch(SamplerAPLMeasurementClock, int2(1, 0));
+              + tex2Dfetch(StorageAPLMeasurementClock, int2(1, 0));
     return (deltaMs != 0u) && (total >= 1000 - rate);
 }
 
@@ -3050,108 +3044,10 @@ void APL_UpdateSmoothClock(bool hasPrevious)
     tex2Dstore(StorageAPLMeasurementClock, int2(4, 0), int(deltaMs));
 }
 
-[shader("compute")]
-// Pass 1: decode source pixels and accumulate row histograms directly (next-phase clearing happens at the end of Pass 2).
-void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
-{
-    bool aplActive = NeedsAPLProcessing();
-    if (!aplActive)
-        return;
-
-    bool hasPrevious = (tex2Dfetch(SamplerAPLState, int2(2, 0)).r > 0.0);
-    // Texture-derived predicates are varying to FXC even when all lanes read
-    // the same texel. Keep both group barriers unconditional.
-    bool measurementDue = APL_IsMeasurementDuePure(hasPrevious);
-
-    int rollingPhase = APL_DecodeStoredRollingPhase(tex2Dfetch(SamplerAPLState, int2(6, 0)).r);
-
-    uint localIndex = threadID.y * APL_FFH_THREADS_X + threadID.x;
-    int activeBins = APL_ActiveHistogramBins();
-    bool needsMaxHistogram = IsEOTFBoostActive() && EnableColorPreservingBoostMode;
-    bool trackExactMax = aplActive && ShowOSD;
-
-    if (localIndex < activeBins)
-    {
-        APL_TilePackedCountLuma[localIndex] = 0;
-        APL_TileMaxNits[localIndex] = 0;
-    }
-    if (trackExactMax && localIndex == 0)
-        APL_TileExactMaxLumaQ4 = 0;
-    barrier();
-
-    int physicalRow = APL_GetPhysicalRowFromDispatchSlot(int(groupID.y), rollingPhase);
-    bool validPhysicalRow = physicalRow < APL_FFH_TILE_COUNT_Y;
-    bool fastLutReady = (ResolveEffectiveAPLInputMode() != APL_MODE_PQ)
-                     || (tex2Dfetch(SamplerAPLFastPQNits, int2(128, 0)).r > 9000.0);
-    bool decodeThisGroup = aplActive && validPhysicalRow && measurementDue && fastLutReady;
-
-    if (decodeThisGroup)
-    {
-        int2 pixelBase = int2(int(groupID.x) * APL_FFH_TILE_SIZE, physicalRow * APL_FFH_TILE_SIZE) + int2(threadID.xy) * 2;
-
-        int b0, p0, m0, l0, v0;
-        int b1, p1, m1, l1, v1;
-        int b2, p2, m2, l2, v2;
-        int b3, p3, m3, l3, v3;
-        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 0), needsMaxHistogram, b0, p0, m0, l0, v0);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 0), needsMaxHistogram, b1, p1, m1, l1, v1);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 1), needsMaxHistogram, b2, p2, m2, l2, v2);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 1), needsMaxHistogram, b3, p3, m3, l3, v3);
-
-        if (trackExactMax)
-            atomicMax(APL_TileExactMaxLumaQ4, max(max(l0, l1), max(l2, l3)));
-
-
-        if (v1 != 0 && v0 != 0 && b1 == b0) { p0 += p1; m0 += m1; v1 = 0; }
-        if (v2 != 0 && v0 != 0 && b2 == b0) { p0 += p2; m0 += m2; v2 = 0; }
-        if (v2 != 0 && v1 != 0 && b2 == b1) { p1 += p2; m1 += m2; v2 = 0; }
-        if (v3 != 0 && v0 != 0 && b3 == b0) { p0 += p3; m0 += m3; v3 = 0; }
-        if (v3 != 0 && v1 != 0 && b3 == b1) { p1 += p3; m1 += m3; v3 = 0; }
-        if (v3 != 0 && v2 != 0 && b3 == b2) { p2 += p3; m2 += m3; v3 = 0; }
-
-        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram);
-    }
-    barrier();
-
-    if (trackExactMax && decodeThisGroup && localIndex == 0)
-        atomicMax(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(physicalRow), APL_TileExactMaxLumaQ4);
-
-    if (decodeThisGroup && localIndex < activeBins)
-    {
-        int packedValue = APL_TilePackedCountLuma[localIndex];
-        int count = packedValue >> APL_FFH_PACK_COUNT_SHIFT;
-        if (count > 0)
-        {
-            int offsetSum10 = packedValue & APL_FFH_PACK_OFFSET_MASK;
-            int2 rowCoord = APL_RowHistogramCoord(physicalRow, int(localIndex));
-            atomicAdd(StorageAPLRowHistCount, rowCoord, count);
-            atomicAdd(StorageAPLRowHistOffset10, rowCoord, offsetSum10);
-            if (needsMaxHistogram)
-                atomicAdd(StorageAPLRowHistMaxNits, rowCoord, APL_TileMaxNits[localIndex]);
-        }
-    }
-
-#if APL_FULLFRAME_ROLLING_PHASES > 0
-    if (decodeThisGroup && localIndex == 0)
-    {
-        int tilePixelCount = APL_GetExpectedTilePixelCount(int(groupID.x), physicalRow);
-        int metaAdd = tilePixelCount;
-        // Fold the row signature once on groupID.x == 0 into the zero-cleared row metadata slot.
-        if (groupID.x == 0u)
-            metaAdd += APL_GetRollingHistogramSignature(needsMaxHistogram) << APL_FFH_ROW_META_COUNT_BITS;
-        if (metaAdd != 0)
-            atomicAdd(StorageAPLRowMeta, int2(0, physicalRow), metaAdd);
-    }
-#endif
-}
-
+groupshared uint APL_IsLastGroup;
 groupshared uint APL_RowInclude[APL_FFH_TILE_COUNT_Y];
-groupshared int APL_StripeCount[512];
-groupshared float APL_StripeOffset10[512];
-groupshared float APL_StripeMaxNits[512];
+groupshared int APL_StripeCount[APL_FFH_MAX_BINS];
+groupshared float APL_StripeOffset10[APL_FFH_MAX_BINS];
 groupshared float4 APL_EvalWeightedMetrics[APL_FFH_MAX_BINS];
 groupshared float APL_EvalPixelCount[APL_FFH_MAX_BINS];
 groupshared float4 APL_PrevData;
@@ -3161,7 +3057,7 @@ groupshared float4 APL_CandParams[3];
 groupshared float APL_FrameLutGain;
 
 #define APL_REDUCE_EVAL_STAGE(S) \
-    if (localIndex < S) { \
+    if (isLastGroup && (localIndex < S)) { \
         APL_EvalWeightedMetrics[localIndex] += APL_EvalWeightedMetrics[localIndex + S]; \
         APL_EvalPixelCount[localIndex] += APL_EvalPixelCount[localIndex + S]; \
     } \
@@ -3207,76 +3103,175 @@ float NeuralFastLinearToPQ(float linearVal)
 #endif
 
 [shader("compute")]
-// Pass 2: update clocks, reduce persistent row histograms, solve APL, smooth state,
-// write consolidated state + scalar R32F PQ frame LUTs, and clear next rolling phase rows.
-void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThreadID)
+// Pass 1 (4-pass): build row histograms, then the final completing workgroup reduces rows,
+// solves closed-loop APL, smooths boost params, clears next rolling phase rows, and updates PQFrameBoost.
+void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
     bool aplActive = NeedsAPLProcessing();
-    int localIndex = int(threadID.x);
+    int localIndex = int(threadID.y * APL_FFH_THREADS_X + threadID.x);
     if (!aplActive)
     {
-        if (localIndex == 0)
+        if (groupID.x == 0u && groupID.y == 0u && localIndex == 0)
         {
             APL_UpdateSmoothClock(false);
             APL_StoreState4UAV(0, 0.0.xxxx);
             APL_StoreState4UAV(4, 0.0.xxxx);
             APL_StoreState4UAV(8, float4(1.0, 0.0, 1.0, 0.0));
         }
-        if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
-        {
-            [unroll]
-            for (int k = 0; k < 2; ++k)
-            {
-                int idx = localIndex + k * 512;
-                float pqCode = float(idx) * (1.0 / 1023.0);
-                float nits = PQToLinearScalar(pqCode) * 10000.0;
-                tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
-                tex2Dstore(StoragePQFrameBoost, int2(idx, 0), pqCode);
-            }
-        }
         return;
     }
+
+    bool hasPrevious = (tex2Dfetch(StorageAPLState, int2(2, 0)) > 0.0);
+    // Texture-derived predicates are varying to FXC even when all lanes read
+    // the same texel. Keep all group barriers unconditional.
+    bool measurementDue = APL_IsMeasurementDuePure(hasPrevious);
+
+    int rollingPhase = APL_DecodeStoredRollingPhase(tex2Dfetch(StorageAPLState, int2(6, 0)));
 
     bool boostActive = IsEOTFBoostActive();
     bool colorHistogram = boostActive && EnableColorPreservingBoostMode;
     int activeBins = colorHistogram ? APL_FFH_MAX_BINS : APL_FFH_LUMA_BINS;
+    bool needsMaxHistogram = colorHistogram;
+    bool trackExactMax = aplActive && ShowOSD;
 
-    if (localIndex == 0)
+    if (localIndex < activeBins)
     {
-        float4 previousAPL = APL_LoadState4UAV(0);
-        float storedPhase = tex2Dfetch(StorageAPLState, int2(6, 0));
-        bool hasHistory = (previousAPL.b > 0.0);
-        APL_UpdateSmoothClock(hasHistory);
-        int phase = APL_DecodeStoredRollingPhase(storedPhase);
-        if (!APL_MeasurementDue(hasHistory))
-            phase = -1;
-        APL_PrevData = previousAPL;
-        APL_RunRollingPhase = phase;
+        APL_TilePackedCountLuma[localIndex] = 0;
+        APL_TileMaxNits[localIndex] = 0;
     }
-    if (localIndex < 3)
+    if (trackExactMax && localIndex == 0)
+        APL_TileExactMaxLumaQ4 = 0;
+    barrier();
+
+    int physicalRow = APL_GetPhysicalRowFromDispatchSlot(int(groupID.y), rollingPhase);
+    bool validPhysicalRow = physicalRow < APL_FFH_TILE_COUNT_Y;
+    bool fastLutReady = (ResolveEffectiveAPLInputMode() != APL_MODE_PQ)
+                     || (tex2Dfetch(SamplerAPLFastPQNits, int2(128, 0)).r > 9000.0);
+    bool decodeThisGroup = aplActive && validPhysicalRow && measurementDue && fastLutReady;
+
+    if (decodeThisGroup)
     {
-        float4 candidateParams = float4(1.0, 0.0, 1.0, 0.0);
-        if (boostActive)
-        {
-            float gMax = ComputeCandidateMaxLogGain();
-            float candidateLogGain = gMax * (float(localIndex + 1) / 3.0);
-            candidateParams = ComputeBoostRolloffParamsFromSceneLogGain(candidateLogGain);
-        }
-        APL_CandParams[localIndex] = candidateParams;
-#if ENABLE_APL_GRAPH
-        APL_StoreState4UAV(12 + localIndex * 4, candidateParams);
-#endif
+        int2 pixelBase = int2(int(groupID.x) * APL_FFH_TILE_SIZE, physicalRow * APL_FFH_TILE_SIZE) + int2(threadID.xy) * 2;
+
+        int b0, p0, m0, l0, v0;
+        int b1, p1, m1, l1, v1;
+        int b2, p2, m2, l2, v2;
+        int b3, p3, m3, l3, v3;
+        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 0), needsMaxHistogram, b0, p0, m0, l0, v0);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 0), needsMaxHistogram, b1, p1, m1, l1, v1);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 1), needsMaxHistogram, b2, p2, m2, l2, v2);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 1), needsMaxHistogram, b3, p3, m3, l3, v3);
+
+        if (trackExactMax)
+            atomicMax(APL_TileExactMaxLumaQ4, max(max(l0, l1), max(l2, l3)));
+
+        if (v1 != 0 && v0 != 0 && b1 == b0) { p0 += p1; m0 += m1; v1 = 0; }
+        if (v2 != 0 && v0 != 0 && b2 == b0) { p0 += p2; m0 += m2; v2 = 0; }
+        if (v2 != 0 && v1 != 0 && b2 == b1) { p1 += p2; m1 += m2; v2 = 0; }
+        if (v3 != 0 && v0 != 0 && b3 == b0) { p0 += p3; m0 += m3; v3 = 0; }
+        if (v3 != 0 && v1 != 0 && b3 == b1) { p1 += p3; m1 += m3; v3 = 0; }
+        if (v3 != 0 && v2 != 0 && b3 == b2) { p2 += p3; m2 += m3; v3 = 0; }
+
+        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram);
     }
     barrier();
 
-    bool runHistogram = (APL_RunRollingPhase >= 0);
+    if (trackExactMax && decodeThisGroup && localIndex == 0)
+        atomicMax(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(physicalRow), APL_TileExactMaxLumaQ4);
+
+    if (decodeThisGroup && localIndex < activeBins)
+    {
+        int packedValue = APL_TilePackedCountLuma[localIndex];
+        int count = packedValue >> APL_FFH_PACK_COUNT_SHIFT;
+        if (count > 0)
+        {
+            int offsetSum10 = packedValue & APL_FFH_PACK_OFFSET_MASK;
+            int2 rowCoord = APL_RowHistogramCoord(physicalRow, localIndex);
+            atomicAdd(StorageAPLRowHistCount, rowCoord, count);
+            atomicAdd(StorageAPLRowHistOffset10, rowCoord, offsetSum10);
+            if (needsMaxHistogram)
+                atomicAdd(StorageAPLRowHistMaxNits, rowCoord, APL_TileMaxNits[localIndex]);
+        }
+    }
+
+#if APL_FULLFRAME_ROLLING_PHASES > 0
+    if (decodeThisGroup && localIndex == 0)
+    {
+        int tilePixelCount = APL_GetExpectedTilePixelCount(int(groupID.x), physicalRow);
+        int metaAdd = tilePixelCount;
+        // Fold the row signature once on groupID.x == 0 into the zero-cleared row metadata slot.
+        if (groupID.x == 0u)
+            metaAdd += APL_GetRollingHistogramSignature(needsMaxHistogram) << APL_FFH_ROW_META_COUNT_BITS;
+        if (metaAdd != 0)
+            atomicAdd(StorageAPLRowMeta, int2(0, physicalRow), metaAdd);
+    }
+#endif
+
+    // Ensure all global histogram atomics from this group are issued before incrementing the counter.
+    barrier();
+    if (localIndex == 0)
+    {
+        memoryBarrier();
+        int totalGroups = APL_FFH_TILE_COUNT_X * APL_FFH_ROLLING_ROW_SLOTS;
+        int finished = atomicAdd(StorageAPLMeasurementClock, int2(5, 0), 1) + 1;
+        if (finished >= totalGroups)
+        {
+            tex2Dstore(StorageAPLMeasurementClock, int2(5, 0), 0);
+            APL_IsLastGroup = 1u;
+        }
+        else
+        {
+            APL_IsLastGroup = 0u;
+        }
+    }
+    barrier();
+
+    bool isLastGroup = (APL_IsLastGroup != 0u);
+
+    // Last completing workgroup executes the 256-thread fused APL reduce + solve + next-phase clear.
+    if (isLastGroup)
+    {
+        memoryBarrier();
+        if (localIndex == 0)
+        {
+            float4 previousAPL = APL_LoadState4UAV(0);
+            float storedPhase = tex2Dfetch(StorageAPLState, int2(6, 0));
+            bool hasHist = (previousAPL.b > 0.0);
+            APL_UpdateSmoothClock(hasHist);
+            int phase = APL_DecodeStoredRollingPhase(storedPhase);
+            if (!APL_MeasurementDue(hasHist))
+                phase = -1;
+            APL_PrevData = previousAPL;
+            APL_RunRollingPhase = phase;
+        }
+        if (localIndex < 3)
+        {
+            float4 candidateParams = float4(1.0, 0.0, 1.0, 0.0);
+            if (boostActive)
+            {
+                float gMax = ComputeCandidateMaxLogGain();
+                float candidateLogGain = gMax * (float(localIndex + 1) / 3.0);
+                candidateParams = ComputeBoostRolloffParamsFromSceneLogGain(candidateLogGain);
+            }
+            APL_CandParams[localIndex] = candidateParams;
+#if ENABLE_APL_GRAPH
+            APL_StoreState4UAV(12 + localIndex * 4, candidateParams);
+#endif
+        }
+    }
+    barrier();
+
+    bool runHistogram = isLastGroup && (APL_RunRollingPhase >= 0);
 
     if (runHistogram)
     {
 #if APL_FULLFRAME_ROLLING_PHASES > 0
         int expectedSignature = APL_GetRollingHistogramSignature(colorHistogram);
         [loop]
-        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 512)
+        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
         {
             int rowMeta = tex2Dfetch(StorageAPLRowMeta, int2(0, rowIndex));
             int rowCount = rowMeta & APL_FFH_ROW_META_COUNT_MASK;
@@ -3285,7 +3280,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
         }
 #else
         [loop]
-        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 512)
+        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
             APL_RowInclude[rowIndex] = 1u;
 #endif
     }
@@ -3299,18 +3294,18 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
     {
         if (!colorHistogram)
         {
-            // 64 active bins across 512 threads: 8 threads per bin (5-6 rows/thread at 1440p).
+            // 64 active bins across 256 threads: 4 threads per bin with 4x batched unconditional loads.
             int bin = localIndex & (APL_FFH_LUMA_BINS - 1);
             int stripe = localIndex >> 6;
             int binX = bin & 15;
             int binY = bin >> 4;
             [loop]
-            for (int rowBase = stripe; rowBase < APL_FFH_TILE_COUNT_Y; rowBase += 32)
+            for (int rowBase = stripe; rowBase < APL_FFH_TILE_COUNT_Y; rowBase += 16)
             {
                 int r0 = rowBase;
-                int r1 = rowBase + 8;
-                int r2 = rowBase + 16;
-                int r3 = rowBase + 24;
+                int r1 = rowBase + 4;
+                int r2 = rowBase + 8;
+                int r3 = rowBase + 12;
                 // ReShade FX logical AND does not short-circuit. Clamp every
                 // shared-memory index, while rejecting out-of-range rows as before.
                 bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r0, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
@@ -3368,13 +3363,11 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
         }
         else
         {
-            // 256 active bins across 512 threads: 2 threads per bin.
-            int bin = localIndex & 255;
-            int stripe = localIndex >> 8;
-            int binX = bin & 15;
-            int binY = bin >> 4;
+            // 256 active bins across 256 threads: 1 thread per bin.
+            int binX = localIndex & 15;
+            int binY = localIndex >> 4;
             [loop]
-            for (int rowIndex = stripe; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 2)
+            for (int rowIndex = 0; rowIndex < APL_FFH_TILE_COUNT_Y; ++rowIndex)
             {
                 if (APL_RowInclude[rowIndex] != 0u)
                 {
@@ -3384,14 +3377,11 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
                     maxSumNits += float(tex2Dfetch(StorageAPLRowHistMaxNits, sourceCoord));
                 }
             }
-            APL_StripeCount[localIndex] = pixelCountI;
-            APL_StripeOffset10[localIndex] = offsetSum10;
-            APL_StripeMaxNits[localIndex] = maxSumNits;
         }
     }
     barrier();
 
-    if (localIndex < APL_FFH_MAX_BINS)
+    if (isLastGroup)
     {
         float4 weighted = 0.0.xxxx;
         float pixelCount = 0.0;
@@ -3401,19 +3391,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
             if (!colorHistogram)
             {
                 pixelCountI = (APL_StripeCount[localIndex] + APL_StripeCount[localIndex + 64])
-                            + (APL_StripeCount[localIndex + 128] + APL_StripeCount[localIndex + 192])
-                            + (APL_StripeCount[localIndex + 256] + APL_StripeCount[localIndex + 320])
-                            + (APL_StripeCount[localIndex + 384] + APL_StripeCount[localIndex + 448]);
+                            + (APL_StripeCount[localIndex + 128] + APL_StripeCount[localIndex + 192]);
                 offsetSum10 = (APL_StripeOffset10[localIndex] + APL_StripeOffset10[localIndex + 64])
-                            + (APL_StripeOffset10[localIndex + 128] + APL_StripeOffset10[localIndex + 192])
-                            + (APL_StripeOffset10[localIndex + 256] + APL_StripeOffset10[localIndex + 320])
-                            + (APL_StripeOffset10[localIndex + 384] + APL_StripeOffset10[localIndex + 448]);
-            }
-            else
-            {
-                pixelCountI = APL_StripeCount[localIndex] + APL_StripeCount[localIndex + 256];
-                offsetSum10 = APL_StripeOffset10[localIndex] + APL_StripeOffset10[localIndex + 256];
-                maxSumNits  = APL_StripeMaxNits[localIndex] + APL_StripeMaxNits[localIndex + 256];
+                            + (APL_StripeOffset10[localIndex + 128] + APL_StripeOffset10[localIndex + 192]);
             }
             if (pixelCountI > 0)
             {
@@ -3451,7 +3431,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
     APL_REDUCE_EVAL_STAGE(2)
     APL_REDUCE_EVAL_STAGE(1)
 
-    if (localIndex == 0)
+    if (isLastGroup && (localIndex == 0))
     {
         float4 prevData = APL_PrevData;
         float frameGain = 1.0;
@@ -3519,8 +3499,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
     }
     barrier();
 
-    // Clear the rows that will be written on the next active measurement phase (all 256 bins
-    // cleared so runtime toggles of color-preserving mode never expose stale bins).
+    // Clear the rows that will be written on the next active measurement phase.
     if (runHistogram)
     {
 #if APL_FULLFRAME_ROLLING_PHASES > 0
@@ -3530,7 +3509,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
 #endif
         int totalEntries = rowSlots * APL_FFH_MAX_BINS;
         [loop]
-        for (int entry = localIndex; entry < totalEntries; entry += 512)
+        for (int entry = localIndex; entry < totalEntries; entry += 256)
         {
             int rowSlot = entry >> 8;
             int binIndex = entry & 255;
@@ -3552,20 +3531,19 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 threadID : SV_GroupThr
         }
     }
 
-    if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
+    // Update dynamic fused boost LUT (TexPQFrameNits is static and initialized once in HL_Bilateral_V).
+    if (isLastGroup && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ))
     {
         float frameGain = max(APL_FrameLutGain, 0.0);
         bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && !EnableColorPreservingBoostMode;
         [unroll]
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < 4; ++k)
         {
-            int idx = localIndex + k * 512;
+            int idx = localIndex + k * 256;
             float pqCode = float(idx) * (1.0 / 1023.0);
-            float nits = PQToLinearScalar(pqCode) * 10000.0;
             float boostedPQ = buildFusedBoost
-                ? LinearToPQBT2100(saturate((nits * frameGain) / 10000.0))
+                ? LinearToPQBT2100(saturate((PQToLinearScalar(pqCode) * frameGain)))
                 : pqCode;
-            tex2Dstore(StoragePQFrameNits, int2(idx, 0), nits);
             tex2Dstore(StoragePQFrameBoost, int2(idx, 0), boostedPQ);
         }
     }
@@ -4088,12 +4066,22 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         if (groupID.y == 0u)
         {
             uint localIdx = threadID.y * 16u + threadID.x;
-            bool needFastPQLut = (tex2Dfetch(StorageAPLFastPQNits, int2(128, 0)) < 9999.0);
+            bool needStaticPQLuts = (tex2Dfetch(StorageAPLFastPQNits, int2(128, 0)) < 9999.0);
             barrier();
-            if (needFastPQLut && localIdx < 129u)
+            if (needStaticPQLuts)
             {
-                float pqCode = float(localIdx) * (1.0 / 128.0);
-                tex2Dstore(StorageAPLFastPQNits, int2(int(localIdx), 0), PQToLinearScalar(pqCode) * 10000.0);
+                if (localIdx < 129u)
+                {
+                    float pqCode = float(localIdx) * (1.0 / 128.0);
+                    tex2Dstore(StorageAPLFastPQNits, int2(int(localIdx), 0), PQToLinearScalar(pqCode) * 10000.0);
+                }
+                [unroll]
+                for (int k = 0; k < 4; ++k)
+                {
+                    int idx = int(localIdx) + k * 256;
+                    float pqCode = float(idx) * (1.0 / 1023.0);
+                    tex2Dstore(StoragePQFrameNits, int2(idx, 0), PQToLinearScalar(pqCode) * 10000.0);
+                }
             }
             RunNeuralSharpenMotionGroup(threadID.xy);
         }
@@ -4864,16 +4852,6 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_BuildAPLFullFrameRowHistogram<16, 16, 1>;
         DispatchSizeX = APL_FFH_TILE_COUNT_X;
         DispatchSizeY = APL_FFH_ROLLING_ROW_SLOTS;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-
-    pass APL_Response_Solve_Smooth_And_Boost_Params
-    {
-        ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<512, 1, 1>;
-        DispatchSizeX = 1;
-        DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
