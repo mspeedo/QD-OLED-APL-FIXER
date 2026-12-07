@@ -4320,7 +4320,8 @@ float NeuralPerceptualPQSat(float3 origColor, int inputMode)
     if (inputMode == APL_MODE_PQ)
         return (cMax - cMin) / max(cMax, 1e-4);
 
-    return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
+    float r = (cMax > 1e-6) ? (cMin / cMax) : 1.0;
+    return 0.72 * (1.0 - sqrt(sqrt(r)));
 }
 
 float3 ApplyNeuralSharpenHDRFast(float3 origColor, float2 uv, int inputMode, float sharpenIntensity, out float appliedDeltaPQ)
