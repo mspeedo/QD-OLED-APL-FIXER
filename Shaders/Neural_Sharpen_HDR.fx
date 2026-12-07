@@ -41,6 +41,10 @@
       3. Color Science & 0-pow Fast PQ Math
       4. Neural Network Models (HDR Fast / HDR HQ / SDR Fast / SDR HQ)
       5. Motion Adaptation Pass, Single-Pass Shader & Technique
+
+    HDR anti-halo protection uses coherent-edge and normalized Sobel energy detection,
+    with a perceptual chroma-dependent luminance gate. SDR retains its original classifier.
+    Motion textures are isolated by effect filename (ReShade 6.0+ when motion is compiled).
 */
 
 #include "ReShade.fxh"
@@ -102,6 +106,18 @@
     #define NSHDR_MOTION_COMPILED 1
 #else
     #define NSHDR_MOTION_COMPILED 0
+#endif
+
+// Isolate all owned motion textures by effect filename, as in X36.
+#if NSHDR_MOTION_COMPILED
+    #if !defined(__FILE_NAME_HASH__)
+        #error "Neural Sharpen HDR requires ReShade 6.0 or newer for motion texture isolation. Disable ENABLE_MOTION_ADAPTATION to use older versions."
+    #endif
+    #define NSHDR_TEXTURE_JOIN_IMPL(name, suffix) name ## suffix
+    #define NSHDR_TEXTURE_JOIN(name, suffix) NSHDR_TEXTURE_JOIN_IMPL(name, suffix)
+    #define TexMotionPrev NSHDR_TEXTURE_JOIN(NSHDR_TexMotionPrev_, __FILE_NAME_HASH__)
+    #define TexMotionClock NSHDR_TEXTURE_JOIN(NSHDR_TexMotionClock_, __FILE_NAME_HASH__)
+    #define TexMotionState NSHDR_TEXTURE_JOIN(NSHDR_TexMotionState_, __FILE_NAME_HASH__)
 #endif
 
 // 0 = Strip diagnostic motion OSD completely at compile time (default)
@@ -189,7 +205,7 @@ uniform float ArtifactProtection <
 
 uniform bool EnableAntiHalo <
     ui_label = "Enable Anti-Halo";
-    NSHDR_TOOLTIP("Constrains sharpening on coherent edges to suppress halos. HDR protection fades in smoothly between local PQ 0.45 and 0.65 to preserve darker texture. Disable for original neural sharpening.")
+    NSHDR_TOOLTIP("Suppresses halos on coherent edges. HDR uses perceptual luminance and chroma: protection fades in at PQ 0.36-0.52 for neutral colors and 0.54-0.70 for vivid colors. SDR retains its original edge classifier. Disable to bypass anti-halo protection.")
 > = true;
 
 #if NSHDR_MOTION_COMPILED
@@ -240,7 +256,7 @@ uniform int ViewMode <
     ui_type = "combo";
     ui_items = "Normal\0Sharpening Map\0Residual Magnitude\0Anti-Halo Mask\0";
     ui_label = "Debug View";
-    NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response. Anti-Halo Mask: Final protection weight after HDR dark-detail recovery; black = none, white = full. Debug white is ~203 nits in HDR.")
+    NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response. Anti-Halo Mask: Final spatial and perceptual protection weight; black = none, white = full. Debug white is ~203 nits in HDR.")
 > = 0;
 #endif
 
@@ -259,7 +275,7 @@ uniform int _PreprocessorHelp <
         "  0 = All 4 models compiled with live UI switcher\n"
         "\n"
         "ENABLE_MOTION_ADAPTATION (default: 1)\n"
-        "  1 = FrameGen-safe wall-clock camera-pan boost (~0.005 ms)\n"
+        "  1 = FrameGen-safe wall-clock camera-pan boost (~0.005 ms; ReShade 6.0+ for texture isolation)\n"
         "  0 = Strip motion compute pass and textures completely\n"
         "\n"
         "ENABLE_MOTION_OSD (default: 0)\n"
@@ -962,17 +978,15 @@ void VS_Apply(
     position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-// Algebraically equivalent to the original four-cell directional classifier.
-// For each 2x2 cell, gx = a+b, gy = a-b where a and b are the two
-// signed diagonal differences. Work directly in this rotated basis:
-// coherence^2 = ((aa-bb)^2 + (2*ab)^2)/(aa+bb)^2.
-// |a+b|+|a-b| = 2*max(|a|,|b|), including after summing the cells.
-// Denominator floors are rescaled to preserve the original behavior.
+// Monotonic silhouette classifier combining four-cell diagonal coherence,
+// normalized Sobel edge energy via the exact parallelogram identity
+// (gx^2 + gy^2 = 2 * (sumA^2 + sumB^2), reusing sumA/sumB from agreement),
+// and gradient sign agreement (rejects 1-px peaks, ridges, and fine texture).
 float AntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
-                       float p5, float p6, float p7, float p8, float localRange)
+                             float p5, float p6, float p7, float p8, float localRange, bool hdr)
 {
-    float4 a = float4(p4-p0, p5-p1, p7-p3, p8-p4);
-    float4 b = float4(p1-p3, p2-p4, p4-p6, p5-p7);
+    float4 a = float4(p4 - p0, p5 - p1, p7 - p3, p8 - p4);
+    float4 b = float4(p1 - p3, p2 - p4, p4 - p6, p5 - p7);
 
     float aa = dot(a, a);
     float bb = dot(b, b);
@@ -982,12 +996,35 @@ float AntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
     float coherence2 = saturate((diff * diff + ab2 * ab2) / max(trace * trace, 2.5e-13));
 
     const float4 ones = float4(1.0, 1.0, 1.0, 1.0);
-    float agreement = saturate(max(abs(dot(a, ones)), abs(dot(b, ones))) /
+    float sumA = dot(a, ones);
+    float sumB = dot(b, ones);
+    float agreement = saturate(max(abs(sumA), abs(sumB)) /
                                max(dot(max(abs(a), abs(b)), ones), 5e-7));
 
-    return smoothstep(0.45, 0.85, coherence2) *
+    // Keep the original coherence-only classifier for SDR.
+    float edgeStrength = coherence2;
+    if (hdr)
+    {
+        float edgeEnergy = (sumA * sumA + sumB * sumB) / max(8.0 * localRange * localRange, 1.25e-13);
+        edgeStrength = max(coherence2, edgeEnergy);
+    }
+
+    return smoothstep(0.45, 0.85, edgeStrength) *
            smoothstep(0.65, 0.90, agreement) *
            smoothstep(0.008, 0.016, localRange);
+}
+
+// Fast perceptual saturation proxy (0 = neutral gray, higher = vivid chroma).
+// Zero matrix multiplies, zero pow() calls, zero extra texture fetches.
+float PerceptualPQSat(float3 origColor, int inputMode)
+{
+    float3 c = (inputMode == MODE_PQ) ? saturate(origColor) : max(origColor, 0.0.xxx);
+    float cMax = max(c.r, max(c.g, c.b));
+    float cMin = min(c.r, min(c.g, c.b));
+    if (inputMode == MODE_PQ)
+        return (cMax - cMin) / max(cMax, 1e-4);
+
+    return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
 }
 
 void PS_Apply(
@@ -1154,26 +1191,35 @@ void PS_Apply(
     [branch]
     if (EnableAntiHalo)
     {
-        // Skip the directional classifier wherever the final mask must be zero.
-        // HDR recovery uses the brightest sample, so both shoulders of a bright
-        // silhouette retain protection. SDR retains the original V1 classifier.
+        // HDR: evaluate the cheap chroma-dependent luminance gate before the
+        // spatial classifier. Use the brightest sample to protect both shoulders
+        // of a silhouette. SDR retains the original ungated classifier.
         [branch]
-        if (range3x3 > 0.008 && (mode == MODE_SDR || hi > 0.45) &&
+        if (range3x3 > 0.008 && (mode == MODE_SDR || hi > 0.36) &&
 #if ENABLE_DEBUG_VIEWS
             (delta != 0.0 || ViewMode == 3))
 #else
             delta != 0.0)
 #endif
         {
-#if ENABLE_DEBUG_VIEWS
-            haloAmount = AntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
-#else
-            float haloAmount = AntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3);
+            float tLum = 1.0;
+            if (mode != MODE_SDR)
+            {
+                float chromaMask = smoothstep(0.10, 0.32, PerceptualPQSat(origColor, mode));
+                tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
+            }
+
+            [branch]
+            if (tLum > 0.0)
+            {
+                float lumGate = tLum * tLum * (3.0 - 2.0 * tLum);
+#if !ENABLE_DEBUG_VIEWS
+                float haloAmount;
 #endif
-            // Recovery strength 1: 1 - (1 - smoothstep) simplifies to smoothstep.
-            haloAmount *= (mode == MODE_SDR) ? 1.0 : smoothstep(0.45, 0.65, hi);
-            float bounded = clamp(delta, lo - p4, hi - p4);
-            delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
+                haloAmount = AntiHaloEdgeMask(p0, p1, p2, p3, p4, p5, p6, p7, p8, range3x3, mode != MODE_SDR) * lumGate;
+                float bounded = clamp(delta, lo - p4, hi - p4);
+                delta = lerp(delta, bounded, haloAmount) * (1.0 - haloAmount);
+            }
         }
     }
 
