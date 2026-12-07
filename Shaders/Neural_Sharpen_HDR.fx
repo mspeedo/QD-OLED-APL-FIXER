@@ -44,7 +44,8 @@
 
     HDR anti-halo protection uses coherent-edge and normalized Sobel energy detection,
     with a perceptual chroma-dependent luminance gate. SDR retains its original classifier.
-    Motion textures are isolated by effect filename (ReShade 6.0+ when motion is compiled).
+    Motion textures are isolated by effect filename; motion adaptation is automatically
+    disabled when ReShade or the renderer lacks the required support.
 */
 
 #include "ReShade.fxh"
@@ -78,13 +79,13 @@
 #endif
 
 // 0 = Compile ONLY detected BUFFER_COLOR_SPACE when known (1=SDR, 2=scRGB, 3=HDR10 PQ).
-//     If BUFFER_COLOR_SPACE == 0 (Unknown), runtime Color Space dropdown is shown automatically.
+//     If BUFFER_COLOR_SPACE is unknown or unsupported (e.g. 0 or HLG), the runtime selector is shown automatically.
 // 1 = Always compile all color spaces and expose the runtime Color Space selector.
 #ifndef ALLOW_MANUAL_COLOR_SPACE
     #define ALLOW_MANUAL_COLOR_SPACE 0
 #endif
 
-#if (BUFFER_COLOR_SPACE == 0) || (ALLOW_MANUAL_COLOR_SPACE != 0)
+#if (BUFFER_COLOR_SPACE < 1) || (BUFFER_COLOR_SPACE > 3) || (ALLOW_MANUAL_COLOR_SPACE != 0)
     #define NSHDR_DYNAMIC_CSPACE 1
 #else
     #define NSHDR_DYNAMIC_CSPACE 0
@@ -96,13 +97,16 @@
     #define USE_FP16_CNN 0
 #endif
 
-// 1 = Enable FrameGen-safe wall-clock camera-pan motion adaptation (~0.001-0.003 ms, D3D11+/Vulkan/GL4.3+)
+// 1 = Enable FrameGen-safe wall-clock camera-pan motion adaptation (ReShade 6.0+, D3D11+/Vulkan/GL4.3+).
+//     Automatically stripped on older ReShade versions or unsupported renderers.
 // 0 = Strip motion compute pass and textures completely at compile time
 #ifndef ENABLE_MOTION_ADAPTATION
     #define ENABLE_MOTION_ADAPTATION 1
 #endif
 
-#if ENABLE_MOTION_ADAPTATION && defined(__RENDERER__) && (__RENDERER__ >= 0x0B000)
+#if ENABLE_MOTION_ADAPTATION && defined(__RENDERER__) && defined(__FILE_NAME_HASH__) && \
+    (((__RENDERER__ >= 0x0B000) && (__RENDERER__ < 0x10000)) || (__RENDERER__ >= 0x14300)) && \
+    (!defined(__RESHADE__) || (__RESHADE__ >= 60000))
     #define NSHDR_MOTION_COMPILED 1
 #else
     #define NSHDR_MOTION_COMPILED 0
@@ -110,9 +114,6 @@
 
 // Isolate all owned motion textures by effect filename, as in X36.
 #if NSHDR_MOTION_COMPILED
-    #if !defined(__FILE_NAME_HASH__)
-        #error "Neural Sharpen HDR requires ReShade 6.0 or newer for motion texture isolation. Disable ENABLE_MOTION_ADAPTATION to use older versions."
-    #endif
     #define NSHDR_TEXTURE_JOIN_IMPL(name, suffix) name ## suffix
     #define NSHDR_TEXTURE_JOIN(name, suffix) NSHDR_TEXTURE_JOIN_IMPL(name, suffix)
     #define TexMotionPrev NSHDR_TEXTURE_JOIN(NSHDR_TexMotionPrev_, __FILE_NAME_HASH__)
@@ -163,7 +164,7 @@ uniform int ColorSpaceMode <
     ui_type = "combo";
     ui_items = "Auto\0SDR (sRGB)\0HDR scRGB (Linear)\0HDR10 (PQ / Rec.2020)\0";
     ui_label = "Color Space";
-    NSHDR_TOOLTIP("Auto detects sRGB, scRGB, or HDR10 PQ from ReShade's buffer color space (defaults to SDR if Unknown). Override manually if needed.")
+    NSHDR_TOOLTIP("Auto detects sRGB, scRGB, or HDR10 PQ from ReShade's buffer color space (defaults to SDR if unknown/unsupported; native HLG is not supported). Override manually if needed.")
 > = 0;
 #endif
 
@@ -275,7 +276,7 @@ uniform int _PreprocessorHelp <
         "  0 = All 4 models compiled with live UI switcher\n"
         "\n"
         "ENABLE_MOTION_ADAPTATION (default: 1)\n"
-        "  1 = FrameGen-safe wall-clock camera-pan boost (~0.005 ms; ReShade 6.0+ for texture isolation)\n"
+        "  1 = FrameGen-safe wall-clock camera-pan boost (ReShade 6.0+, D3D11+/Vulkan/GL4.3+; otherwise stripped)\n"
         "  0 = Strip motion compute pass and textures completely\n"
         "\n"
         "ENABLE_MOTION_OSD (default: 0)\n"
@@ -288,7 +289,7 @@ uniform int _PreprocessorHelp <
         "\n"
         "ALLOW_MANUAL_COLOR_SPACE (default: 0)\n"
         "  0 = Compile-time specialized to detected BUFFER_COLOR_SPACE\n"
-        "      (runtime Color Space selector still appears if Unknown)\n"
+        "      (runtime Color Space selector appears if unknown/unsupported)\n"
         "  1 = Always show manual SDR / scRGB / HDR10 PQ selector\n"
         "\n"
         "USE_FP16_CNN (default: 0)\n"
@@ -443,11 +444,17 @@ float ExtractLuma(float3 c, int mode)
         return dot(saturate(c), LUMA_709);
     #endif
 #else
-    float luma = dot(saturate(c), LUMA_709);
-    if (mode == MODE_PQ)
-        luma = dot(saturate(c), LUMA_2020);
-    else if (mode == MODE_SCRGB)
+    float luma;
+    [branch]
+    if (mode == MODE_SCRGB)
+    {
         luma = FastLinearToPQ(max(dot(c, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+    }
+    else
+    {
+        float3 lumaW = (mode == MODE_PQ) ? LUMA_2020 : LUMA_709;
+        luma = dot(saturate(c), lumaW);
+    }
     return luma;
 #endif
 }
@@ -959,7 +966,7 @@ void VS_Apply(
 #endif
     if (!active)
     {
-        position = float4(0.0, 0.0, 0.0, 0.0);
+        position = float4(-2.0, -2.0, 0.0, 1.0);
         uv = float2(0.0, 0.0);
 #if NSHDR_DYNAMIC_CSPACE
         outSuppressParams = float4(0.0, 0.0, 0.0, 0.0);
@@ -1014,18 +1021,29 @@ float AntiHaloEdgeMask(float p0, float p1, float p2, float p3, float p4,
            smoothstep(0.008, 0.016, localRange);
 }
 
+#if NSHDR_DYNAMIC_CSPACE || (BUFFER_COLOR_SPACE == 2) || (BUFFER_COLOR_SPACE == 3)
 // Fast perceptual saturation proxy (0 = neutral gray, higher = vivid chroma).
-// Zero matrix multiplies, zero pow() calls, zero extra texture fetches.
-float PerceptualPQSat(float3 origColor, int inputMode)
+float PerceptualPQSat(float3 origColor, int mode)
 {
-    float3 c = (inputMode == MODE_PQ) ? saturate(origColor) : max(origColor, 0.0.xxx);
+    float3 c = (mode == MODE_PQ) ? saturate(origColor) : max(origColor, 0.0);
     float cMax = max(c.r, max(c.g, c.b));
     float cMin = min(c.r, min(c.g, c.b));
-    if (inputMode == MODE_PQ)
-        return (cMax - cMin) / max(cMax, 1e-4);
-
-    return 0.72 * (1.0 - sqrt(sqrt(cMin / max(cMax, 1e-6))));
+    float sat;
+#if NSHDR_DYNAMIC_CSPACE
+    [branch]
+#endif
+    if (mode == MODE_PQ)
+    {
+        sat = (cMax - cMin) / max(cMax, 1e-4);
+    }
+    else
+    {
+        float r = (cMax > 1e-6) ? (cMin / cMax) : 1.0;
+        sat = 0.72 * (1.0 - sqrt(sqrt(r)));
+    }
+    return sat;
 }
+#endif
 
 void PS_Apply(
     float4 vpos : SV_Position,
@@ -1058,23 +1076,52 @@ void PS_Apply(
     const float px = BUFFER_RCP_WIDTH;
     const float py = BUFFER_RCP_HEIGHT;
 
-    float3 origColor = tex2Dlod(sBackBufferPoint, float4(uv, 0.0, 0.0)).rgb;
-    float p4 = ExtractLuma(origColor, mode);
-
     // 9-Tap POINT sampling with pre-reduced coordinates (4 scalar adds instead of 16).
     float xL = uv.x - px;
     float xR = uv.x + px;
     float yT = uv.y - py;
     float yB = uv.y + py;
 
-    float p0 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb, mode);
-    float p1 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb, mode);
-    float p2 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb, mode);
-    float p3 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb, mode);
-    float p5 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb, mode);
-    float p6 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb, mode);
-    float p7 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb, mode);
-    float p8 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb, mode);
+    float3 origColor = tex2Dlod(sBackBufferPoint, float4(uv, 0.0, 0.0)).rgb;
+    float p0, p1, p2, p3, p4, p5, p6, p7, p8;
+#if !NSHDR_DYNAMIC_CSPACE
+    p4 = ExtractLuma(origColor, mode);
+    p0 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb, mode);
+    p1 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb, mode);
+    p2 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb, mode);
+    p3 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb, mode);
+    p5 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb, mode);
+    p6 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb, mode);
+    p7 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb, mode);
+    p8 = ExtractLuma(tex2Dlod(sBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb, mode);
+#else
+    [branch]
+    if (mode == MODE_SCRGB)
+    {
+        p4 = FastLinearToPQ(max(dot(origColor, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p0 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p1 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p2 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p3 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p5 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p6 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p7 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+        p8 = FastLinearToPQ(max(dot(tex2Dlod(sBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb, LUMA_709), 0.0) * SCRGB_TO_PQ_LINEAR);
+    }
+    else
+    {
+        float3 lumaW = (mode == MODE_PQ) ? LUMA_2020 : LUMA_709;
+        p4 = dot(saturate(origColor), lumaW);
+        p0 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xL,   yT,   0.0, 0.0)).rgb), lumaW);
+        p1 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(uv.x, yT,   0.0, 0.0)).rgb), lumaW);
+        p2 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xR,   yT,   0.0, 0.0)).rgb), lumaW);
+        p3 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xL,   uv.y, 0.0, 0.0)).rgb), lumaW);
+        p5 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xR,   uv.y, 0.0, 0.0)).rgb), lumaW);
+        p6 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xL,   yB,   0.0, 0.0)).rgb), lumaW);
+        p7 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(uv.x, yB,   0.0, 0.0)).rgb), lumaW);
+        p8 = dot(saturate(tex2Dlod(sBackBufferPoint, float4(xR,   yB,   0.0, 0.0)).rgb), lumaW);
+    }
+#endif
 
     float maxCross = max(max(p1, p7), max(p3, p5));
     float minCross = min(min(p1, p7), min(p3, p5));
@@ -1203,11 +1250,16 @@ void PS_Apply(
 #endif
         {
             float tLum = 1.0;
+#if NSHDR_DYNAMIC_CSPACE || (BUFFER_COLOR_SPACE == 2) || (BUFFER_COLOR_SPACE == 3)
+#if NSHDR_DYNAMIC_CSPACE
+            [branch]
+#endif
             if (mode != MODE_SDR)
             {
                 float chromaMask = smoothstep(0.10, 0.32, PerceptualPQSat(origColor, mode));
                 tLum = saturate((hi - (0.36 + 0.18 * chromaMask)) * 6.25);
             }
+#endif
 
             [branch]
             if (tLum > 0.0)
@@ -1253,22 +1305,27 @@ void PS_Apply(
         outColor = float4(max(0.0, origColor + delta), 1.0);
     #endif
 #else
+    [branch]
     if (mode == MODE_PQ)
     {
         float3 blackGuard = (delta > 0.0) ? saturate(origColor * 32.0) : float3(1.0, 1.0, 1.0);
         outColor = float4(saturate(origColor + delta * blackGuard), 1.0);
     }
-    else if (mode == MODE_SCRGB)
-    {
-        float blackGuard = (delta > 0.0) ? saturate(p4 * 50.0) : 1.0;
-        float yOld = FastPQToLinear(p4);
-        float yNew = FastPQToLinear(saturate(p4 + delta * blackGuard));
-        float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
-        outColor = float4(origColor * ratio, 1.0);
-    }
     else
     {
-        outColor = float4(max(0.0, origColor + delta), 1.0);
+        [branch]
+        if (mode == MODE_SCRGB)
+        {
+            float blackGuard = (delta > 0.0) ? saturate(p4 * 50.0) : 1.0;
+            float yOld = FastPQToLinear(p4);
+            float yNew = FastPQToLinear(saturate(p4 + delta * blackGuard));
+            float ratio = (yOld > 1e-7) ? clamp(yNew / yOld, 0.0, 4.0) : 1.0;
+            outColor = float4(origColor * ratio, 1.0);
+        }
+        else
+        {
+            outColor = float4(max(0.0, origColor + delta), 1.0);
+        }
     }
 #endif
 }
@@ -1333,7 +1390,7 @@ void VS_MotionOSD(
 
     if (!ShowMotionOSD)
     {
-        position = float4(0.0, 0.0, 0.0, 0.0);
+        position = float4(-2.0, -2.0, 0.0, 1.0);
         localPx = float2(0.0, 0.0);
         outMotionData = float3(0.0, 0.0, 0.0);
         return;
@@ -1433,7 +1490,7 @@ void PS_MotionOSD(
         }
         else
         {
-            float barPos = float(px - 11u) / 165.0;
+            float barPos = (float(px - 11u) + 0.5) * (1.0 / 166.0);
             if (barPos <= motionFactor)
             {
                 srgbCol = lerp(float3(0.18, 0.72, 0.95), float3(0.25, 0.98, 0.58), barPos);
