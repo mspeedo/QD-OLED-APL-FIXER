@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + directional darkening bound)
+    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + peak-selective darkening bound)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -1839,7 +1839,7 @@ float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ)
 // on one side with no comparable dark-side excursion indicates an edge,
 // while a symmetric dark texture valley has bright neighbors on both sides.
 // The ratio is scale-independent; the existing range sigma rejects noise.
-float HighlightBrightEdgePair(float a, float b, float centerPQ)
+float HighlightBrightEdgePair(float a, float b, float centerPQ, float peakPQ)
 {
     float da = a - centerPQ;
     float db = b - centerPQ;
@@ -1850,10 +1850,14 @@ float HighlightBrightEdgePair(float a, float b, float centerPQ)
     float dominance = saturate((bright - dark) / max(bright, 1e-6));
     float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
     float significant = smoothstep(0.1 * sigma, 0.5 * sigma, bright);
-    return saturate(oneSided * dominance * significant);
+    // Ordinary bright/dark texture edges are not enough: the brighter
+    // neighbor must also approach the actual configured source roll-off
+    // target. Use the existing range width for a smooth transition.
+    float nearPeak = smoothstep(peakPQ - sigma, peakPQ, max(a, b));
+    return saturate(oneSided * dominance * significant * nearPeak);
 }
 
-float HighlightBrightEdgeAtRadius(int2 p, int radius, float centerPQ)
+float HighlightBrightEdgeAtRadius(int2 p, int radius, float centerPQ, float peakPQ)
 {
     int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
     int2 ox = int2(radius, 0);
@@ -1862,17 +1866,17 @@ float HighlightBrightEdgeAtRadius(int2 p, int radius, float centerPQ)
     float right = tex2Dfetch(SamplerHLPQ_A, clamp(p + ox, int2(0, 0), maxP)).r;
     float top = tex2Dfetch(SamplerHLPQ_A, clamp(p - oy, int2(0, 0), maxP)).r;
     float bottom = tex2Dfetch(SamplerHLPQ_A, clamp(p + oy, int2(0, 0), maxP)).r;
-    return max(HighlightBrightEdgePair(left, right, centerPQ),
-               HighlightBrightEdgePair(top, bottom, centerPQ));
+    return max(HighlightBrightEdgePair(left, right, centerPQ, peakPQ),
+               HighlightBrightEdgePair(top, bottom, centerPQ, peakPQ));
 }
 
-float HighlightNegativeRecoverySupport(int2 pixelCoord, float basePQ)
+float HighlightNegativeRecoverySupport(int2 pixelCoord, float basePQ, float peakPQ)
 {
     int2 p = pixelCoord / 2;
     // Probe the fine base at the two spatial scales. Using its center value
     // avoids classifying the original fine texture itself as a bright edge.
-    float guard = max(HighlightBrightEdgeAtRadius(p, 4, basePQ),
-                      HighlightBrightEdgeAtRadius(p, 12, basePQ));
+    float guard = max(HighlightBrightEdgeAtRadius(p, 4, basePQ, peakPQ),
+                      HighlightBrightEdgeAtRadius(p, 12, basePQ, peakPQ));
     float support = 1.0 - guard;
     return support * support;
 }
@@ -1952,7 +1956,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
-    float ceilingPQ = max(origPQ, saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK));
+    float peakPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
+    float ceilingPQ = max(origPQ, peakPQ);
     float guidePQ = saturate(origPQ - sharpenDeltaPQ);
     float basePQ = saturate(SampleHighlightBasePQ(pixelCoord, guidePQ));
     float detailPQ = guidePQ - basePQ;
@@ -1990,7 +1995,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     // Positive net recovery is unaffected; the guard adds no textures/passes.
     [branch]
     if (correction < -1e-5)
-        correction *= HighlightNegativeRecoverySupport(pixelCoord, basePQ);
+        correction *= HighlightNegativeRecoverySupport(pixelCoord, basePQ, peakPQ);
     float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
 
     // Keep recovery continuous at the knee. At least the unrecovered
