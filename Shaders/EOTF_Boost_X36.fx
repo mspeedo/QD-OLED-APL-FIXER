@@ -354,12 +354,12 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.9;
 
-// Retain the preset key: legacy numeric Off/On (0/1) maps to None/Fast.
+// Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "None\0Fast\0Quality\0";
+    ui_items = "Off\0Standard\0Enhanced\0";
     ui_label = "Highlight Detail Recovery";
-    UI_TOOLTIP("None disables recovery. Fast restores local highlight contrast. Quality adds multiscale recovery and bright-edge halo protection.")
+    UI_TOOLTIP("Off disables recovery. Standard restores local highlight contrast. Enhanced adds multiscale recovery and bright-edge halo protection.")
 > = 1;
 
 uniform bool EnableNeuralSharpen <
