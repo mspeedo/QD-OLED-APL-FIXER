@@ -1,0 +1,16 @@
+{
+  "x36_pilot": {
+    "name": "X36 provisional HDR model (not measured APL fit)",
+    "colorspace": "BT.2020-PQ",
+    "resolution": [
+      3440,
+      1440
+    ],
+    "viewing_distance_meters": 0.75,
+    "diagonal_size_inches": 34,
+    "max_luminance": 1300,
+    "contrast": 1000000,
+    "E_ambient": 10,
+    "source": "Provisional viewing conditions; replace with measured values"
+  }
+}
