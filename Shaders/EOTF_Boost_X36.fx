@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental two-scale derivative highlight recovery + peak-selective darkening bound)
+    EOTF Boost v9.9.3 (highlight recovery modes)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -481,16 +481,24 @@ uniform float BoostRollOffShape <
     UI_TOOLTIP("Controls the roll-off knee. Lower values start later; higher values start earlier.")
 > = 1.25;
 
-uniform bool EnableHighlightDetailRecovery <
-    ui_label = "Enable Highlight Detail Recovery";
-    UI_TOOLTIP("Restores local highlight contrast compressed by Boost Roll-Off using an edge-aware bilateral filter.")
-> = true;
+// Retain the preset key: legacy numeric Off/On (0/1) maps to None/Fast.
+uniform int EnableHighlightDetailRecovery <
+    ui_type = "combo";
+    ui_items = "None\0Fast\0Quality\0";
+    ui_label = "Highlight Detail Recovery";
+    UI_TOOLTIP("None disables recovery. Fast restores local highlight contrast. Quality adds multiscale recovery and bright-edge halo protection.")
+> = 1;
+
+static const int HIGHLIGHT_MODE_NONE = 0;
+static const int HIGHLIGHT_MODE_FAST = 1;
+static const int HIGHLIGHT_MODE_QUALITY = 2;
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
-static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Exact recovery fraction (0.0 - 1.0)
+static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
+static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Quality fine-band strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
-static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Experimental coarse-band recovery fraction
+static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Quality coarse-band recovery fraction
 
 
 uniform int APLMeasurementRate <
@@ -1879,8 +1887,10 @@ float HighlightNegativeRecoverySupport(int2 pixelCoord, float basePQ, float peak
 bool IsHighlightDetailActive(float4 boostParams)
 {
     return IsEOTFBoostActive()
-        && EnableHighlightDetailRecovery
-        && (HIGHLIGHT_DETAIL_RECOVERY > 1e-4)
+        && (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST ||
+            EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY)
+        && ((EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY ?
+             HIGHLIGHT_DETAIL_RECOVERY : HIGHLIGHT_DETAIL_RECOVERY_FAST) > 1e-4)
         && (BoostRollOff > 0.0)
         && (boostParams.r > 1.000001)
         && (boostParams.g > 0.0);
@@ -1922,6 +1932,26 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
+    // Screen-wide mode: Fast retains the original recovery path verbatim.
+    [branch]
+    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST)
+    {
+        float compression = saturate(1.0 - slope);
+        if (compression > 1e-4)
+        {
+            float guidePQ = saturate(origPQ - sharpenDeltaPQ);
+            float basePQ = SampleHighlightBasePQ(pixelCoord, guidePQ);
+            float detailPQ = clamp(guidePQ - basePQ, -0.06, 0.06);
+    
+            float rollOffCeilingPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
+            float ceilingPQ = max(origPQ, rollOffCeilingPQ);
+            rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY_FAST * compression * detailPQ, origPQ, ceilingPQ);
+        }
+    
+        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+    }
+
+    // Quality: the validated two-scale recovery and peak-selective guard.
     float peakPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
     float ceilingPQ = max(origPQ, peakPQ);
     float guidePQ = saturate(origPQ - sharpenDeltaPQ);
@@ -4147,7 +4177,7 @@ groupshared float HL_SourceKneePQ_H;
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == HIGHLIGHT_MODE_NONE || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
@@ -4234,7 +4264,7 @@ groupshared float HL_SourceKneePQ_V;
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == HIGHLIGHT_MODE_NONE || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
@@ -4361,7 +4391,7 @@ void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
 [shader("compute")]
 void CS_HL_Coarse(uint3 dispatchID : SV_DispatchThreadID)
 {
-    if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_COARSE_RECOVERY <= 1e-4)
+    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_QUALITY || HIGHLIGHT_COARSE_RECOVERY <= 1e-4)
         return;
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
     if (!IsHighlightDetailActive(boostParams))
