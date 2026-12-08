@@ -1,0 +1,2 @@
+-r requirements-perceptual.txt
+cvvdp @ git+https://github.com/gfxdisp/ColorVideoVDP.git@5dc1e27af6e8d2d21616e801afcf7c77b9dd1999

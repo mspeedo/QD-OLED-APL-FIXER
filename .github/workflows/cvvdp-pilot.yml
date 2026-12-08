@@ -1,0 +1,20 @@
+name: ColorVideoVDP inference tests
+on:
+  push:
+    branches: [tools/perceptual-validation]
+    paths:
+      - 'tools/benchmark/sweep_cvvdp.py'
+      - 'tools/benchmark/requirements-cvvdp.txt'
+      - '.github/workflows/cvvdp-pilot.yml'
+  workflow_dispatch:
+jobs:
+  inference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r tools/benchmark/requirements-cvvdp.txt
+      - run: python tools/benchmark/sweep_cvvdp.py --device cpu --self-test
