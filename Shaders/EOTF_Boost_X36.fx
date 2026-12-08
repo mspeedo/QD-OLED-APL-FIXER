@@ -362,6 +362,34 @@ uniform int EnableHighlightDetailRecovery <
     UI_TOOLTIP("Off disables recovery. Standard restores local highlight contrast. Enhanced adds multiscale recovery and bright-edge halo protection.")
 > = 1;
 
+uniform float HighlightFinePositive <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_label = "Fine Positive Recovery";
+    UI_TOOLTIP("Brightens fine highlight detail in Enhanced mode. 0.75 matches the Standard fine-band strength.")
+> = 0.75;
+
+uniform float HighlightFineNegative <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_label = "Fine Negative Recovery";
+    UI_TOOLTIP("Darkens fine highlight detail in Enhanced mode.")
+> = 1.25;
+
+uniform float HighlightCoarsePositive <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_label = "Coarse Positive Recovery";
+    UI_TOOLTIP("Brightens broader highlight detail in Enhanced mode. Set to 0 to avoid additional coarse brightening.")
+> = 0.00;
+
+uniform float HighlightCoarseNegative <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_label = "Coarse Negative Recovery";
+    UI_TOOLTIP("Darkens broader highlight detail in Enhanced mode.")
+> = 1.00;
+
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
     ui_label = "Enable HDR Neural Sharpening";
@@ -688,10 +716,8 @@ static const int HIGHLIGHT_MODE_QUALITY = 2;
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
-static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Quality fine-band strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
-static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Quality coarse-band recovery fraction
 
 // HDR neural sharpening motion-adaptation constants.
 static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
@@ -1935,7 +1961,8 @@ bool IsHighlightDetailActive(float4 boostParams)
         && (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST ||
             EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY)
         && ((EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY ?
-             HIGHLIGHT_DETAIL_RECOVERY : HIGHLIGHT_DETAIL_RECOVERY_FAST) > 1e-4)
+             max(max(HighlightFinePositive, HighlightFineNegative),
+                 max(HighlightCoarsePositive, HighlightCoarseNegative)) : HIGHLIGHT_DETAIL_RECOVERY_FAST) > 1e-4)
         && (BoostRollOff > 0.0)
         && (boostParams.r > 1.000001)
         && (boostParams.g > 0.0);
@@ -2004,7 +2031,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float detailPQ = guidePQ - basePQ;
 
     float coarsePQ = basePQ;
-    if (HIGHLIGHT_COARSE_RECOVERY > 1e-4)
+    if (max(HighlightCoarsePositive, HighlightCoarseNegative) > 1e-4)
         coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ));
     float coarseDetailPQ = basePQ - coarsePQ;
 
@@ -2015,27 +2042,27 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
 
     // Reuse the roll-off derivative already calculated for this pixel.
     // Approximate the lost contrast in each spatial band independently.
-    float recoveryStrength = saturate(HIGHLIGHT_DETAIL_RECOVERY);
     float compression = saturate(1.0 - slope);
     float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
     float coarseEdgeWeight = exp2(-(detailPQ * detailPQ) * (0.72134752 / (sigma * sigma)));
-    float correction = compression * (recoveryStrength * clamp(detailPQ, -0.06, 0.06)
-        + HIGHLIGHT_COARSE_RECOVERY * coarseEdgeWeight * clamp(coarseDetailPQ, -0.06, 0.06));
+    float fine = clamp(detailPQ, -0.06, 0.06);
+    float coarse = clamp(coarseDetailPQ, -0.06, 0.06);
+    float fineCorrection = fine * (fine >= 0.0 ? HighlightFinePositive : HighlightFineNegative);
+    float coarseCorrection = coarse * (coarse >= 0.0 ? HighlightCoarsePositive : HighlightCoarseNegative);
+    float correction = compression * (fineCorrection + coarseEdgeWeight * coarseCorrection);
     // Preserve the original recovery envelope and the original luminance floor.
     correction = clamp(correction, -0.06, 0.06);
     // Only the combined negative correction can create a dark halo.
-    // Positive net recovery is unaffected; the guard adds no textures/passes.
+    // The existing guard acts on negative net recovery; positive recovery is independently tunable.
     [branch]
     if (correction < -1e-5)
         correction *= HighlightNegativeRecoverySupport(pixelCoord, basePQ, peakPQ);
     float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
 
-    // Keep recovery continuous at the knee. At least the unrecovered
-    // fraction of the mapped shoulder excursion must remain above the knee.
+    // Preserve the original Quality knee floor independently of the experimental gains.
     // This bounds recovery when a local base straddles the knee.
     float kneePQ = kneeStart * pqRange + PQ_BLACK;
-    float shoulderFloorPQ = lerp(rolledOffPQ, kneePQ, recoveryStrength);
-    reconstructedPQ = max(reconstructedPQ, shoulderFloorPQ);
+    reconstructedPQ = max(reconstructedPQ, kneePQ);
 
     return max(PQToLinearScalar(reconstructedPQ) * 10000.0, safeInputLumaNits);
 }
@@ -4507,7 +4534,8 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         return;
 
     [branch]
-    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY && HIGHLIGHT_COARSE_RECOVERY > 1e-4)
+    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY &&
+        max(HighlightCoarsePositive, HighlightCoarseNegative) > 1e-4)
     {
         HL_FusedQualityV(groupID, threadID, boostParams);
         return;
