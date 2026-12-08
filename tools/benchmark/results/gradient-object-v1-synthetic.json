@@ -1,0 +1,302 @@
+[
+  {
+    "width": 16,
+    "candidate": "Off",
+    "center_contrast_pct": 10.750986672938797,
+    "relative_rms_pct": 100
+  },
+  {
+    "width": 16,
+    "candidate": "PD160",
+    "center_contrast_pct": 100,
+    "relative_rms_pct": 0
+  },
+  {
+    "width": 16,
+    "candidate": "C4_Fine",
+    "center_contrast_pct": 96.67592433155838,
+    "relative_rms_pct": 3.3024947414217696
+  },
+  {
+    "width": 16,
+    "candidate": "C4_PD8",
+    "center_contrast_pct": 97.45327654278604,
+    "relative_rms_pct": 1.9028124275789884
+  },
+  {
+    "width": 16,
+    "candidate": "C4_PD16",
+    "center_contrast_pct": 99.77058233384473,
+    "relative_rms_pct": 0.8551846391063199
+  },
+  {
+    "width": 16,
+    "candidate": "A4_8",
+    "center_contrast_pct": 92.35070173707395,
+    "relative_rms_pct": 7.123960751185446
+  },
+  {
+    "width": 16,
+    "candidate": "A4_8_PD8",
+    "center_contrast_pct": 96.45547324387167,
+    "relative_rms_pct": 3.735699408344563
+  },
+  {
+    "width": 16,
+    "candidate": "A4_16_PD8",
+    "center_contrast_pct": 96.76677995859768,
+    "relative_rms_pct": 3.392281779835285
+  },
+  {
+    "width": 16,
+    "candidate": "A2_16",
+    "center_contrast_pct": 102.52027693064778,
+    "relative_rms_pct": 3.943040365245803
+  },
+  {
+    "width": 16,
+    "candidate": "A2_16_PD8",
+    "center_contrast_pct": 97.84651198510616,
+    "relative_rms_pct": 1.2764964141361004
+  },
+  {
+    "width": 32,
+    "candidate": "Off",
+    "center_contrast_pct": 12.053860839082702,
+    "relative_rms_pct": 100
+  },
+  {
+    "width": 32,
+    "candidate": "PD160",
+    "center_contrast_pct": 100,
+    "relative_rms_pct": 0
+  },
+  {
+    "width": 32,
+    "candidate": "C4_Fine",
+    "center_contrast_pct": 119.9729991905881,
+    "relative_rms_pct": 10.773254422323593
+  },
+  {
+    "width": 32,
+    "candidate": "C4_PD8",
+    "center_contrast_pct": 75.36531346777863,
+    "relative_rms_pct": 10.023200749434105
+  },
+  {
+    "width": 32,
+    "candidate": "C4_PD16",
+    "center_contrast_pct": 87.08984672507151,
+    "relative_rms_pct": 6.754610360654937
+  },
+  {
+    "width": 32,
+    "candidate": "A4_8",
+    "center_contrast_pct": 87.82877633280144,
+    "relative_rms_pct": 12.194280882324831
+  },
+  {
+    "width": 32,
+    "candidate": "A4_8_PD8",
+    "center_contrast_pct": 78.9066017466352,
+    "relative_rms_pct": 11.825687614748007
+  },
+  {
+    "width": 32,
+    "candidate": "A4_16_PD8",
+    "center_contrast_pct": 79.31926334143454,
+    "relative_rms_pct": 11.431153692186488
+  },
+  {
+    "width": 32,
+    "candidate": "A2_16",
+    "center_contrast_pct": 104.4339898116214,
+    "relative_rms_pct": 6.329693956915489
+  },
+  {
+    "width": 32,
+    "candidate": "A2_16_PD8",
+    "center_contrast_pct": 92.02471765234147,
+    "relative_rms_pct": 5.4159989927195715
+  },
+  {
+    "width": 64,
+    "candidate": "Off",
+    "center_contrast_pct": 14.547910705152155,
+    "relative_rms_pct": 100
+  },
+  {
+    "width": 64,
+    "candidate": "PD160",
+    "center_contrast_pct": 100,
+    "relative_rms_pct": 0
+  },
+  {
+    "width": 64,
+    "candidate": "C4_Fine",
+    "center_contrast_pct": 22.172882151963538,
+    "relative_rms_pct": 37.309888479862984
+  },
+  {
+    "width": 64,
+    "candidate": "C4_PD8",
+    "center_contrast_pct": 48.61068028036938,
+    "relative_rms_pct": 34.26745577220503
+  },
+  {
+    "width": 64,
+    "candidate": "C4_PD16",
+    "center_contrast_pct": 77.22766377773262,
+    "relative_rms_pct": 25.373529367117055
+  },
+  {
+    "width": 64,
+    "candidate": "A4_8",
+    "center_contrast_pct": 84.17444087272955,
+    "relative_rms_pct": 18.297440873696942
+  },
+  {
+    "width": 64,
+    "candidate": "A4_8_PD8",
+    "center_contrast_pct": 73.88112178543079,
+    "relative_rms_pct": 20.932125456501748
+  },
+  {
+    "width": 64,
+    "candidate": "A4_16_PD8",
+    "center_contrast_pct": 73.99585856093147,
+    "relative_rms_pct": 20.87885964914581
+  },
+  {
+    "width": 64,
+    "candidate": "A2_16",
+    "center_contrast_pct": 106.0125439655079,
+    "relative_rms_pct": 9.44285099578333
+  },
+  {
+    "width": 64,
+    "candidate": "A2_16_PD8",
+    "center_contrast_pct": 93.18565242119699,
+    "relative_rms_pct": 10.715951000996341
+  },
+  {
+    "width": 96,
+    "candidate": "Off",
+    "center_contrast_pct": 16.539251660474598,
+    "relative_rms_pct": 100
+  },
+  {
+    "width": 96,
+    "candidate": "PD160",
+    "center_contrast_pct": 100,
+    "relative_rms_pct": 0
+  },
+  {
+    "width": 96,
+    "candidate": "C4_Fine",
+    "center_contrast_pct": 16.54322573779381,
+    "relative_rms_pct": 55.91516800604419
+  },
+  {
+    "width": 96,
+    "candidate": "C4_PD8",
+    "center_contrast_pct": 17.060960983965654,
+    "relative_rms_pct": 52.977105354428446
+  },
+  {
+    "width": 96,
+    "candidate": "C4_PD16",
+    "center_contrast_pct": 24.498116116868232,
+    "relative_rms_pct": 43.54927783596628
+  },
+  {
+    "width": 96,
+    "candidate": "A4_8",
+    "center_contrast_pct": 79.95875844989794,
+    "relative_rms_pct": 21.17441826866302
+  },
+  {
+    "width": 96,
+    "candidate": "A4_8_PD8",
+    "center_contrast_pct": 71.2785585039961,
+    "relative_rms_pct": 25.83300169930641
+  },
+  {
+    "width": 96,
+    "candidate": "A4_16_PD8",
+    "center_contrast_pct": 70.5574793253719,
+    "relative_rms_pct": 26.423180294226604
+  },
+  {
+    "width": 96,
+    "candidate": "A2_16",
+    "center_contrast_pct": 97.23321211488559,
+    "relative_rms_pct": 10.991915659494463
+  },
+  {
+    "width": 96,
+    "candidate": "A2_16_PD8",
+    "center_contrast_pct": 86.52816011288512,
+    "relative_rms_pct": 16.193937868739226
+  },
+  {
+    "width": 128,
+    "candidate": "Off",
+    "center_contrast_pct": 19.875290716977453,
+    "relative_rms_pct": 100
+  },
+  {
+    "width": 128,
+    "candidate": "PD160",
+    "center_contrast_pct": 100,
+    "relative_rms_pct": 0
+  },
+  {
+    "width": 128,
+    "candidate": "C4_Fine",
+    "center_contrast_pct": 19.875637841932157,
+    "relative_rms_pct": 63.536773647801006
+  },
+  {
+    "width": 128,
+    "candidate": "C4_PD8",
+    "center_contrast_pct": 19.878260478904565,
+    "relative_rms_pct": 61.11755246903292
+  },
+  {
+    "width": 128,
+    "candidate": "C4_PD16",
+    "center_contrast_pct": 19.93377742100335,
+    "relative_rms_pct": 52.998321673930526
+  },
+  {
+    "width": 128,
+    "candidate": "A4_8",
+    "center_contrast_pct": 82.28456996077618,
+    "relative_rms_pct": 24.763787108941486
+  },
+  {
+    "width": 128,
+    "candidate": "A4_8_PD8",
+    "center_contrast_pct": 73.40850431673135,
+    "relative_rms_pct": 29.360393389133783
+  },
+  {
+    "width": 128,
+    "candidate": "A4_16_PD8",
+    "center_contrast_pct": 74.01747787868847,
+    "relative_rms_pct": 29.345813048131557
+  },
+  {
+    "width": 128,
+    "candidate": "A2_16",
+    "center_contrast_pct": 84.879568526845,
+    "relative_rms_pct": 13.46704734776818
+  },
+  {
+    "width": 128,
+    "candidate": "A2_16_PD8",
+    "center_contrast_pct": 77.31996951801496,
+    "relative_rms_pct": 21.200480621679276
+  }
+]
