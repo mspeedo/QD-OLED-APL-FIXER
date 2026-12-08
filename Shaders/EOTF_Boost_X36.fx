@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental exact highlight recovery S1.00 R3.0)
+    EOTF Boost v9.9.3 (experimental exact highlight recovery S1.00 R2.0)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -487,7 +487,7 @@ uniform bool EnableHighlightDetailRecovery <
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Exact recovery fraction (0.0 - 1.0)
-static const float HIGHLIGHT_DETAIL_RADIUS     = 3.0;   // Bilateral stride (0.5 - 4.0)
+static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
 
 
