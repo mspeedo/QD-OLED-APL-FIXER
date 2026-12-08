@@ -370,14 +370,14 @@ uniform bool EnableNeuralSharpen <
 
 uniform float NeuralSharpenIntensity <
     ui_type = "slider";
-    ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Intensity";
     UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
 > = 1.0;
 
 uniform float NeuralSharpenMotionBoost <
     ui_type = "slider";
-    ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Motion Boost";
     UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.0;
