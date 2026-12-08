@@ -4303,7 +4303,7 @@ float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invR
     return sumVal / sumW;
 }
 
-uint HL_QualityLattice(int i, int2 origin, float vThresh, float stepHalf, float invRange)
+uint HL_QualityLattice(int i, int2 origin, int qHalo, float vThresh, float stepHalf, float invRange)
 {
     if (i >= HL_Q_FINE_X * HL_Q_FINE_Y)
         return 0u;
@@ -4314,7 +4314,7 @@ uint HL_QualityLattice(int i, int2 origin, float vThresh, float stepHalf, float 
         return 0u;
     // Exterior columns are even-only; interior columns retain full resolution.
     int col = (x < 8) ? x : ((x < 16) ? 8 + (x - 8) * 2 : 24 + x - 16);
-    return f32tof16(HL_QualityFine(col, y * 2 + APL_HL_HALO, vThresh, stepHalf, invRange));
+    return f32tof16(HL_QualityFine(col, y * 2 + qHalo, vThresh, stepHalf, invRange));
 }
 
 void HL_QualityCoarsePair(int i, int2 p, int2 off, float centerPQ, float spatialWeight,
@@ -4349,6 +4349,12 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
     float invRange = 0.72134752 / (sigmaR * sigmaR);
     float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
     float coarseInvRange = 0.72134752 / (sigma * sigma);
+    // Round the actual vertical tap radius up to eight rows so each
+    // cooperative load is full. Retain the maximum shared allocation and
+    // fixed lattice offset, including for user-edited filter radii.
+    int maxOff = min(max(1, int(round(7.0 * stepHalf))), APL_HL_HALO);
+    int qHalo = (maxOff + 7) & ~7;
+    int packedRows = (96 + 2 * qHalo) / 2;
     int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
     [loop]
     for (int segment = 0; segment < 2; ++segment)
@@ -4357,13 +4363,13 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         // Load 32 columns of the original horizontal R16F base, including
         // vertical and coarse halos. Each packed word is exactly lossless.
         [loop]
-        for (int j = 0; j < (HL_Q_TILE_X * HL_Q_TILE_Y / 2) / 256; ++j)
+        for (int j = 0; j < (HL_Q_TILE_X * packedRows) / 256; ++j)
         {
             int idx = lane + j * 256;
             int col = idx % HL_Q_TILE_X;
             int row = (idx / HL_Q_TILE_X) * 2;
             int x = (col < 8) ? col * 2 - 16 : ((col < 24) ? col - 8 : 16 + (col - 24) * 2);
-            int2 pos = origin + int2(x, row - 16 - APL_HL_HALO);
+            int2 pos = origin + int2(x, row - 16 - qHalo);
             float a = tex2Dfetch(SamplerHLPQ_B, clamp(pos, int2(0, 0), maxP)).r;
             float b = tex2Dfetch(SamplerHLPQ_B, clamp(pos + int2(0, 1), int2(0, 0), maxP)).r;
             HL_TileCol[idx] = f32tof16(a) | (f32tof16(b) << 16);
@@ -4377,7 +4383,7 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
             int y = int(threadID.y) + r * 16;
             int2 p = origin + int2(x, y);
             if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
-                tex2Dstore(StorageHLPQ_A, p, HL_QualityFine(x + 8, y + 16 + APL_HL_HALO, vThresh, stepHalf, invRange));
+                tex2Dstore(StorageHLPQ_A, p, HL_QualityFine(x + 8, y + 16 + qHalo, vThresh, stepHalf, invRange));
         }
 
         // Separate packed lattice storage allows a compact loop instead of
@@ -4385,8 +4391,8 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         [loop]
         for (int word = lane; word < HL_Q_FINE_X * HL_Q_FINE_Y / 2; word += 256)
         {
-            uint a = HL_QualityLattice(word * 2, origin, vThresh, stepHalf, invRange);
-            uint b = HL_QualityLattice(word * 2 + 1, origin, vThresh, stepHalf, invRange);
+            uint a = HL_QualityLattice(word * 2, origin, qHalo, vThresh, stepHalf, invRange);
+            uint b = HL_QualityLattice(word * 2 + 1, origin, qHalo, vThresh, stepHalf, invRange);
             HL_TileCol[HL_Q_FINE_BASE + word] = a | (b << 16);
         }
         barrier();
