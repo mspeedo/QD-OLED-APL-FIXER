@@ -136,7 +136,7 @@
 #define MONITOR_REF_WHITE_SLIDER_MAX    1500.0
 #define MONITOR_DEFAULT_ROLLOFF_NITS    1300.0
 #define MONITOR_ROLLOFF_SLIDER_MAX      1500.0
-#define MONITOR_DEFAULT_FREEZE_APL      8.0
+#define MONITOR_DEFAULT_FREEZE_APL      50.0
 #define MONITOR_DEFAULT_GRAPH_AXIS_NITS 1300.0
 
 // Dense live 1D APL compensation table (REQUIRED when porting to another monitor).
@@ -352,7 +352,7 @@ uniform float MaxAPLBoostStrength <
     ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_label = "Boost Strength";
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
-> = 0.9;
+> = 0.5;
 
 // Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
