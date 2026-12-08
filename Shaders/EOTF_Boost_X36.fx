@@ -4271,17 +4271,17 @@ groupshared float HL_SourceKneePQ_V;
 #define HL_Q_FINE_Y 48
 #define HL_Q_FINE_BASE (HL_Q_TILE_X * HL_Q_TILE_Y / 2)
 
-float HL_QualityH(int col, int row, bool packed)
+float HL_QualityH(int col, int row, bool usePacked)
 {
-    if (!packed)
+    if (!usePacked)
         return asfloat(HL_TileCol[row * 16 + col]);
     uint word = HL_TileCol[(row >> 1) * HL_Q_TILE_X + col];
     return f16tof32((word >> ((row & 1) * 16)) & 0xFFFFu);
 }
 
-float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invRange, bool packed)
+float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invRange, bool usePacked)
 {
-    float centerPQ = HL_QualityH(col, row, packed);
+    float centerPQ = HL_QualityH(col, row, usePacked);
     if (centerPQ < vThresh)
         return centerPQ;
     float sumVal = centerPQ;
@@ -4291,12 +4291,12 @@ float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invR
     {
         int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
         float spatialTerm = float(k * k) * 0.05888551;
-        float sPos = HL_QualityH(col, row + off, packed);
+        float sPos = HL_QualityH(col, row + off, usePacked);
         float dPos = sPos - centerPQ;
         float wPos = exp2(-spatialTerm - (dPos * dPos) * invRange);
         sumVal += sPos * wPos;
         sumW += wPos;
-        float sNeg = HL_QualityH(col, row - off, packed);
+        float sNeg = HL_QualityH(col, row - off, usePacked);
         float dNeg = sNeg - centerPQ;
         float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * invRange);
         sumVal += sNeg * wNeg;
