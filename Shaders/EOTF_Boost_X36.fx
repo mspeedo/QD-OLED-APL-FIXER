@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + peak-selective darkening bound)
+    EOTF Boost v9.9.3 (experimental two-scale derivative highlight recovery + peak-selective darkening bound)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -1891,36 +1891,7 @@ bool IsHighlightDetailActive(float4 boostParams)
         && (boostParams.g > 0.0);
 }
 
-// Full PQ-domain boost/roll-off map including the original luminance floor.
-// Used for the bilateral base and the unsharpened guide.
-float MapHighlightRecoveryPQ(float inputPQ, float4 boostParams, float4 rolloffMeta)
-{
-    inputPQ = saturate(inputPQ);
-    float boostedPQ = NitsToPQ(PQToLinearScalar(inputPQ) * 10000.0 * boostParams.r);
-    float e1 = saturate((boostedPQ - PQ_BLACK) / boostParams.g);
-    if (e1 <= rolloffMeta.x)
-        return max(inputPQ, boostedPQ);
-
-    float u = saturate((e1 - rolloffMeta.x) / rolloffMeta.y);
-    float t = max(1.0 - u, 0.0);
-    float mappedPQ = (rolloffMeta.x + rolloffMeta.z *
-        (1.0 - pow(t, rolloffMeta.w))) * boostParams.g + PQ_BLACK;
-    return max(inputPQ, saturate(mappedPQ));
-}
-
-// Restore only contrast actually lost by the complete map. The original
-// residual cap limits correction on strong edges, not the mapped contrast.
-float HighlightLostContrastPQ(float detailPQ, float mappedDetailPQ)
-{
-    float magnitude = abs(detailPQ);
-    float direction = sign(detailPQ);
-    float loss = clamp(direction * (detailPQ - mappedDetailPQ), 0.0, magnitude);
-    return direction * loss * min(1.0, 0.06 / max(magnitude, 1e-6));
-}
-
-// Exact finite-difference recovery with the original luminance bounds.
-// No headroom redistribution; isolate the contrast-loss reconstruction.
-// The pre-sharpen guide and fine base remain matched.
+// Two-scale derivative-based recovery with original luminance bounds.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
@@ -1972,23 +1943,14 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (abs(detailPQ) <= 1e-5 && abs(coarseDetailPQ) <= 1e-5)
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
-    float mappedBasePQ = MapHighlightRecoveryPQ(basePQ, boostParams, rolloffMeta);
-    float mappedGuidePQ = (sharpenDeltaPQ == 0.0)
-        ? max(origPQ, rolledOffPQ)
-        : MapHighlightRecoveryPQ(guidePQ, boostParams, rolloffMeta);
+    // Reuse the roll-off derivative already calculated for this pixel.
+    // Approximate the lost contrast in each spatial band independently.
     float recoveryStrength = saturate(HIGHLIGHT_DETAIL_RECOVERY);
-    float correction = recoveryStrength *
-        HighlightLostContrastPQ(detailPQ, mappedGuidePQ - mappedBasePQ);
-    // Recover only the additional contrast lost between the two bases.
-    // A tighter edge guard suppresses coarse recovery near strong fine edges.
+    float compression = saturate(1.0 - slope);
     float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
     float coarseEdgeWeight = exp2(-(detailPQ * detailPQ) * (0.72134752 / (sigma * sigma)));
-    if (abs(coarseDetailPQ) > 1e-5)
-    {
-        float mappedCoarsePQ = MapHighlightRecoveryPQ(coarsePQ, boostParams, rolloffMeta);
-        float coarseCorrection = HighlightLostContrastPQ(coarseDetailPQ, mappedBasePQ - mappedCoarsePQ);
-        correction += HIGHLIGHT_COARSE_RECOVERY * coarseEdgeWeight * coarseCorrection;
-    }
+    float correction = compression * (recoveryStrength * clamp(detailPQ, -0.06, 0.06)
+        + HIGHLIGHT_COARSE_RECOVERY * coarseEdgeWeight * clamp(coarseDetailPQ, -0.06, 0.06));
     // Preserve the original recovery envelope and the original luminance floor.
     correction = clamp(correction, -0.06, 0.06);
     // Only the combined negative correction can create a dark halo.
