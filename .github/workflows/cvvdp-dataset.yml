@@ -30,6 +30,14 @@ jobs:
           python - <<'PY'
           import os, struct, pathlib
           p=pathlib.Path('dataset')/(os.environ['SCENE']+'.hdrraw')
+          archive=pathlib.Path('dataset/X36_HDRRAW_dataset.zip')
+          if not p.exists() and archive.exists():
+              import zipfile
+              with zipfile.ZipFile(archive) as z:
+                  matches=[i for i in z.infolist() if not i.is_dir() and pathlib.PurePosixPath(i.filename).name==p.name]
+                  if len(matches)!=1 or matches[0].file_size!=24+3440*1440*4:
+                      raise ValueError(f'Invalid or missing archive member: {p.name}')
+                  p.write_bytes(z.read(matches[0]))
           with p.open('rb') as f: header=struct.unpack('<8s4I',f.read(24))
           assert header==(b'HDRRAW1\0',3440,1440,2,4), header
           assert p.stat().st_size==24+3440*1440*4

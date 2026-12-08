@@ -1,3 +1,3 @@
 # HDR dataset
 
-Upload all seven native HDRRAW files and manifest.json together to this directory on tools/perceptual-validation. The push triggers the parallel CPU evaluation. This repository is public; uploaded captures and metrics will be publicly accessible. No changes to main are required. The hosted runner's full-resolution resource requirements are not yet verified.
+Commit either all seven native HDRRAW files and manifest.json together, or the original `X36_HDRRAW_dataset.zip` to this directory on `tools/perceptual-validation`. The push triggers parallel CPU evaluation. Each runner extracts only its matching HDRRAW member from the ZIP if the loose file is absent; the existing header and size checks still apply. Use Git CLI for the ZIP because GitHub's browser upload limit is lower. The repository is public; captures and metrics will be publicly accessible. No changes to main are required. Full-resolution resource requirements remain unverified.
