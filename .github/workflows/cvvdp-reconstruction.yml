@@ -57,7 +57,7 @@ jobs:
         env:
           SCENE: ${{ matrix.scene }}
         run: |
-          python tools/benchmark/sweep_cvvdp.py --device cpu --threads 2 --candidates Off Fast Original Balanced Monotone LocalGuided Gradient_anchored Gradient_strong -- "dataset/$SCENE.hdrraw" --out "results/$SCENE.csv"
+          python tools/benchmark/sweep_cvvdp.py --device cpu --threads 2 --candidates Off Fast Original Balanced Monotone LocalGuided Gradient_anchored Gradient_strong --out "results/$SCENE.csv" -- "dataset/$SCENE.hdrraw"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
