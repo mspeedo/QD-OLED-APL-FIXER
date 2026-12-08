@@ -1906,6 +1906,13 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         }
     }
 
+    // Keep recovery continuous at the knee. At least the unrecovered
+    // fraction of the mapped shoulder excursion must remain above the knee.
+    // This also bounds downward redistribution when a local base straddles it.
+    float kneePQ = kneeStart * pqRange + PQ_BLACK;
+    float shoulderFloorPQ = lerp(rolledOffPQ, kneePQ, recoveryStrength);
+    reconstructedPQ = max(reconstructedPQ, shoulderFloorPQ);
+
     return max(PQToLinearScalar(reconstructedPQ) * 10000.0, 0.0);
 }
 
