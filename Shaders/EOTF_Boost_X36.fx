@@ -60,7 +60,7 @@
 #define TexHLPQ_Coarse X36_TEXTURE_JOIN(X36_TexHLPQ_Coarse_, __FILE_NAME_HASH__)
 #define TexGradCoarseData X36_TEXTURE_JOIN(X36_TexGradCoarseData_, __FILE_NAME_HASH__)
 #define TexGradCoarseOffset X36_TEXTURE_JOIN(X36_TexGradCoarseOffset_, __FILE_NAME_HASH__)
-#define TexGradPacked X36_TEXTURE_JOIN(X36_TexGradPacked_, __FILE_NAME_HASH__)
+#define TexGradGuide X36_TEXTURE_JOIN(X36_TexGradGuide_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -360,7 +360,7 @@ uniform float MaxAPLBoostStrength <
 // Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0Gradient Coarse8 Refined\0Enhanced\0Standard\0";
+    ui_items = "Off\0Gradient Coarse8 FP32\0Enhanced\0Standard\0";
     ui_label = "Highlight Detail Recovery";
     UI_TOOLTIP("Off disables recovery. Standard restores local highlight contrast. Enhanced adds multiscale recovery and bright-edge halo protection.")
 > = 1;
@@ -1151,10 +1151,11 @@ storage2D<float4> StorageGradCoarseData { Texture=TexGradCoarseData; };
 texture TexGradCoarseOffset { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R32F; };
 sampler SamplerGradCoarseOffset { Texture=TexGradCoarseOffset; AddressU=CLAMP; AddressV=CLAMP; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; };
 storage2D<float> StorageGradCoarseOffset { Texture=TexGradCoarseOffset; };
-// Two 16-bit UNORM PQ codes, bitwise packed in a supported signed integer UAV.
-texture TexGradPacked { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=R32I; };
-sampler2D<int> SamplerGradPacked { Texture=TexGradPacked; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
-storage2D<int> StorageGradPacked { Texture=TexGradPacked; };
+// FP32 source PQ, baseline PQ, lower bound and upper bound.
+// Deliberately avoid the broken integer UAV/bitcast guide path.
+texture TexGradGuide { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RGBA32F; };
+sampler SamplerGradGuide { Texture=TexGradGuide; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<float4> StorageGradGuide { Texture=TexGradGuide; };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -1990,14 +1991,10 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 float3 GradRefineSample(int2 p,float kneePQ,float peakPQ)
 {
-    uint gradCodes=asuint(tex2Dfetch(SamplerGradPacked,p));
-    float2 sb=float2(float(gradCodes&32767u)*(1.0/32767.0),float(gradCodes>>16)*(1.0/65535.0));
-    bool active=(gradCodes&32768u)!=0u;
-    float lo=active?min(max(sb.x,kneePQ),sb.y):sb.y;
-    float hi=active?max(max(sb.x,peakPQ),sb.y):sb.y;
+    float4 v=tex2Dfetch(SamplerGradGuide,p);
     float2 uv=(float2(p)+0.5)/(8.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
     float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
-    return float3(sb,clamp(sb.x+d,lo,hi));
+    return float3(v.rg,clamp(v.r+d,v.b,v.a));
 }
 float GradRefineEdge(int2 p,float3 center,float kneePQ,float peakPQ,float weight)
 {
@@ -5404,10 +5401,7 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     GradExtractTile[lane]=v;
     if(all(p<=m))
     {
-        uint sourceCode=uint(round(saturate(v.r)*32767.0));
-        uint baseCode=uint(round(saturate(v.g)*65535.0));
-        uint activeBit=(v.a>v.b)?32768u:0u;
-        tex2Dstore(StorageGradPacked,p,asint(sourceCode|activeBit|(baseCode<<16)));
+        tex2Dstore(StorageGradGuide,p,v);
     }
     barrier();
     // Disjoint 2x2, 4x4, then 8x8 reductions; edge padding above matches CPU.
