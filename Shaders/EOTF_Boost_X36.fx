@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3
+    EOTF Boost v9.9.3 (experimental exact highlight recovery)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -1802,11 +1802,37 @@ bool IsHighlightDetailActive(float4 boostParams)
         && (boostParams.g > 0.0);
 }
 
-// Compute boosted luminance with edge-aware local highlight detail recovery
-// gated strictly by the analytical BT.2390 roll-off compression (1 - slope).
-// Subtracts the applied neural sharpening residual (sharpenDeltaPQ) from origPQ
-// so JBU sampling and detailPQ match the pre-sharpen bilateral base layer with
-// zero extra texture fetches or pow() calls.
+// Full PQ-domain boost/roll-off map including the original luminance floor.
+// Used for the bilateral base, the unsharpened guide, and a mirrored bright detail.
+float MapHighlightRecoveryPQ(float inputPQ, float4 boostParams, float4 rolloffMeta)
+{
+    inputPQ = saturate(inputPQ);
+    float boostedPQ = NitsToPQ(PQToLinearScalar(inputPQ) * 10000.0 * boostParams.r);
+    float e1 = saturate((boostedPQ - PQ_BLACK) / boostParams.g);
+    if (e1 <= rolloffMeta.x)
+        return max(inputPQ, boostedPQ);
+
+    float u = saturate((e1 - rolloffMeta.x) / rolloffMeta.y);
+    float t = max(1.0 - u, 0.0);
+    float mappedPQ = (rolloffMeta.x + rolloffMeta.z *
+        (1.0 - pow(t, rolloffMeta.w))) * boostParams.g + PQ_BLACK;
+    return max(inputPQ, saturate(mappedPQ));
+}
+
+// Restore only contrast actually lost by the complete map. The original
+// residual cap limits correction on strong edges, not the mapped contrast.
+float HighlightLostContrastPQ(float detailPQ, float mappedDetailPQ)
+{
+    float magnitude = abs(detailPQ);
+    float direction = sign(detailPQ);
+    float loss = clamp(direction * (detailPQ - mappedDetailPQ), 0.0, magnitude);
+    return direction * loss * min(1.0, 0.06 / max(magnitude, 1e-6));
+}
+
+// Exact finite-difference recovery and mirrored headroom redistribution.
+// Preserve the original luminance floor except for a bounded downward shift
+// needed to compensate the clipping of an equally sized positive detail.
+// The pre-sharpen guide and base remain matched; no new spatial samples.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
@@ -1842,19 +1868,45 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
-    float compression = saturate(1.0 - slope);
-    if (compression > 1e-4)
-    {
-        float guidePQ = saturate(origPQ - sharpenDeltaPQ);
-        float basePQ = SampleHighlightBasePQ(pixelCoord, guidePQ);
-        float detailPQ = clamp(guidePQ - basePQ, -0.06, 0.06);
+    float ceilingPQ = max(origPQ, saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK));
+    float guidePQ = saturate(origPQ - sharpenDeltaPQ);
+    float basePQ = saturate(SampleHighlightBasePQ(pixelCoord, guidePQ));
+    float detailPQ = guidePQ - basePQ;
 
-        float rollOffCeilingPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
-        float ceilingPQ = max(origPQ, rollOffCeilingPQ);
-        rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY * compression * detailPQ, origPQ, ceilingPQ);
+    // No reconstruction for a flat local field.
+    if (abs(detailPQ) <= 1e-5)
+        return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+
+    float mappedBasePQ = MapHighlightRecoveryPQ(basePQ, boostParams, rolloffMeta);
+    float mappedGuidePQ = (sharpenDeltaPQ == 0.0)
+        ? max(origPQ, rolledOffPQ)
+        : MapHighlightRecoveryPQ(guidePQ, boostParams, rolloffMeta);
+    float recoveryStrength = saturate(HIGHLIGHT_DETAIL_RECOVERY);
+    float correction = recoveryStrength *
+        HighlightLostContrastPQ(detailPQ, mappedGuidePQ - mappedBasePQ);
+    float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
+
+    // Mirror a negative residual around its local base. If the corresponding
+    // positive detail would clip, transfer that missing contrast to the dark
+    // side instead. Never darken by more than the clipped recovery itself.
+    if (detailPQ < 0.0)
+    {
+        float mirrorPQ = min(basePQ - detailPQ, ceilingPQ);
+        float mirrorDetail = max(mirrorPQ - basePQ, 0.0);
+        // F(mirror) and F(base) are bounded by the ceiling here. The convex
+        // reconstruction cannot clip unless base + detail exceeds the ceiling.
+        if (mirrorDetail > 0.0 && mappedBasePQ + mirrorDetail > ceilingPQ)
+        {
+            float mappedMirrorPQ = MapHighlightRecoveryPQ(mirrorPQ, boostParams, rolloffMeta);
+            float mirrorCorrection = recoveryStrength *
+                HighlightLostContrastPQ(mirrorDetail, mappedMirrorPQ - mappedBasePQ);
+            float reservePQ = min(mirrorCorrection,
+                max(mappedMirrorPQ + mirrorCorrection - ceilingPQ, 0.0));
+            reconstructedPQ = max(reconstructedPQ - reservePQ, PQ_BLACK);
+        }
     }
 
-    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+    return max(PQToLinearScalar(reconstructedPQ) * 10000.0, 0.0);
 }
 
 float Max3(float3 v)
