@@ -1803,7 +1803,7 @@ bool IsHighlightDetailActive(float4 boostParams)
 }
 
 // Full PQ-domain boost/roll-off map including the original luminance floor.
-// Used for the bilateral base, the unsharpened guide, and a mirrored bright detail.
+// Used for the bilateral base and the unsharpened guide.
 float MapHighlightRecoveryPQ(float inputPQ, float4 boostParams, float4 rolloffMeta)
 {
     inputPQ = saturate(inputPQ);
@@ -1829,9 +1829,8 @@ float HighlightLostContrastPQ(float detailPQ, float mappedDetailPQ)
     return direction * loss * min(1.0, 0.06 / max(magnitude, 1e-6));
 }
 
-// Exact finite-difference recovery and mirrored headroom redistribution.
-// Preserve the original luminance floor except for a bounded downward shift
-// needed to compensate the clipping of an equally sized positive detail.
+// Exact finite-difference recovery with the original luminance bounds.
+// No headroom redistribution; isolate the contrast-loss reconstruction.
 // The pre-sharpen guide and base remain matched; no new spatial samples.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
@@ -1886,34 +1885,14 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         HighlightLostContrastPQ(detailPQ, mappedGuidePQ - mappedBasePQ);
     float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
 
-    // Mirror a negative residual around its local base. If the corresponding
-    // positive detail would clip, transfer that missing contrast to the dark
-    // side instead. Never darken by more than the clipped recovery itself.
-    if (detailPQ < 0.0)
-    {
-        float mirrorPQ = min(basePQ - detailPQ, ceilingPQ);
-        float mirrorDetail = max(mirrorPQ - basePQ, 0.0);
-        // F(mirror) and F(base) are bounded by the ceiling here. The convex
-        // reconstruction cannot clip unless base + detail exceeds the ceiling.
-        if (mirrorDetail > 0.0 && mappedBasePQ + mirrorDetail > ceilingPQ)
-        {
-            float mappedMirrorPQ = MapHighlightRecoveryPQ(mirrorPQ, boostParams, rolloffMeta);
-            float mirrorCorrection = recoveryStrength *
-                HighlightLostContrastPQ(mirrorDetail, mappedMirrorPQ - mappedBasePQ);
-            float reservePQ = min(mirrorCorrection,
-                max(mappedMirrorPQ + mirrorCorrection - ceilingPQ, 0.0));
-            reconstructedPQ = max(reconstructedPQ - reservePQ, PQ_BLACK);
-        }
-    }
-
     // Keep recovery continuous at the knee. At least the unrecovered
     // fraction of the mapped shoulder excursion must remain above the knee.
-    // This also bounds downward redistribution when a local base straddles it.
+    // This bounds recovery when a local base straddles the knee.
     float kneePQ = kneeStart * pqRange + PQ_BLACK;
     float shoulderFloorPQ = lerp(rolledOffPQ, kneePQ, recoveryStrength);
     reconstructedPQ = max(reconstructedPQ, shoulderFloorPQ);
 
-    return max(PQToLinearScalar(reconstructedPQ) * 10000.0, 0.0);
+    return max(PQToLinearScalar(reconstructedPQ) * 10000.0, safeInputLumaNits);
 }
 
 float Max3(float3 v)
