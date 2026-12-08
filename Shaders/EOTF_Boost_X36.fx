@@ -1835,48 +1835,43 @@ float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ)
     return sumW > 1e-6 ? dot(samples, weights) / sumW : finePQ;
 }
 
-// Directional support for a negative recovery residual. A bright neighbor
-// on one side with no comparable dark-side excursion indicates an edge,
-// while a symmetric dark texture valley has bright neighbors on both sides.
-// The ratio is scale-independent; the existing range sigma rejects noise.
-float HighlightBrightEdgePair(float a, float b, float centerPQ, float peakPQ)
-{
-    float da = a - centerPQ;
-    float db = b - centerPQ;
-    float bright = max(max(da, db), 0.0);
-    float dark = max(-min(da, db), 0.0);
-    float total = abs(da) + abs(db);
-    float oneSided = abs(da - db) / max(total, 1e-6);
-    float dominance = saturate((bright - dark) / max(bright, 1e-6));
-    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float significant = smoothstep(0.1 * sigma, 0.5 * sigma, bright);
-    // Ordinary bright/dark texture edges are not enough: the brighter
-    // neighbor must also approach the actual configured source roll-off
-    // target. Use the existing range width for a smooth transition.
-    float nearPeak = smoothstep(peakPQ - sigma, peakPQ, max(a, b));
-    return saturate(oneSided * dominance * significant * nearPeak);
-}
-
-float HighlightBrightEdgeAtRadius(int2 p, int radius, float centerPQ, float peakPQ)
+// Same four directional pairs as the validated peak-selective guard.
+// Gather all pair extrema before arithmetic, and skip the expensive path
+// when no sampled neighbor can activate the near-peak gate.
+float2 HighlightEdgeSamples(int2 p, int2 off)
 {
     int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
-    int2 ox = int2(radius, 0);
-    int2 oy = int2(0, radius);
-    float left = tex2Dfetch(SamplerHLPQ_A, clamp(p - ox, int2(0, 0), maxP)).r;
-    float right = tex2Dfetch(SamplerHLPQ_A, clamp(p + ox, int2(0, 0), maxP)).r;
-    float top = tex2Dfetch(SamplerHLPQ_A, clamp(p - oy, int2(0, 0), maxP)).r;
-    float bottom = tex2Dfetch(SamplerHLPQ_A, clamp(p + oy, int2(0, 0), maxP)).r;
-    return max(HighlightBrightEdgePair(left, right, centerPQ, peakPQ),
-               HighlightBrightEdgePair(top, bottom, centerPQ, peakPQ));
+    return float2(
+        tex2Dfetch(SamplerHLPQ_A, clamp(p - off, int2(0, 0), maxP)).r,
+        tex2Dfetch(SamplerHLPQ_A, clamp(p + off, int2(0, 0), maxP)).r);
 }
 
 float HighlightNegativeRecoverySupport(int2 pixelCoord, float basePQ, float peakPQ)
 {
     int2 p = pixelCoord / 2;
-    // Probe the fine base at the two spatial scales. Using its center value
-    // avoids classifying the original fine texture itself as a bright edge.
-    float guard = max(HighlightBrightEdgeAtRadius(p, 4, basePQ, peakPQ),
-                      HighlightBrightEdgeAtRadius(p, 12, basePQ, peakPQ));
+    float2 h4 = HighlightEdgeSamples(p, int2(4, 0));
+    float2 v4 = HighlightEdgeSamples(p, int2(0, 4));
+    float2 h12 = HighlightEdgeSamples(p, int2(12, 0));
+    float2 v12 = HighlightEdgeSamples(p, int2(0, 12));
+    float4 a = float4(h4.x, v4.x, h12.x, v12.x);
+    float4 b = float4(h4.y, v4.y, h12.y, v12.y);
+    float4 hi = max(a, b);
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float threshold = peakPQ - sigma;
+    [branch]
+    if (max(max(hi.x, hi.y), max(hi.z, hi.w)) <= threshold)
+        return 1.0;
+    float4 da = a - basePQ;
+    float4 db = b - basePQ;
+    float4 bright = max(max(da, db), 0.0);
+    float4 dark = max(-min(da, db), 0.0);
+    float4 total = abs(da) + abs(db);
+    float4 oneSided = abs(da - db) / max(total, 1e-6);
+    float4 dominance = saturate((bright - dark) / max(bright, 1e-6));
+    float4 significant = smoothstep(0.1 * sigma, 0.5 * sigma, bright);
+    float4 nearPeak = smoothstep(threshold, peakPQ, hi);
+    float4 confidence = saturate(oneSided * dominance * significant * nearPeak);
+    float guard = max(max(confidence.x, confidence.y), max(confidence.z, confidence.w));
     float support = 1.0 - guard;
     return support * support;
 }
