@@ -4375,15 +4375,19 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
             HL_TileCol[idx] = f32tof16(a) | (f32tof16(b) << 16);
         }
         barrier();
-        // Full-resolution fine outputs within this group's half-res region.
+        // Each lane owns one 2x2 fine-output block. The even/even
+        // sample is already present in the coarse lattice, so evaluate
+        // the other three samples with all lanes active.
+        int cx = lane % 8;
+        int cy = lane / 8;
         [loop]
-        for (int r = 0; r < 4; ++r)
+        for (int k = 1; k < 4; ++k)
         {
-            int x = int(threadID.x);
-            int y = int(threadID.y) + r * 16;
-            int2 p = origin + int2(x, y);
-            if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
-                tex2Dstore(StorageHLPQ_A, p, HL_QualityFine(x + 8, y + 16 + qHalo, vThresh, stepHalf, invRange));
+            int x = cx * 2 + (k & 1);
+            int y = cy * 2 + (k >> 1);
+            int2 pos = origin + int2(x, y);
+            if (pos.x < APL_HL_WIDTH && pos.y < APL_HL_HEIGHT)
+                tex2Dstore(StorageHLPQ_A, pos, HL_QualityFine(x + 8, y + 16 + qHalo, vThresh, stepHalf, invRange));
         }
 
         // Separate packed lattice storage allows a compact loop instead of
@@ -4397,13 +4401,13 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         }
         barrier();
 
-        int cx = lane % 8;
-        int cy = lane / 8;
         int2 p = origin + int2(cx * 2, cy * 2);
         if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
         {
             int i = (cy + 8) * HL_Q_FINE_X + cx + 8;
             float centerPQ = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (i >> 1)] >> ((i & 1) * 16)) & 0xFFFFu);
+            // Reuse the R16F-quantized center for the even/even fine output.
+            tex2Dstore(StorageHLPQ_A, p, centerPQ);
             float sum = centerPQ;
             float sumW = 1.0;
             HL_QualityCoarsePair(i, p, int2(8, 0), centerPQ, 0.7, coarseInvRange, sum, sumW);
