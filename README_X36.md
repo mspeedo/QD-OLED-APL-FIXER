@@ -1,4 +1,4 @@
-# EOTF Boost v9.9.3 for the MSI MPG 341CQR QD-OLED X36
+# EOTF Boost v10.0 for the MSI MPG 341CQR QD-OLED X36
 
 This ReShade shader compensates for the X36’s HDR brightness dimming, improving brightness accuracy while preserving highlight detail. It also offers optional HDR neural sharpening with built-in anti-halo protection, saturation adjustment and support for a custom HDR calibration LUT.
 
