@@ -13,8 +13,8 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 | ReShade option | Default | What it does |
 | --- | --- | --- |
 | Enable EOTF Boost | On | Compensates for HDR brightness dimming. Other features remain available when boost is disabled. |
-| APL Freeze (%) | 8% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
-| Boost Strength | 0.9 | Adjusts brightness compensation from 0 (none) to 1 (full). |
+| APL Freeze (%) | 50% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
+| Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
 | Highlight Detail Recovery | Standard | Off: disables recovery. Standard: original single-scale recovery. Enhanced: multiscale recovery with bright-edge halo protection. |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
 | Sharpening Intensity | 1.0 | Adjusts normal sharpening strength from 0.0 to 2.0. |
@@ -91,6 +91,6 @@ Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls under **Advance
 
 ## Measured PQ EOTF
 
-X36 in Peak 1300 nits mode with the previous default settings (boost strength 0.5, APL freeze 50%) and a 100% window.
+X36 in Peak 1300 nits mode with default shader settings and a 100% window.
 
 <img width="914" height="739" alt="Measured PQ EOTF tracking on the X36 with a 100% window" src="https://github.com/user-attachments/assets/250e1214-2ff3-4aea-88d1-1a9f51f97249" />
