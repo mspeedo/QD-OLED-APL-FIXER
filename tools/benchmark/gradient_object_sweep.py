@@ -13,7 +13,7 @@ import gradient_compression_sweep as cs
 F=np.float32
 NAMES=("Off","PD160","C4_Fine","C4_PD8","C4_PD16","A4_8","A4_8_PD8","A4_16_PD8","A2_16","A2_16_PD8")
 
-def admm(c,factor,iterations,rho=1.,boxrho=.08,alpha=1.6):
+def admm(c,factor,iterations,rho=1.,boxrho=.08,alpha=1.6,linear_solver=None):
     """Same approximate coarse nearest-neighbor objective, global
     ADMM linear solve via orthonormal DCT-II (Neumann boundaries).
     Coarse box and pair intervals are averages, not exact fine constraints.
@@ -31,13 +31,13 @@ def admm(c,factor,iterations,rho=1.,boxrho=.08,alpha=1.6):
         l,r=recon.slices(axis,1);ds=sc[r]-sc[l];db=bc[r]-bc[l]
         es.append((l,r,np.minimum(np.minimum(ds,db),0)-ds,np.maximum(np.maximum(ds,db),0)-ds))
         z.append(d0[r]-d0[l]);u.append(np.zeros_like(ds))
-    v=d0.copy();q=np.zeros_like(v)
+    v=d0.copy();q=np.zeros_like(v);d=d0.copy()
     eig=F(.08)+boxrho+rho*(2*(1-np.cos(np.pi*np.arange(H)/H))[:,None]+2*(1-np.cos(np.pi*np.arange(W)/W))[None,:]).astype(F)
     for _ in range(iterations):
         rhs=F(.08)*d0+boxrho*(v-q)
         for (l,r,_,_),zz,uu in zip(es,z,u):
             t=rho*(zz-uu);rhs[l]-=t;rhs[r]+=t
-        d=idctn(dctn(rhs,type=2,norm="ortho")/eig,type=2,norm="ortho")
+        d=(idctn(dctn(rhs,type=2,norm="ortho")/eig,type=2,norm="ortho") if linear_solver is None else linear_solver(rhs,d))
         for j,(l,r,mn,mx) in enumerate(es):
             p=alpha*(d[r]-d[l])+(1-alpha)*z[j]
             z[j]=np.clip(rho*(p+u[j])/(rho+wt),mn,mx);u[j]+=p-z[j]
