@@ -4257,18 +4257,19 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     }
 }
 
-groupshared uint HL_TileCol[(128 + APL_HL_HALO * 2) * 16];
+groupshared uint HL_TileCol[2880];
 groupshared uint HL_TileHasBright;
 groupshared float HL_SourceKneePQ_V;
 
 // Quality mode computes the same fine vertical filter over independent
 // overlapping tiles. The original R16F horizontal samples are losslessly
-// packed two per uint; shared storage is reused for the quantized fine
-// lattice after a group barrier. No additional pass or shared allocation.
+// packed two per uint; the quantized fine lattice uses a second packed
+// region. No additional pass, only 256 bytes of additional shared storage.
 #define HL_Q_TILE_X 32
 #define HL_Q_TILE_Y (64 + 32 + 2 * APL_HL_HALO)
 #define HL_Q_FINE_X 24
 #define HL_Q_FINE_Y 48
+#define HL_Q_FINE_BASE (HL_Q_TILE_X * HL_Q_TILE_Y / 2)
 
 float HL_QualityH(int col, int row)
 {
@@ -4326,8 +4327,10 @@ void HL_QualityCoarsePair(int i, int2 p, int2 off, float centerPQ, float spatial
         any(b < int2(0, 0)) || any(a > maxP))
         return;
     int delta = off.x / 2 + (off.y / 2) * HL_Q_FINE_X;
-    float x = f16tof32(HL_TileCol[i - delta]);
-    float y = f16tof32(HL_TileCol[i + delta]);
+    int ix = i - delta;
+    int iy = i + delta;
+    float x = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (ix >> 1)] >> ((ix & 1) * 16)) & 0xFFFFu);
+    float y = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (iy >> 1)] >> ((iy & 1) * 16)) & 0xFFFFu);
     float d = max(abs(x - centerPQ), abs(y - centerPQ));
     float w = spatialWeight * exp2(-d * d * invRange);
     sum += (x + y) * w;
@@ -4353,7 +4356,7 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         int2 origin = int2(int(groupID.x) * 16, int(groupID.y) * 128 + segment * 64);
         // Load 32 columns of the original horizontal R16F base, including
         // vertical and coarse halos. Each packed word is exactly lossless.
-        [unroll]
+        [loop]
         for (int j = 0; j < (HL_Q_TILE_X * HL_Q_TILE_Y / 2) / 256; ++j)
         {
             int idx = lane + j * 256;
@@ -4367,7 +4370,7 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         }
         barrier();
         // Full-resolution fine outputs within this group's half-res region.
-        [unroll]
+        [loop]
         for (int r = 0; r < 4; ++r)
         {
             int x = int(threadID.x);
@@ -4377,20 +4380,15 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
                 tex2Dstore(StorageHLPQ_A, p, HL_QualityFine(x + 8, y + 16 + APL_HL_HALO, vThresh, stepHalf, invRange));
         }
 
-        // Recompute only even fine samples required by the coarse lattice.
-        // Match the R16F write/read boundary before coarse reconstruction.
-        uint c0 = HL_QualityLattice(lane, origin, vThresh, stepHalf, invRange);
-        uint c1 = HL_QualityLattice(lane + 256, origin, vThresh, stepHalf, invRange);
-        uint c2 = HL_QualityLattice(lane + 512, origin, vThresh, stepHalf, invRange);
-        uint c3 = HL_QualityLattice(lane + 768, origin, vThresh, stepHalf, invRange);
-        uint c4 = HL_QualityLattice(lane + 1024, origin, vThresh, stepHalf, invRange);
-        barrier();
-        HL_TileCol[lane] = c0;
-        HL_TileCol[lane + 256] = c1;
-        HL_TileCol[lane + 512] = c2;
-        HL_TileCol[lane + 768] = c3;
-        if (lane + 1024 < HL_Q_FINE_X * HL_Q_FINE_Y)
-            HL_TileCol[lane + 1024] = c4;
+        // Separate packed lattice storage allows a compact loop instead of
+        // keeping five independently evaluated fine values live in registers.
+        [loop]
+        for (int word = lane; word < HL_Q_FINE_X * HL_Q_FINE_Y / 2; word += 256)
+        {
+            uint a = HL_QualityLattice(word * 2, origin, vThresh, stepHalf, invRange);
+            uint b = HL_QualityLattice(word * 2 + 1, origin, vThresh, stepHalf, invRange);
+            HL_TileCol[HL_Q_FINE_BASE + word] = a | (b << 16);
+        }
         barrier();
 
         int cx = lane % 8;
@@ -4399,7 +4397,7 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
         if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
         {
             int i = (cy + 8) * HL_Q_FINE_X + cx + 8;
-            float centerPQ = f16tof32(HL_TileCol[i]);
+            float centerPQ = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (i >> 1)] >> ((i & 1) * 16)) & 0xFFFFu);
             float sum = centerPQ;
             float sumW = 1.0;
             HL_QualityCoarsePair(i, p, int2(8, 0), centerPQ, 0.7, coarseInvRange, sum, sumW);
