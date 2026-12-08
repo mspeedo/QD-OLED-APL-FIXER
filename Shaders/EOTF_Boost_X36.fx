@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental exact highlight recovery S1.00 R2.0)
+    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -57,6 +57,7 @@
 #define TexAPLRowMeta X36_TEXTURE_JOIN(X36_TexAPLRowMeta_, __FILE_NAME_HASH__)
 #define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
+#define TexHLPQ_Coarse X36_TEXTURE_JOIN(X36_TexHLPQ_Coarse_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -489,6 +490,7 @@ uniform bool EnableHighlightDetailRecovery <
 static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Exact recovery fraction (0.0 - 1.0)
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
+static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Experimental coarse-band recovery fraction
 
 
 uniform int APLMeasurementRate <
@@ -1031,6 +1033,29 @@ sampler SamplerHLPQ_B
 storage2D<float> StorageHLPQ_B
 {
     Texture = TexHLPQ_B;
+};
+
+// Quarter-resolution broader base derived from the existing fine bilateral base.
+#define APL_HL_COARSE_WIDTH ((BUFFER_WIDTH + 3) / 4)
+#define APL_HL_COARSE_HEIGHT ((BUFFER_HEIGHT + 3) / 4)
+texture TexHLPQ_Coarse
+{
+    Width = APL_HL_COARSE_WIDTH;
+    Height = APL_HL_COARSE_HEIGHT;
+    Format = R16F;
+};
+sampler SamplerHLPQ_Coarse
+{
+    Texture = TexHLPQ_Coarse;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
+};
+storage2D<float> StorageHLPQ_Coarse
+{
+    Texture = TexHLPQ_Coarse;
 };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
@@ -1792,6 +1817,24 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
     return (sumW > 1e-6) ? (dot(s, w) / sumW) : origPQ;
 }
 
+// Joint upsampling of the coarse base, guided by the already reconstructed
+// fine base rather than the original pixel's fine texture.
+float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ)
+{
+    float2 q = float2(pixelCoord) * 0.25;
+    float2 p0 = clamp(floor(q), 0.0.xx, float2(APL_HL_COARSE_WIDTH - 1, APL_HL_COARSE_HEIGHT - 1));
+    float2 f = saturate(q - p0);
+    float2 uv = (p0 + 1.0) / float2(APL_HL_COARSE_WIDTH, APL_HL_COARSE_HEIGHT);
+    float4 samples = tex2DgatherR(SamplerHLPQ_Coarse, uv);
+    float4 d = samples - finePQ.xxxx;
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float4 bilinear = float4((1.0 - f.x) * f.y, f.x * f.y,
+        f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    float4 weights = bilinear * exp2(-(d * d) * (0.72134752 / (sigma * sigma)));
+    float sumW = dot(weights, 1.0.xxxx);
+    return sumW > 1e-6 ? dot(samples, weights) / sumW : finePQ;
+}
+
 bool IsHighlightDetailActive(float4 boostParams)
 {
     return IsEOTFBoostActive()
@@ -1831,7 +1874,7 @@ float HighlightLostContrastPQ(float detailPQ, float mappedDetailPQ)
 
 // Exact finite-difference recovery with the original luminance bounds.
 // No headroom redistribution; isolate the contrast-loss reconstruction.
-// The pre-sharpen guide and base remain matched; no new spatial samples.
+// The pre-sharpen guide and fine base remain matched.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
@@ -1872,8 +1915,12 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float basePQ = saturate(SampleHighlightBasePQ(pixelCoord, guidePQ));
     float detailPQ = guidePQ - basePQ;
 
-    // No reconstruction for a flat local field.
-    if (abs(detailPQ) <= 1e-5)
+    float coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ));
+    float coarseDetailPQ = basePQ - coarsePQ;
+
+    // Fine and coarse bands telescope: (guide - fine) + (fine - coarse).
+    // No double counting, and a flat fine band can still contain coarse detail.
+    if (abs(detailPQ) <= 1e-5 && abs(coarseDetailPQ) <= 1e-5)
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
     float mappedBasePQ = MapHighlightRecoveryPQ(basePQ, boostParams, rolloffMeta);
@@ -1883,6 +1930,18 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float recoveryStrength = saturate(HIGHLIGHT_DETAIL_RECOVERY);
     float correction = recoveryStrength *
         HighlightLostContrastPQ(detailPQ, mappedGuidePQ - mappedBasePQ);
+    // Recover only the additional contrast lost between the two bases.
+    // A tighter edge guard suppresses coarse recovery near strong fine edges.
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float coarseEdgeWeight = exp2(-(detailPQ * detailPQ) * (0.72134752 / (sigma * sigma)));
+    if (abs(coarseDetailPQ) > 1e-5)
+    {
+        float mappedCoarsePQ = MapHighlightRecoveryPQ(coarsePQ, boostParams, rolloffMeta);
+        float coarseCorrection = HighlightLostContrastPQ(coarseDetailPQ, mappedBasePQ - mappedCoarsePQ);
+        correction += HIGHLIGHT_COARSE_RECOVERY * coarseEdgeWeight * coarseCorrection;
+    }
+    // Preserve the original recovery envelope and the original luminance floor.
+    correction = clamp(correction, -0.06, 0.06);
     float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
 
     // Keep recovery continuous at the knee. At least the unrecovered
@@ -4268,6 +4327,55 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 
 
 // ============================================================================
+// Coarse base: symmetric pairs in the existing half-resolution fine base.
+// Equal pair weights preserve linear ramps and reject pairs crossing a strong
+// edge. No luminance threshold or per-tile activation on this additional pass.
+void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
+    float invRange, inout float sum, inout float sumW)
+{
+    int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
+    int2 a = p - off;
+    int2 b = p + off;
+    if (any(a < int2(0, 0)) || any(b > maxP) ||
+        any(b < int2(0, 0)) || any(a > maxP))
+        return;
+    float x = tex2Dfetch(SamplerHLPQ_A, a).r;
+    float y = tex2Dfetch(SamplerHLPQ_A, b).r;
+    float d = max(abs(x - centerPQ), abs(y - centerPQ));
+    float w = spatialWeight * exp2(-d * d * invRange);
+    sum += (x + y) * w;
+    sumW += 2.0 * w;
+}
+
+[shader("compute")]
+void CS_HL_Coarse(uint3 dispatchID : SV_DispatchThreadID)
+{
+    if (!IsEOTFBoostActive() || !EnableHighlightDetailRecovery || HIGHLIGHT_COARSE_RECOVERY <= 1e-4)
+        return;
+    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    if (!IsHighlightDetailActive(boostParams))
+        return;
+    int2 q = int2(dispatchID.xy);
+    if (q.x >= APL_HL_COARSE_WIDTH || q.y >= APL_HL_COARSE_HEIGHT)
+        return;
+    int2 p = min(q * 2, int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
+    float centerPQ = tex2Dfetch(SamplerHLPQ_A, p).r;
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float invRange = 0.72134752 / (sigma * sigma);
+    float sum = centerPQ;
+    float sumW = 1.0;
+    HL_CoarsePair(p, int2(8, 0), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(0, 8), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(6, 6), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(6, -6), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(16, 0), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(0, 16), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(12, 12), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(12, -12), centerPQ, 0.3, invRange, sum, sumW);
+    tex2Dstore(StorageHLPQ_Coarse, q, sum / sumW);
+}
+
+// ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
 // ============================================================================
 
@@ -4998,6 +5106,15 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_HL_BilateralV<16, 16, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
+        DispatchSizeZ = 1;
+        GenerateMipMaps = false;
+    }
+
+    pass HL_Coarse
+    {
+        ComputeShader = CS_HL_Coarse<8, 8, 1>;
+        DispatchSizeX = (APL_HL_COARSE_WIDTH + 7) / 8;
+        DispatchSizeY = (APL_HL_COARSE_HEIGHT + 7) / 8;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
