@@ -4257,9 +4257,164 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     }
 }
 
-groupshared float HL_TileCol[(128 + APL_HL_HALO * 2) * 16];
+groupshared uint HL_TileCol[(128 + APL_HL_HALO * 2) * 16];
 groupshared uint HL_TileHasBright;
 groupshared float HL_SourceKneePQ_V;
+
+// Quality mode computes the same fine vertical filter over independent
+// overlapping tiles. The original R16F horizontal samples are losslessly
+// packed two per uint; shared storage is reused for the quantized fine
+// lattice after a group barrier. No additional pass or shared allocation.
+#define HL_Q_TILE_X 32
+#define HL_Q_TILE_Y (64 + 32 + 2 * APL_HL_HALO)
+#define HL_Q_FINE_X 24
+#define HL_Q_FINE_Y 48
+
+float HL_QualityH(int col, int row)
+{
+    uint word = HL_TileCol[(row >> 1) * HL_Q_TILE_X + col];
+    return f16tof32((word >> ((row & 1) * 16)) & 0xFFFFu);
+}
+
+float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invRange)
+{
+    float centerPQ = HL_QualityH(col, row);
+    if (centerPQ < vThresh)
+        return centerPQ;
+    float sumVal = centerPQ;
+    float sumW = 1.0;
+    [unroll]
+    for (int k = 1; k <= 7; ++k)
+    {
+        int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
+        float spatialTerm = float(k * k) * 0.05888551;
+        float sPos = HL_QualityH(col, row + off);
+        float dPos = sPos - centerPQ;
+        float wPos = exp2(-spatialTerm - (dPos * dPos) * invRange);
+        sumVal += sPos * wPos;
+        sumW += wPos;
+        float sNeg = HL_QualityH(col, row - off);
+        float dNeg = sNeg - centerPQ;
+        float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * invRange);
+        sumVal += sNeg * wNeg;
+        sumW += wNeg;
+    }
+    return sumVal / sumW;
+}
+
+uint HL_QualityLattice(int i, int2 origin, float vThresh, float stepHalf, float invRange)
+{
+    if (i >= HL_Q_FINE_X * HL_Q_FINE_Y)
+        return 0u;
+    int x = i % HL_Q_FINE_X;
+    int y = i / HL_Q_FINE_X;
+    int2 p = origin + int2(x * 2 - 16, y * 2 - 16);
+    if (any(p < int2(0, 0)) || p.x >= APL_HL_WIDTH || p.y >= APL_HL_HEIGHT)
+        return 0u;
+    // Exterior columns are even-only; interior columns retain full resolution.
+    int col = (x < 8) ? x : ((x < 16) ? 8 + (x - 8) * 2 : 24 + x - 16);
+    return f32tof16(HL_QualityFine(col, y * 2 + APL_HL_HALO, vThresh, stepHalf, invRange));
+}
+
+void HL_QualityCoarsePair(int i, int2 p, int2 off, float centerPQ, float spatialWeight,
+    float invRange, inout float sum, inout float sumW)
+{
+    int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
+    int2 a = p - off;
+    int2 b = p + off;
+    if (any(a < int2(0, 0)) || any(b > maxP) ||
+        any(b < int2(0, 0)) || any(a > maxP))
+        return;
+    int delta = off.x / 2 + (off.y / 2) * HL_Q_FINE_X;
+    float x = f16tof32(HL_TileCol[i - delta]);
+    float y = f16tof32(HL_TileCol[i + delta]);
+    float d = max(abs(x - centerPQ), abs(y - centerPQ));
+    float w = spatialWeight * exp2(-d * d * invRange);
+    sum += (x + y) * w;
+    sumW += 2.0 * w;
+}
+
+void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
+{
+    int lane = int(threadID.y) * 16 + int(threadID.x);
+    if (lane == 0)
+        HL_SourceKneePQ_V = ComputeHighlightDetailSourceKneePQ(boostParams);
+    barrier();
+    float vThresh = HL_SourceKneePQ_V - 0.015;
+    float sigmaR = max(HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float stepHalf = max(HIGHLIGHT_DETAIL_RADIUS, 0.5) * 0.85;
+    float invRange = 0.72134752 / (sigmaR * sigmaR);
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float coarseInvRange = 0.72134752 / (sigma * sigma);
+    int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
+    [loop]
+    for (int segment = 0; segment < 2; ++segment)
+    {
+        int2 origin = int2(int(groupID.x) * 16, int(groupID.y) * 128 + segment * 64);
+        // Load 32 columns of the original horizontal R16F base, including
+        // vertical and coarse halos. Each packed word is exactly lossless.
+        [unroll]
+        for (int j = 0; j < (HL_Q_TILE_X * HL_Q_TILE_Y / 2) / 256; ++j)
+        {
+            int idx = lane + j * 256;
+            int col = idx % HL_Q_TILE_X;
+            int row = (idx / HL_Q_TILE_X) * 2;
+            int x = (col < 8) ? col * 2 - 16 : ((col < 24) ? col - 8 : 16 + (col - 24) * 2);
+            int2 pos = origin + int2(x, row - 16 - APL_HL_HALO);
+            float a = tex2Dfetch(SamplerHLPQ_B, clamp(pos, int2(0, 0), maxP)).r;
+            float b = tex2Dfetch(SamplerHLPQ_B, clamp(pos + int2(0, 1), int2(0, 0), maxP)).r;
+            HL_TileCol[idx] = f32tof16(a) | (f32tof16(b) << 16);
+        }
+        barrier();
+        // Full-resolution fine outputs within this group's half-res region.
+        [unroll]
+        for (int r = 0; r < 4; ++r)
+        {
+            int x = int(threadID.x);
+            int y = int(threadID.y) + r * 16;
+            int2 p = origin + int2(x, y);
+            if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
+                tex2Dstore(StorageHLPQ_A, p, HL_QualityFine(x + 8, y + 16 + APL_HL_HALO, vThresh, stepHalf, invRange));
+        }
+
+        // Recompute only even fine samples required by the coarse lattice.
+        // Match the R16F write/read boundary before coarse reconstruction.
+        uint c0 = HL_QualityLattice(lane, origin, vThresh, stepHalf, invRange);
+        uint c1 = HL_QualityLattice(lane + 256, origin, vThresh, stepHalf, invRange);
+        uint c2 = HL_QualityLattice(lane + 512, origin, vThresh, stepHalf, invRange);
+        uint c3 = HL_QualityLattice(lane + 768, origin, vThresh, stepHalf, invRange);
+        uint c4 = HL_QualityLattice(lane + 1024, origin, vThresh, stepHalf, invRange);
+        barrier();
+        HL_TileCol[lane] = c0;
+        HL_TileCol[lane + 256] = c1;
+        HL_TileCol[lane + 512] = c2;
+        HL_TileCol[lane + 768] = c3;
+        if (lane + 1024 < HL_Q_FINE_X * HL_Q_FINE_Y)
+            HL_TileCol[lane + 1024] = c4;
+        barrier();
+
+        int cx = lane % 8;
+        int cy = lane / 8;
+        int2 p = origin + int2(cx * 2, cy * 2);
+        if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
+        {
+            int i = (cy + 8) * HL_Q_FINE_X + cx + 8;
+            float centerPQ = f16tof32(HL_TileCol[i]);
+            float sum = centerPQ;
+            float sumW = 1.0;
+            HL_QualityCoarsePair(i, p, int2(8, 0), centerPQ, 0.7, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(0, 8), centerPQ, 0.7, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(6, 6), centerPQ, 0.7, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(6, -6), centerPQ, 0.7, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(16, 0), centerPQ, 0.3, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(0, 16), centerPQ, 0.3, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(12, 12), centerPQ, 0.3, coarseInvRange, sum, sumW);
+            HL_QualityCoarsePair(i, p, int2(12, -12), centerPQ, 0.3, coarseInvRange, sum, sumW);
+            tex2Dstore(StorageHLPQ_Coarse, p / 2, sum / sumW);
+        }
+        barrier();
+    }
+}
 
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
@@ -4270,6 +4425,13 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
+
+    [branch]
+    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_QUALITY && HIGHLIGHT_COARSE_RECOVERY > 1e-4)
+    {
+        HL_FusedQualityV(groupID, threadID, boostParams);
+        return;
+    }
 
     int tx = int(threadID.x);
     int ty = int(threadID.y);
@@ -4298,7 +4460,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         int ly = ty + r * 16;
         int hy = groupBaseY + ly;
         float v = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, min(hy, APL_HL_HEIGHT - 1))).r;
-        HL_TileCol[(APL_HL_HALO + ly) * 16 + tx] = v;
+        HL_TileCol[(APL_HL_HALO + ly) * 16 + tx] = asuint(v);
         if (hx < APL_HL_WIDTH && hy < APL_HL_HEIGHT && v >= vThresh)
             hasBright = true;
     }
@@ -4312,8 +4474,8 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         {
             int hyTop = max(groupBaseY - 1 - h, 0);
             int hyBot = min(groupBaseY + 128 + h, APL_HL_HEIGHT - 1);
-            HL_TileCol[(APL_HL_HALO - 1 - h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyTop)).r;
-            HL_TileCol[(APL_HL_HALO + 128 + h) * 16 + tx] = tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyBot)).r;
+            HL_TileCol[(APL_HL_HALO - 1 - h) * 16 + tx] = asuint(tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyTop)).r);
+            HL_TileCol[(APL_HL_HALO + 128 + h) * 16 + tx] = asuint(tex2Dfetch(SamplerHLPQ_B, int2(clampedX, hyBot)).r);
         }
     }
     barrier();
@@ -4332,7 +4494,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         if (hy < APL_HL_HEIGHT)
         {
             int sy = APL_HL_HALO + ly;
-            float centerPQ = HL_TileCol[sy * 16 + tx];
+            float centerPQ = asfloat(HL_TileCol[sy * 16 + tx]);
             float outPQ = centerPQ;
 
             if (centerPQ >= vThresh)
@@ -4345,13 +4507,13 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
                     int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
                     float spatialTerm = float(k * k) * inv2S2Log2;
 
-                    float sPos = HL_TileCol[(sy + off) * 16 + tx];
+                    float sPos = asfloat(HL_TileCol[(sy + off) * 16 + tx]);
                     float dPos = sPos - centerPQ;
                     float wPos = exp2(-spatialTerm - (dPos * dPos) * inv2R2Log2);
                     sumVal += sPos * wPos;
                     sumW += wPos;
 
-                    float sNeg = HL_TileCol[(sy - off) * 16 + tx];
+                    float sNeg = asfloat(HL_TileCol[(sy - off) * 16 + tx]);
                     float dNeg = sNeg - centerPQ;
                     float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * inv2R2Log2);
                     sumVal += sNeg * wNeg;
@@ -4367,54 +4529,6 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 
 
 
-// ============================================================================
-// Coarse base: symmetric pairs in the existing half-resolution fine base.
-// Equal pair weights preserve linear ramps and reject pairs crossing a strong
-// edge. No luminance threshold or per-tile activation on this additional pass.
-void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
-    float invRange, inout float sum, inout float sumW)
-{
-    int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
-    int2 a = p - off;
-    int2 b = p + off;
-    if (any(a < int2(0, 0)) || any(b > maxP) ||
-        any(b < int2(0, 0)) || any(a > maxP))
-        return;
-    float x = tex2Dfetch(SamplerHLPQ_A, a).r;
-    float y = tex2Dfetch(SamplerHLPQ_A, b).r;
-    float d = max(abs(x - centerPQ), abs(y - centerPQ));
-    float w = spatialWeight * exp2(-d * d * invRange);
-    sum += (x + y) * w;
-    sumW += 2.0 * w;
-}
-
-[shader("compute")]
-void CS_HL_Coarse(uint3 dispatchID : SV_DispatchThreadID)
-{
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_QUALITY || HIGHLIGHT_COARSE_RECOVERY <= 1e-4)
-        return;
-    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
-    if (!IsHighlightDetailActive(boostParams))
-        return;
-    int2 q = int2(dispatchID.xy);
-    if (q.x >= APL_HL_COARSE_WIDTH || q.y >= APL_HL_COARSE_HEIGHT)
-        return;
-    int2 p = min(q * 2, int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1));
-    float centerPQ = tex2Dfetch(SamplerHLPQ_A, p).r;
-    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
-    float invRange = 0.72134752 / (sigma * sigma);
-    float sum = centerPQ;
-    float sumW = 1.0;
-    HL_CoarsePair(p, int2(8, 0), centerPQ, 0.7, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(0, 8), centerPQ, 0.7, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(6, 6), centerPQ, 0.7, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(6, -6), centerPQ, 0.7, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(16, 0), centerPQ, 0.3, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(0, 16), centerPQ, 0.3, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(12, 12), centerPQ, 0.3, invRange, sum, sumW);
-    HL_CoarsePair(p, int2(12, -12), centerPQ, 0.3, invRange, sum, sumW);
-    tex2Dstore(StorageHLPQ_Coarse, q, sum / sumW);
-}
 
 // ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
@@ -5147,15 +5261,6 @@ technique EOTF_Boost_1D_APL_LUT
         ComputeShader = CS_HL_BilateralV<16, 16, 1>;
         DispatchSizeX = (APL_HL_WIDTH + 15) / 16;
         DispatchSizeY = (APL_HL_HEIGHT + 127) / 128;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-    pass HL_Coarse
-    {
-        ComputeShader = CS_HL_Coarse<8, 8, 1>;
-        DispatchSizeX = (APL_HL_COARSE_WIDTH + 7) / 8;
-        DispatchSizeY = (APL_HL_COARSE_HEIGHT + 7) / 8;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
