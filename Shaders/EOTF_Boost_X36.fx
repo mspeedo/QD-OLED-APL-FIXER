@@ -362,7 +362,7 @@ uniform float MaxAPLBoostStrength <
 // Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0Standard\0Enhanced\0Gradient Anchored\0";
+    ui_items = "Off\0Gradient Anchored\0Enhanced\0Standard\0";
     ui_label = "Highlight Detail Recovery";
     UI_TOOLTIP("Off disables recovery. Standard restores local highlight contrast. Enhanced adds multiscale recovery and bright-edge halo protection.")
 > = 1;
@@ -716,9 +716,9 @@ uniform bool GraphUsePQSpace <
 uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
-static const int HIGHLIGHT_MODE_FAST = 1;
+static const int HIGHLIGHT_MODE_FAST = 3;
 static const int HIGHLIGHT_MODE_QUALITY = 2;
-static const int HIGHLIGHT_MODE_GRADIENT = 3;
+static const int HIGHLIGHT_MODE_GRADIENT = 1;
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
