@@ -61,6 +61,7 @@
 #define TexGradCoarseData X36_TEXTURE_JOIN(X36_TexGradCoarseData_, __FILE_NAME_HASH__)
 #define TexGradCoarseOffset X36_TEXTURE_JOIN(X36_TexGradCoarseOffset_, __FILE_NAME_HASH__)
 #define TexGradGuide X36_TEXTURE_JOIN(X36_TexGradGuide_, __FILE_NAME_HASH__)
+#define TexGradCoarseState X36_TEXTURE_JOIN(X36_TexGradCoarseState_, __FILE_NAME_HASH__)
 #define TexGradData X36_TEXTURE_JOIN(X36_TexGradData_, __FILE_NAME_HASH__)
 #define TexGradStateA X36_TEXTURE_JOIN(X36_TexGradStateA_, __FILE_NAME_HASH__)
 #define TexGradStateB X36_TEXTURE_JOIN(X36_TexGradStateB_, __FILE_NAME_HASH__)
@@ -1165,6 +1166,9 @@ storage2D<float> StorageGradCoarseOffset { Texture=TexGradCoarseOffset; };
 texture TexGradGuide { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=R32U; };
 sampler2D<uint> SamplerGradGuide { Texture=TexGradGuide; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
 storage2D<uint> StorageGradGuide { Texture=TexGradGuide; };
+texture TexGradCoarseState { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+sampler SamplerGradCoarseState { Texture=TexGradCoarseState; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<float4> StorageGradCoarseState { Texture=TexGradCoarseState; };
 
 texture TexGradData { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
 sampler SamplerGradData { Texture = TexGradData; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
@@ -5528,6 +5532,27 @@ void CS_GradCoarseSolve(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     GradCoarseIterate(origin,lane);
     int2 p=int2(gid.xy)*16+int2(tid.xy);
     uint idx=(tid.y+8)*32+tid.x+8;
+    if(GradCoarseInside(p)) tex2Dstore(StorageGradCoarseState,p,float4(GradCX[idx],GradCQ[idx]));
+}
+[shader("compute")]
+void CS_GradCoarseSecond(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    int2 origin=int2(gid.xy)*16-int2(8,8);
+    uint lane=tid.y*16+tid.x;
+    for(uint i=lane;i<1024;i+=256)
+    {
+        int2 p=origin+int2(int(i%32),int(i/32));
+        int2 q=clamp(p,int2(0,0),int2(GRAD_COARSE_WIDTH-1,GRAD_COARSE_HEIGHT-1));
+        GradCD[i]=tex2Dfetch(SamplerGradCoarseData,q);
+        float4 v=tex2Dfetch(SamplerGradCoarseState,q);
+        GradCX[i]=v.rg;
+        GradCQ[i]=GradCoarseInside(p)?v.ba:0.0.xx;
+    }
+    barrier();
+    GradCoarseIterate(origin,lane);
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    uint idx=(tid.y+8)*32+tid.x+8;
     if(GradCoarseInside(p)) tex2Dstore(StorageGradCoarseOffset,p,GradCX[idx].x);
 }
 #endif
@@ -6080,6 +6105,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass Gradient_Primal_159 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
     pass Gradient_CoarseExtract { ComputeShader=CS_GradCoarseExtract<16,16,1>; DispatchSizeX=(BUFFER_WIDTH+15)/16; DispatchSizeY=(BUFFER_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_CoarseSolve { ComputeShader=CS_GradCoarseSolve<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_CoarseSecond { ComputeShader=CS_GradCoarseSecond<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
 
     pass Main_Boost
     {
