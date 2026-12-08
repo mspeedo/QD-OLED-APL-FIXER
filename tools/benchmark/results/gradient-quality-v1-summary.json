@@ -1,0 +1,189 @@
+[
+  {
+    "c": "Balanced",
+    "n": 14,
+    "jod_vs_PD160": 9.93393863950457,
+    "active_rms_vs_PD160_pq": 0.002602067215509916,
+    "gradient_recovery_step1_pct": 34.35713944204475,
+    "gradient_recovery_step4_pct": 24.73880397663035,
+    "gradient_violation_step1_fraction": 0.016386037156541935,
+    "gradient_violation_step4_fraction": 0.049167339293613714,
+    "worstJod": 9.852155685424805
+  },
+  {
+    "c": "PD24",
+    "n": 14,
+    "jod_vs_PD160": 9.991401672363281,
+    "active_rms_vs_PD160_pq": 0.0009196804405531432,
+    "gradient_recovery_step1_pct": 62.22292589479239,
+    "gradient_recovery_step4_pct": 54.088026349337966,
+    "gradient_violation_step1_fraction": 0.00012220013221581156,
+    "gradient_violation_step4_fraction": 0.0013527732285671923,
+    "worstJod": 9.973176956176758
+  },
+  {
+    "c": "PD160",
+    "n": 14,
+    "jod_vs_PD160": 10,
+    "active_rms_vs_PD160_pq": 0,
+    "gradient_recovery_step1_pct": 61.67769930209844,
+    "gradient_recovery_step4_pct": 55.12577698316157,
+    "gradient_violation_step1_fraction": 0.0000018188539419858256,
+    "gradient_violation_step4_fraction": 0.000008686831920782801,
+    "worstJod": 10
+  },
+  {
+    "c": "C8_8_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.983311108180455,
+    "active_rms_vs_PD160_pq": 0.0012493155284953514,
+    "gradient_recovery_step1_pct": 58.04824358051666,
+    "gradient_recovery_step4_pct": 55.03175799426077,
+    "gradient_violation_step1_fraction": 0.003860331926584817,
+    "gradient_violation_step4_fraction": 0.018700783558385486,
+    "worstJod": 9.950918197631836
+  },
+  {
+    "c": "C8_8_All",
+    "n": 14,
+    "jod_vs_PD160": 9.986269065311976,
+    "active_rms_vs_PD160_pq": 0.0011816067159922106,
+    "gradient_recovery_step1_pct": 57.789436833039716,
+    "gradient_recovery_step4_pct": 56.202876662231816,
+    "gradient_violation_step1_fraction": 0.004884486682747074,
+    "gradient_violation_step4_fraction": 0.011927977795667111,
+    "worstJod": 9.957813262939453
+  },
+  {
+    "c": "C8_16_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.983888149261475,
+    "active_rms_vs_PD160_pq": 0.0012076486003742332,
+    "gradient_recovery_step1_pct": 58.25351740139083,
+    "gradient_recovery_step4_pct": 54.99163507190648,
+    "gradient_violation_step1_fraction": 0.003891408278177822,
+    "gradient_violation_step4_fraction": 0.018597540796882656,
+    "worstJod": 9.951308250427246
+  },
+  {
+    "c": "C8_32_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.98396669115339,
+    "active_rms_vs_PD160_pq": 0.0011905656382112633,
+    "gradient_recovery_step1_pct": 58.26004094027034,
+    "gradient_recovery_step4_pct": 54.95564913406646,
+    "gradient_violation_step1_fraction": 0.003924229887524804,
+    "gradient_violation_step4_fraction": 0.01857790693966726,
+    "worstJod": 9.951284408569336
+  },
+  {
+    "c": "C6_8_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.985082966940743,
+    "active_rms_vs_PD160_pq": 0.0012462686948108703,
+    "gradient_recovery_step1_pct": 58.06430180084248,
+    "gradient_recovery_step4_pct": 55.6464138654755,
+    "gradient_violation_step1_fraction": 0.003896736570134328,
+    "gradient_violation_step4_fraction": 0.018471305201500973,
+    "worstJod": 9.96247673034668
+  },
+  {
+    "c": "C6_16_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.987343924386161,
+    "active_rms_vs_PD160_pq": 0.0011587769618545578,
+    "gradient_recovery_step1_pct": 58.61190548151357,
+    "gradient_recovery_step4_pct": 55.57344794114658,
+    "gradient_violation_step1_fraction": 0.0038929793816796475,
+    "gradient_violation_step4_fraction": 0.01678657199719683,
+    "worstJod": 9.965693473815918
+  },
+  {
+    "c": "C4_8_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.974181583949498,
+    "active_rms_vs_PD160_pq": 0.001360419108407186,
+    "gradient_recovery_step1_pct": 57.7620626043959,
+    "gradient_recovery_step4_pct": 56.45078586475628,
+    "gradient_violation_step1_fraction": 0.00412849445539441,
+    "gradient_violation_step4_fraction": 0.027820491180806466,
+    "worstJod": 9.928706169128418
+  },
+  {
+    "c": "C4_16_Fine",
+    "n": 14,
+    "jod_vs_PD160": 9.989996092660087,
+    "active_rms_vs_PD160_pq": 0.0010938939953265602,
+    "gradient_recovery_step1_pct": 59.556793962431065,
+    "gradient_recovery_step4_pct": 56.74791123267143,
+    "gradient_violation_step1_fraction": 0.0037536662625178865,
+    "gradient_violation_step4_fraction": 0.015208335434076447,
+    "worstJod": 9.973094940185547
+  },
+  {
+    "c": "C6_8_All",
+    "n": 14,
+    "jod_vs_PD160": 9.987066950116839,
+    "active_rms_vs_PD160_pq": 0.0011852875043290403,
+    "gradient_recovery_step1_pct": 57.69224516328626,
+    "gradient_recovery_step4_pct": 56.71651143647126,
+    "gradient_violation_step1_fraction": 0.004901191350209759,
+    "gradient_violation_step4_fraction": 0.011877065098707723,
+    "worstJod": 9.965280532836914
+  },
+  {
+    "c": "C4_8_All",
+    "n": 14,
+    "jod_vs_PD160": 9.977711745670863,
+    "active_rms_vs_PD160_pq": 0.0012904539894872586,
+    "gradient_recovery_step1_pct": 57.17825235559438,
+    "gradient_recovery_step4_pct": 57.70821285288467,
+    "gradient_violation_step1_fraction": 0.005163321941090237,
+    "gradient_violation_step4_fraction": 0.01867856940092915,
+    "worstJod": 9.938833236694336
+  },
+  {
+    "c": "C8_8_FineStrong",
+    "n": 14,
+    "jod_vs_PD160": 9.982943739209857,
+    "active_rms_vs_PD160_pq": 0.0012275255706895515,
+    "gradient_recovery_step1_pct": 59.01012367791981,
+    "gradient_recovery_step4_pct": 52.884808345209045,
+    "gradient_violation_step1_fraction": 0.0063178713292438154,
+    "gradient_violation_step4_fraction": 0.020029532737615135,
+    "worstJod": 9.950695991516113
+  },
+  {
+    "c": "C8_8_FineSoft",
+    "n": 14,
+    "jod_vs_PD160": 9.983139446803502,
+    "active_rms_vs_PD160_pq": 0.0012351371741758433,
+    "gradient_recovery_step1_pct": 59.23547614262504,
+    "gradient_recovery_step4_pct": 54.14625852218131,
+    "gradient_violation_step1_fraction": 0.0054541173685977865,
+    "gradient_violation_step4_fraction": 0.019933115850378148,
+    "worstJod": 9.950495719909668
+  },
+  {
+    "c": "C6_8_FineStrong",
+    "n": 14,
+    "jod_vs_PD160": 9.984755107334681,
+    "active_rms_vs_PD160_pq": 0.001223106660288019,
+    "gradient_recovery_step1_pct": 58.973377529423274,
+    "gradient_recovery_step4_pct": 53.41376311534118,
+    "gradient_violation_step1_fraction": 0.006290599761813073,
+    "gradient_violation_step4_fraction": 0.019755295287831997,
+    "worstJod": 9.962584495544434
+  },
+  {
+    "c": "C4_8_FineStrong",
+    "n": 14,
+    "jod_vs_PD160": 9.975043637411934,
+    "active_rms_vs_PD160_pq": 0.0013290055946788165,
+    "gradient_recovery_step1_pct": 58.59374989118513,
+    "gradient_recovery_step4_pct": 54.21411744944225,
+    "gradient_violation_step1_fraction": 0.006360654540360019,
+    "gradient_violation_step4_fraction": 0.028656622860616765,
+    "worstJod": 9.931952476501465
+  }
+]
