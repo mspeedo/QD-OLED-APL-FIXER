@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + bright-edge guard)
+    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + stronger bright-edge guard)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -1854,6 +1854,8 @@ float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ, out float brightGua
     float sumW = dot(weights, 1.0.xxxx);
     float4 guards = tex2DgatherR(SamplerHLPQ_BrightGuard, uv);
     brightGuard = sumW > 1e-6 ? saturate(dot(guards, weights) / sumW) : 0.0;
+    // Smooth confidence expansion after interpolation (no hard threshold).
+    brightGuard *= 2.0 - brightGuard;
     return sumW > 1e-6 ? dot(samples, weights) / sumW : finePQ;
 }
 
@@ -4379,8 +4381,9 @@ void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
     float bright = max(max(x, y) - centerPQ, 0.0);
     float dark = max(centerPQ - min(x, y), 0.0);
     float dominance = max(bright - dark, 0.0);
-    float confidence = smoothstep(0.25 * sigma, sigma, dominance)
-        * smoothstep(0.5 * sigma, 2.0 * sigma, bright);
+    // More sensitive bright-side detection; symmetric gradients still give zero.
+    float confidence = smoothstep(0.10 * sigma, 0.50 * sigma, dominance)
+        * smoothstep(0.25 * sigma, sigma, bright);
     brightGuard = max(brightGuard, confidence);
 }
 
