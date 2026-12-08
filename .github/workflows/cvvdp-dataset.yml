@@ -1,0 +1,85 @@
+name: X36 ColorVideoVDP dataset
+on:
+  push:
+    branches: [tools/perceptual-validation]
+    paths:
+      - 'dataset/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        scene: [cyberpunk_1, cyberpunk_4, cyberpunk_5, cyberpunk_101255, cyberpunk_090643, cyberpunk_090653, crimson_desert]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify HDRRAW input
+        env:
+          SCENE: ${{ matrix.scene }}
+        run: |
+          python - <<'PY'
+          import os, struct, pathlib
+          p=pathlib.Path('dataset')/(os.environ['SCENE']+'.hdrraw')
+          with p.open('rb') as f: header=struct.unpack('<8s4I',f.read(24))
+          assert header==(b'HDRRAW1\0',3440,1440,2,4), header
+          assert p.stat().st_size==24+3440*1440*4
+          PY
+      - run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r tools/benchmark/requirements-cvvdp.txt
+      - name: Evaluate native HDR scene
+        env:
+          SCENE: ${{ matrix.scene }}
+        run: |
+          python tools/benchmark/sweep_cvvdp.py --device cpu --threads 2 "dataset/$SCENE.hdrraw" --out "results/$SCENE.csv"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cvvdp-${{ matrix.scene }}
+          path: results/
+          if-no-files-found: warn
+  aggregate:
+    needs: evaluate
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cvvdp-*
+          path: results
+          merge-multiple: true
+      - name: Combine scores and check coverage
+        run: |
+          python - <<'PY'
+          import pathlib,csv,json,collections
+          rows=[]
+          for p in sorted(pathlib.Path('results').glob('*.csv')):
+              with p.open(newline='') as f: rows.extend(csv.DictReader(f))
+          if not rows: raise SystemExit('No evaluation rows')
+          with open('combined.csv','w',newline='') as f:
+              w=csv.DictWriter(f,fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+          counts=collections.Counter(r['scene'] for r in rows)
+          expected={'cyberpunk_1.hdrraw','cyberpunk_4.hdrraw','cyberpunk_5.hdrraw','cyberpunk_101255.hdrraw','cyberpunk_090643.hdrraw','cyberpunk_090653.hdrraw','crimson_desert.hdrraw'}
+          complete=set(counts)==expected and all(n==14 for n in counts.values()) and len(rows)==98
+          report={'rows':len(rows),'expected_rows':98,'scene_counts':dict(counts),'complete':complete}
+          pathlib.Path('coverage.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cvvdp-combined
+          path: |
+            combined.csv
+            coverage.json
+            results/*.json
+      - name: Require complete dataset
+        run: python -c "import json; assert json.load(open('coverage.json'))['complete'], 'Incomplete evaluation'"
