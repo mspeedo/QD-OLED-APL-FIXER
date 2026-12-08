@@ -1915,7 +1915,9 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float basePQ = saturate(SampleHighlightBasePQ(pixelCoord, guidePQ));
     float detailPQ = guidePQ - basePQ;
 
-    float coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ));
+    float coarsePQ = basePQ;
+    if (HIGHLIGHT_COARSE_RECOVERY > 1e-4)
+        coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ));
     float coarseDetailPQ = basePQ - coarsePQ;
 
     // Fine and coarse bands telescope: (guide - fine) + (fine - coarse).
