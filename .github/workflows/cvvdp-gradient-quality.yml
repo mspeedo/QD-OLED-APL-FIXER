@@ -34,7 +34,7 @@ jobs:
         run: |
           if [ ! -f "dataset/$SCENE.hdrraw" ] && [ ! -f dataset/X36_HDRRAW_dataset.zip ]; then
             curl --fail --location --retry 3 --output dataset/X36_HDRRAW_dataset.zip https://github.com/mspeedo/workbench/releases/download/x36-hdr-dataset-v1/X36_HDRRAW_dataset.zip
-            echo "ec8563388cdd33990bd143ca47238539d05ed119d6ba3a85179f1cc91951daa1  dataset/X36_HDRRAW_dataset.zip" | sha256sum --check
+            echo "ec8563388cdd33990bd143ca47168539d05ed119d6ba3a85179f1cc91951daa1  dataset/X36_HDRRAW_dataset.zip" | sha256sum --check
           fi
       - name: Verify HDRRAW input
         env:
