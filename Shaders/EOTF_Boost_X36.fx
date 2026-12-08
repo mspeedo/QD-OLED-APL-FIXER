@@ -1161,11 +1161,10 @@ storage2D<float4> StorageGradCoarseData { Texture=TexGradCoarseData; };
 texture TexGradCoarseOffset { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R32F; };
 sampler SamplerGradCoarseOffset { Texture=TexGradCoarseOffset; AddressU=CLAMP; AddressV=CLAMP; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; };
 storage2D<float> StorageGradCoarseOffset { Texture=TexGradCoarseOffset; };
-// FP32 source PQ, baseline PQ, lower bound and upper bound.
-// Deliberately avoid the broken integer UAV/bitcast guide path.
-texture TexGradGuide { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RGBA32F; };
-sampler SamplerGradGuide { Texture=TexGradGuide; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
-storage2D<float4> StorageGradGuide { Texture=TexGradGuide; };
+// Native unsigned integer path: no float reinterpretation.
+texture TexGradGuide { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=R32U; };
+sampler2D<uint> SamplerGradGuide { Texture=TexGradGuide; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<uint> StorageGradGuide { Texture=TexGradGuide; };
 
 texture TexGradData { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
 sampler SamplerGradData { Texture = TexGradData; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
@@ -2016,10 +2015,14 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 float3 GradRefineSample(int2 p,float kneePQ,float peakPQ)
 {
-    float4 v=tex2Dfetch(SamplerGradGuide,p);
+    uint guideBits=tex2Dfetch(SamplerGradGuide,p);
+    float2 sb=float2(float(guideBits&32767u)*(1.0/32767.0),float(guideBits>>16)*(1.0/65535.0));
+    bool active=(guideBits&32768u)!=0u;
+    float lo=active?min(max(sb.x,kneePQ),sb.y):sb.y;
+    float hi=active?max(max(sb.x,peakPQ),sb.y):sb.y;
     float2 uv=(float2(p)+0.5)/(8.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
     float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
-    return float3(v.rg,clamp(v.r+d,v.b,v.a));
+    return float3(sb,clamp(sb.x+d,lo,hi));
 }
 float GradRefineEdge(int2 p,float3 center,float kneePQ,float peakPQ,float weight)
 {
@@ -5429,7 +5432,10 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     GradExtractTile[lane]=v;
     if(all(p<=m))
     {
-        tex2Dstore(StorageGradGuide,p,v);
+        uint sourceCode=uint(round(saturate(v.r)*32767.0));
+        uint baseCode=uint(round(saturate(v.g)*65535.0));
+        uint activeBit=(v.a>v.b)?32768u:0u;
+        tex2Dstore(StorageGradGuide,p,sourceCode|activeBit|(baseCode<<16));
     }
     barrier();
     // Disjoint 2x2, 4x4, then 8x8 reductions; edge padding above matches CPU.
