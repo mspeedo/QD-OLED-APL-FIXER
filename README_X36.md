@@ -19,7 +19,7 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
 | Sharpening Intensity | 1.0 | Adjusts normal sharpening strength from 0.0 to 2.0. |
 | Sharpening Motion Boost | 0.0 | Adds extra sharpening during camera pans to reduce perceived motion blur. Set to 0.0 to disable motion tracking. |
-| HDR Saturation (%) | 100% | Adjusts color saturation. 0% is grayscale, 100% is unchanged, and 150% is the maximum. |
+| HDR Saturation (%) | 100% | Adjusts color saturation from 50% to 150%. 100% keeps the original saturation. |
 
 ## Advanced
 
