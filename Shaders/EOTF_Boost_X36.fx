@@ -136,7 +136,7 @@
 #define MONITOR_REF_WHITE_SLIDER_MAX    1500.0
 #define MONITOR_DEFAULT_ROLLOFF_NITS    1300.0
 #define MONITOR_ROLLOFF_SLIDER_MAX      1500.0
-#define MONITOR_DEFAULT_FREEZE_APL      50.0
+#define MONITOR_DEFAULT_FREEZE_APL      8.0
 #define MONITOR_DEFAULT_GRAPH_AXIS_NITS 1300.0
 
 // Dense live 1D APL compensation table (REQUIRED when porting to another monitor).
@@ -340,146 +340,19 @@ uniform bool EnableEOTFBoost <
     UI_TOOLTIP("Enables APL-based HDR brightness compensation.")
 > = true;
 
-uniform int APLInputMode <
-    ui_type = "combo";
-    ui_items = "scRGB Normalized\0PQ Decoded Normalized\0Auto\0";
-    ui_label = "APL Input Mode";
-    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set ALLOW_SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
-> = 2;
-
-uniform float APLReferenceWhiteNits <
-    ui_type = "slider";
-    ui_min = 10.0; ui_max = MONITOR_REF_WHITE_SLIDER_MAX; ui_step = 1.0;
-    ui_label = "APL Reference White (nits)";
-    UI_TOOLTIP("Sets the luminance represented by 100% APL.")
-> = MONITOR_DEFAULT_REF_WHITE_NITS;
-
 uniform float CompensationFreezeAPLPercent <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 95.0; ui_step = 0.1;
-    ui_label = "Compensation Freeze APL %";
+    ui_label = "APL Freeze (%)";
     UI_TOOLTIP("Holds compensation at this solved APL for all higher APL values. 0 disables it.")
 > = MONITOR_DEFAULT_FREEZE_APL;
 
 uniform float MaxAPLBoostStrength <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "Global APL Boost Strength";
+    ui_label = "Boost Strength";
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
-> = 0.5;
-
-
-#if PER_APL_BOOST_STRENGTH_ENABLE
-uniform bool EnablePerAPLBoostStrength <
-    ui_label = "Enable Per-APL Boost Strength";
-    UI_TOOLTIP("Uses the per-APL strength controls instead of the global strength.")
-> = true;
-
-uniform float APLBoostStrength03 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 3% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 3% APL.")
-> = 0.4;
-
-uniform float APLBoostStrength05 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 5% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 5% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength07 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 7% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 7% APL.")
 > = 0.9;
-
-uniform float APLBoostStrength10 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 10% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 10% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength14 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 14% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 14% APL.")
-> = 0.65;
-
-uniform float APLBoostStrength18 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 18% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 18% APL.")
-> = 0.54;
-
-uniform float APLBoostStrength22 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 22% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 22% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength25 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 25% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 25% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength35 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 35% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 35% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength50 <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced Per-APL Boost Strength";
-    ui_category_closed = true;
-    ui_label = "APL 50% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 50% APL.")
-> = 0.5;
-#endif
-
-
-uniform float BoostRollOff <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = MONITOR_ROLLOFF_SLIDER_MAX; ui_step = 1.0;
-    ui_label = "Boost Roll-Off Target (nits)";
-    UI_TOOLTIP("Sets the luminance where added boost fades to zero.")
-> = MONITOR_DEFAULT_ROLLOFF_NITS;
-
-uniform float BoostRollOffShape <
-    ui_type = "slider";
-    ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
-    ui_label = "Boost Roll-Off Shape";
-    UI_TOOLTIP("Controls the roll-off knee. Lower values start later; higher values start earlier.")
-> = 1.25;
 
 // Retain the preset key: legacy numeric Off/On (0/1) maps to None/Fast.
 uniform int EnableHighlightDetailRecovery <
@@ -488,39 +361,6 @@ uniform int EnableHighlightDetailRecovery <
     ui_label = "Highlight Detail Recovery";
     UI_TOOLTIP("None disables recovery. Fast restores local highlight contrast. Quality adds multiscale recovery and bright-edge halo protection.")
 > = 1;
-
-static const int HIGHLIGHT_MODE_NONE = 0;
-static const int HIGHLIGHT_MODE_FAST = 1;
-static const int HIGHLIGHT_MODE_QUALITY = 2;
-
-// Highlight Detail Recovery tuning constants (edit here if needed).
-static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
-static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Quality fine-band strength
-static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
-static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
-static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Quality coarse-band recovery fraction
-
-
-uniform int APLMeasurementRate <
-    ui_type = "slider";
-    ui_min = 0; ui_max = 240; ui_step = 1;
-    ui_label = "APL Measurement Rate (Hz)";
-    UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
-> = 0;
-
-uniform float TransitionSpeed <
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
-    ui_label = "Boost Smoothing Time (s)";
-    UI_TOOLTIP("Exponential smoothing time constant in log-gain (stops) space on every effect frame. 0 applies the target immediately.")
-> = 0.15;
-
-uniform float TransitionFallScale <
-    ui_type = "slider";
-    ui_min = 0.1; ui_max = 2.0; ui_step = 0.05;
-    ui_label = "Drop Smoothing Scale";
-    UI_TOOLTIP("Scales Boost Smoothing Time when boost is decreasing (bright-to-dark). 1.0 = symmetric rise/fall; lower values release boost faster to prevent dark-scene flash.")
-> = 0.65;
 
 uniform bool EnableNeuralSharpen <
     ui_label = "Enable HDR Neural Sharpening";
@@ -541,18 +381,6 @@ uniform float NeuralSharpenMotionBoost <
     UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.0;
 
-// HDR neural sharpening motion-adaptation constants.
-static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
-static const float NEURAL_SHARPEN_MOTION_DECAY_MS    = 140.0;
-
-uniform bool EnableColorPreservingBoostMode <
-    ui_label = "Preserve Color by Reducing Boost";
-    UI_TOOLTIP("Reduces added boost near channel limits to preserve RGB ratios.")
-> = false;
-
-// Soft-limiter knee fraction for Preserve Color by Reducing Boost (0.0 - 1.0).
-static const float COLOR_PRESERVING_BOOST_KNEE = 0.85;
-
 uniform int HDRSaturationPercent <
     ui_type = "slider";
     ui_label = "HDR Saturation (%)";
@@ -560,22 +388,211 @@ uniform int HDRSaturationPercent <
     UI_TOOLTIP("Preserves signal luminance. 100% keeps the original color. Increases taper near channel limits.")
 > = 100;
 
+// Less frequently used settings.
+uniform int APLInputMode <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "combo";
+    ui_items = "scRGB Normalized\0PQ Decoded Normalized\0Auto\0";
+    ui_label = "APL Input Mode";
+    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set ALLOW_SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
+> = 2;
+
+uniform float APLReferenceWhiteNits <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 10.0; ui_max = MONITOR_REF_WHITE_SLIDER_MAX; ui_step = 1.0;
+    ui_label = "APL Reference White (nits)";
+    UI_TOOLTIP("Sets the luminance represented by 100% APL.")
+> = MONITOR_DEFAULT_REF_WHITE_NITS;
+
+uniform float BoostRollOff <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = MONITOR_ROLLOFF_SLIDER_MAX; ui_step = 1.0;
+    ui_label = "Boost Roll-Off Target (nits)";
+    UI_TOOLTIP("Sets the luminance where added boost fades to zero.")
+> = MONITOR_DEFAULT_ROLLOFF_NITS;
+
+uniform float BoostRollOffShape <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
+    ui_label = "Boost Roll-Off Shape";
+    UI_TOOLTIP("Controls the roll-off knee. Lower values start later; higher values start earlier.")
+> = 1.25;
+
+uniform int APLMeasurementRate <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0; ui_max = 240; ui_step = 1;
+    ui_label = "APL Measurement Rate (Hz)";
+    UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
+> = 0;
+
+uniform float TransitionSpeed <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_label = "Boost Smoothing Time (s)";
+    UI_TOOLTIP("Exponential smoothing time constant in log-gain (stops) space on every effect frame. 0 applies the target immediately.")
+> = 0.15;
+
+uniform float TransitionFallScale <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.1; ui_max = 2.0; ui_step = 0.05;
+    ui_label = "Drop Smoothing Scale";
+    UI_TOOLTIP("Scales Boost Smoothing Time when boost is decreasing (bright-to-dark). 1.0 = symmetric rise/fall; lower values release boost faster to prevent dark-scene flash.")
+> = 0.65;
+
+uniform bool EnableColorPreservingBoostMode <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Preserve Color by Reducing Boost";
+    UI_TOOLTIP("Reduces added boost near channel limits to preserve RGB ratios.")
+> = false;
+
 uniform float SIGNAL_REFERENCE_NITS <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 1.0; ui_max = 200.0; ui_step = 1.0;
     ui_label = "scRGB Signal Reference (nits)";
     UI_TOOLTIP("Sets the nits represented by scRGB value 1.0.")
 > = 80.0;
 
+uniform bool ShowOSD <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Show APL Stats";
+    UI_TOOLTIP("Shows raw APL, solved APL, Max Raw Nits, and input mode. Max tracking runs only while visible.")
+> = false;
+
+uniform float OSDBrightness <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.01; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "OSD Brightness";
+    UI_TOOLTIP("Sets OSD and graph brightness.")
+> = 0.5;
+
+#if PER_APL_BOOST_STRENGTH_ENABLE
+uniform bool EnablePerAPLBoostStrength <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Enable Per-APL Boost Strength";
+    UI_TOOLTIP("Uses the per-APL strength controls instead of the global strength.")
+> = true;
+
+uniform float APLBoostStrength03 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 3% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 3% APL.")
+> = 0.4;
+
+uniform float APLBoostStrength05 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 5% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 5% APL.")
+> = 0.8;
+
+uniform float APLBoostStrength07 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 7% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 7% APL.")
+> = 0.9;
+
+uniform float APLBoostStrength10 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 10% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 10% APL.")
+> = 0.8;
+
+uniform float APLBoostStrength14 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 14% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 14% APL.")
+> = 0.65;
+
+uniform float APLBoostStrength18 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 18% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 18% APL.")
+> = 0.54;
+
+uniform float APLBoostStrength22 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 22% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 22% APL.")
+> = 0.5;
+
+uniform float APLBoostStrength25 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 25% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 25% APL.")
+> = 0.5;
+
+uniform float APLBoostStrength35 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 35% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 35% APL.")
+> = 0.5;
+
+uniform float APLBoostStrength50 <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "APL 50% Boost Strength";
+    UI_TOOLTIP("Sets boost strength at 50% APL.")
+> = 0.5;
+#endif
 
 #if PQHDRLUT_ENABLE
 uniform bool EnablePQHDRLUT <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Enable PQ HDR LUT";
     UI_TOOLTIP("Applies PQHDRLUT.cube after boost, or directly when boost is disabled.")
 > = true;
 
 uniform int PQHDRLUTInputColorSpace <
-    ui_category = "Optional HDR LUT Calibration";
+    ui_category = "Advanced";
     ui_category_closed = true;
     ui_type = "combo";
     ui_items = "Auto\0HDR10 PQ / Rec.2020\0scRGB / linear Rec.709\0";
@@ -584,37 +601,31 @@ uniform int PQHDRLUTInputColorSpace <
 > = 0;
 #endif
 
-uniform bool ShowOSD <
-    ui_label = "Show APL Stats";
-    UI_TOOLTIP("Shows raw APL, solved APL, Max Raw Nits, and input mode. Max tracking runs only while visible.")
-> = false;
-
-uniform float OSDBrightness <
-    ui_type = "slider";
-    ui_min = 0.01; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "OSD Brightness";
-    UI_TOOLTIP("Sets OSD and graph brightness.")
-> = 0.5;
-
-uniform uint MeasurementClockMs < source = "timer"; >;
-
 #if ENABLE_APL_GRAPH
 uniform bool ShowAPLGraph <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Show APL EOTF Debug Graph";
     UI_TOOLTIP("Shows identity, measured, remapped, predicted-output, and optional BT.2390 reference curves.")
 > = true;
 
 uniform bool GraphShowBT2390Reference <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Graph Show BT.2390-Style Reference";
     UI_TOOLTIP("Shows the BT.2390-style reference curve.")
 > = false;
 
 uniform bool GraphUseFullFieldWindowProjection <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Graph Use Window Projection";
     UI_TOOLTIP("Uses measured window data instead of the fixed-APL graph.")
 > = true;
 
 uniform int GraphProjectionWindowSize <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "combo";
     ui_items = "100% Window\0 50% Window\0 25% Window\0 15% Window\0 10% Window\0";
     ui_label = "Graph Projection Window Size";
@@ -622,6 +633,8 @@ uniform int GraphProjectionWindowSize <
 > = 0;
 
 uniform float GraphAPLIndex <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.0; ui_max = 50.0; ui_step = 0.01;
     ui_label = "Graph APL (%)";
@@ -629,6 +642,8 @@ uniform float GraphAPLIndex <
 > = 50.0;
 
 uniform float GraphInputSignalLimitNits <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.0; ui_max = 4000.0; ui_step = 1.0;
     ui_label = "Graph Input Signal Limit (nits)";
@@ -636,6 +651,8 @@ uniform float GraphInputSignalLimitNits <
 > = 0.0;
 
 uniform float GraphAxisMaxNits <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 100.0; ui_max = 10000.0; ui_step = 1.0;
     ui_label = "Graph Axis Max (nits)";
@@ -643,6 +660,8 @@ uniform float GraphAxisMaxNits <
 > = MONITOR_DEFAULT_GRAPH_AXIS_NITS;
 
 uniform float GraphOpacity <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.05; ui_max = 1.0; ui_step = 0.01;
     ui_label = "Graph Opacity";
@@ -650,10 +669,32 @@ uniform float GraphOpacity <
 > = 0.5;
 
 uniform bool GraphUsePQSpace <
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Graph PQ-Encoded Axes";
     UI_TOOLTIP("Uses PQ spacing on the graph axes while labels remain in nits.")
 > = true;
 #endif
+
+uniform uint MeasurementClockMs < source = "timer"; >;
+
+static const int HIGHLIGHT_MODE_NONE = 0;
+static const int HIGHLIGHT_MODE_FAST = 1;
+static const int HIGHLIGHT_MODE_QUALITY = 2;
+
+// Highlight Detail Recovery tuning constants (edit here if needed).
+static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
+static const float HIGHLIGHT_DETAIL_RECOVERY   = 1.00;  // Quality fine-band strength
+static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
+static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
+static const float HIGHLIGHT_COARSE_RECOVERY = 0.50; // Quality coarse-band recovery fraction
+
+// HDR neural sharpening motion-adaptation constants.
+static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
+static const float NEURAL_SHARPEN_MOTION_DECAY_MS    = 140.0;
+
+// Soft-limiter knee fraction for Preserve Color by Reducing Boost (0.0 - 1.0).
+static const float COLOR_PRESERVING_BOOST_KNEE = 0.85;
 
 
 // ============================================================================
