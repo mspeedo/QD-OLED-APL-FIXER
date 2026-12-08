@@ -386,7 +386,7 @@ uniform int HDRSaturationPercent <
     ui_spacing = 2;
     ui_type = "slider";
     ui_label = "HDR Saturation (%)";
-    ui_min = 0; ui_max = 150; ui_step = 1;
+    ui_min = 50; ui_max = 150; ui_step = 1;
     UI_TOOLTIP("Preserves signal luminance. 100% keeps the original color. Increases taper near channel limits.")
 > = 100;
 
