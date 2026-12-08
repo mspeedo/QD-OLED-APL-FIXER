@@ -361,7 +361,7 @@ uniform float MaxAPLBoostStrength <
 // Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0Gradient Coarse4 Prototype\0Enhanced\0Standard\0";
+    ui_items = "Off\0Gradient Coarse4 Refined\0Enhanced\0Standard\0";
     ui_label = "Highlight Detail Recovery";
     UI_TOOLTIP("Off disables recovery. Standard restores local highlight contrast. Enhanced adds multiscale recovery and bright-edge halo protection.")
 > = 1;
@@ -1990,6 +1990,39 @@ bool IsHighlightDetailActive(float4 boostParams)
         && (boostParams.g > 0.0);
 }
 
+
+float3 GradRefineSample(int2 p,float kneePQ,float peakPQ)
+{
+    float2 sb=tex2Dfetch(SamplerGradPacked,p).rg;
+    bool active=sb.y>sb.x && sb.y>kneePQ;
+    float lo=active?min(max(sb.x,kneePQ),sb.y):sb.y;
+    float hi=active?max(max(sb.x,peakPQ),sb.y):sb.y;
+    float2 uv=(float2(p)+0.5)/(4.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
+    float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
+    return float3(sb,clamp(sb.x+d,lo,hi));
+}
+float GradRefineEdge(int2 p,float3 center,float kneePQ,float peakPQ,float weight)
+{
+    if(any(p<int2(0,0)) || any(p>=int2(BUFFER_WIDTH,BUFFER_HEIGHT))) return 0.0;
+    float3 d=GradRefineSample(p,kneePQ,peakPQ)-center;
+    float lower=min(min(d.x,d.y),0.0);
+    float upper=max(max(d.x,d.y),0.0);
+    return weight*(d.z-d.x)+(d.z-clamp(d.z,lower,upper));
+}
+float GradRefineOnce(int2 p,float source,float baseline,float x,float kneePQ,float peakPQ,float lo,float hi)
+{
+    float3 c=float3(source,baseline,x);
+    float sum=GradRefineEdge(p+int2(1,0),c,kneePQ,peakPQ,1.0)
+             +GradRefineEdge(p-int2(1,0),c,kneePQ,peakPQ,1.0)
+             +GradRefineEdge(p+int2(0,1),c,kneePQ,peakPQ,1.0)
+             +GradRefineEdge(p-int2(0,1),c,kneePQ,peakPQ,1.0)
+             +GradRefineEdge(p+int2(4,0),c,kneePQ,peakPQ,0.25)
+             +GradRefineEdge(p-int2(4,0),c,kneePQ,peakPQ,0.25)
+             +GradRefineEdge(p+int2(0,4),c,kneePQ,peakPQ,0.25)
+             +GradRefineEdge(p-int2(0,4),c,kneePQ,peakPQ,0.25);
+    return clamp(x+0.24*(sum-0.08*(x-baseline)),lo,hi);
+}
+
 // Two-scale derivative-based recovery with original luminance bounds.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
@@ -2029,7 +2062,9 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         float hi=max(max(orig,peakPQ),rolledOffPQ);
         float2 uv=(float2(pixelCoord)+0.5)/(4.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
         float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
-        return max(PQToLinearScalar(clamp(orig+d,lo,hi))*10000.0,safeInputLumaNits);
+        float x=clamp(orig+d,lo,hi);
+        x=GradRefineOnce(pixelCoord,orig,rolledOffPQ,x,kneePQ,peakPQ,lo,hi);
+        return max(PQToLinearScalar(x)*10000.0,safeInputLumaNits);
     }
 
     if (!IsHighlightDetailActive(boostParams))
@@ -5373,6 +5408,7 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     float4 v=GradSampleData(min(p,m),bp);
     uint lane=tid.y*16+tid.x;
     GradExtractTile[lane]=v;
+    if(all(p<=m)) tex2Dstore(StorageGradPacked,p,v.rg);
     barrier();
     if(lane<16)
     {
