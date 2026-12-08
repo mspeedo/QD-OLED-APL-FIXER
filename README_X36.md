@@ -19,7 +19,7 @@ Leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrate
 | Global APL Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
 | Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
 | Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
-| Enable Highlight Detail Recovery | On | Preserves fine detail and local contrast in bright highlights affected by boost roll-off. |
+| Highlight Detail Recovery | Fast | None: disables recovery. Fast: original single-scale recovery. Quality: multiscale recovery with bright-edge halo protection. |
 | APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
 | Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
 | Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
