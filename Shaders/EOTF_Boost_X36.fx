@@ -64,11 +64,6 @@
 #define TexMGEdgeA X36_TEXTURE_JOIN(X36_TexMGEdgeA_, __FILE_NAME_HASH__)
 #define TexMGEdgeB X36_TEXTURE_JOIN(X36_TexMGEdgeB_, __FILE_NAME_HASH__)
 #define TexMGLinear X36_TEXTURE_JOIN(X36_TexMGLinear_, __FILE_NAME_HASH__)
-#define TexGradData X36_TEXTURE_JOIN(X36_TexGradData_, __FILE_NAME_HASH__)
-#define TexGradStateA X36_TEXTURE_JOIN(X36_TexGradStateA_, __FILE_NAME_HASH__)
-#define TexGradStateB X36_TEXTURE_JOIN(X36_TexGradStateB_, __FILE_NAME_HASH__)
-#define TexGradDualA X36_TEXTURE_JOIN(X36_TexGradDualA_, __FILE_NAME_HASH__)
-#define TexGradDualB X36_TEXTURE_JOIN(X36_TexGradDualB_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -368,7 +363,7 @@ uniform float MaxAPLBoostStrength <
 // Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0Standard\0Gradient Anchored 160\0Gradient Optimized\0";
+    ui_items = "Off\0Gradient Optimized\0Enhanced\0Standard\0";
     ui_label = "Highlight Detail Recovery";
     UI_TOOLTIP("Compare Standard, the original 160-iteration gradient reference, and the optimized coarse gradient solver.")
 > = 1;
@@ -726,10 +721,9 @@ uniform bool GraphUsePQSpace <
 uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
-static const int HIGHLIGHT_MODE_FAST = 1;
-static const int HIGHLIGHT_MODE_QUALITY = 4;
-static const int HIGHLIGHT_MODE_ANCHORED = 2;
-static const int HIGHLIGHT_MODE_GRADIENT = 3;
+static const int HIGHLIGHT_MODE_FAST = 3;
+static const int HIGHLIGHT_MODE_QUALITY = 2;
+static const int HIGHLIGHT_MODE_GRADIENT = 1;
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
@@ -1181,21 +1175,6 @@ texture TexMGLinear { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format
 sampler SamplerMGLinear { Texture=TexMGLinear; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float> StorageMGLinear { Texture=TexMGLinear; };
 sampler SamplerMGOutput { Texture=TexMGStateA; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
-
-texture TexGradData { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
-sampler SamplerGradData { Texture = TexGradData; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
-
-texture TexGradStateA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
-sampler SamplerGradStateA { Texture = TexGradStateA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
-
-texture TexGradStateB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
-sampler SamplerGradStateB { Texture = TexGradStateB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
-
-texture TexGradDualA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
-sampler SamplerGradDualA { Texture = TexGradDualA; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
-
-texture TexGradDualB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA32F; };
-sampler SamplerGradDualB { Texture = TexGradDualB; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -2057,9 +2036,6 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float slope = pow(oneMinusU, max(shoulderPower - 1.0, 0.0));
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
-
-    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_ANCHORED && boostParams.r > 1.000001 && BoostRollOff > 0.0)
-        return max(PQToLinearScalar(tex2Dfetch(SamplerGradStateA, pixelCoord).r) * 10000.0, safeInputLumaNits);
 
     if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
@@ -4952,7 +4928,7 @@ void VS_MainPass(
 
     float effectiveSharpenIntensity = 0.0;
 #if HDR_PIPELINE_COMPILED
-    if (shaderActive && EnableNeuralSharpen && !(boostActive && (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT || EnableHighlightDetailRecovery == HIGHLIGHT_MODE_ANCHORED)))
+    if (shaderActive && EnableNeuralSharpen && !(boostActive && EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT))
     {
         effectiveSharpenIntensity = NeuralSharpenIntensity;
         if (NeuralSharpenMotionBoost > 0.0001)
@@ -5681,146 +5657,6 @@ void CS_MGUpdateBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 }
 #endif
 
-#if HDR_PIPELINE_COMPILED
-// Full-frame float32 primal-dual reference. 160 iterations, two passes each.
-// Every frame starts from the actual current X36 boost baseline. No temporal reuse.
-bool GradAnchoredEnabled()
-{
-    return IsEOTFBoostActive() && EnableHighlightDetailRecovery == HIGHLIGHT_MODE_ANCHORED
-        && BoostRollOff > 0.0;
-}
-void VS_Gradient(in uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0)
-{
-    uv = float2(id == 2 ? 2.0 : 0.0, id == 1 ? 2.0 : 0.0);
-    pos = GradAnchoredEnabled() ? float4(uv * float2(2.0,-2.0) + float2(-1.0,1.0),0.0,1.0)
-                        : float4(-2.0,-2.0,0.0,1.0);
-}
-void PS_GradInit(float4 pos : SV_Position, float2 uv : TEXCOORD0,
-                out float4 data : SV_Target0, out float4 state : SV_Target1, out float4 dual : SV_Target2)
-{
-    int2 p = int2(pos.xy);
-    float3 color = tex2Dfetch(SamplerBackBufferPoint,p).rgb;
-    float y = ResolveEffectiveAPLInputMode() == APL_MODE_PQ
-        ? max(GetLuma2020(PQFrameLUT_ToNits(saturate(color))),0.0)
-        : max(GetLuma709(color)*SIGNAL_REFERENCE_NITS,0.0);
-    float4 bp = tex2Dfetch(SamplerBoostParams,int2(0,0));
-    float source = NitsToPQ(y);
-    float knee = saturate(bp.b);
-    float rangePQ = bp.g;
-    float span = max(1.0-knee,1e-6);
-    float comp = max(bp.a,1e-6);
-    float power = max(span/comp,1.0);
-    float boosted = NitsToPQ(y * max(bp.r,0.0));
-    float kneePQ = knee*rangePQ+PQ_BLACK;
-    float peakPQ = saturate((knee+comp)*rangePQ+PQ_BLACK);
-    float u = saturate(((boosted-PQ_BLACK)/max(rangePQ,1e-6)-knee)/span);
-    float rolled = saturate((knee+comp*(1.0-pow(max(1.0-u,0.0),power)))*rangePQ+PQ_BLACK);
-    bool shoulder = bp.r>1.000001 && rangePQ>0.0 && boosted>kneePQ;
-    float baseline = shoulder ? max(rolled,source) : boosted;
-    bool active = shoulder && rolled>source;
-    float lo = active ? min(max(source,kneePQ),baseline) : baseline;
-    float hi = active ? max(max(source,peakPQ),baseline) : baseline;
-    data = float4(source,baseline,lo,hi);
-    state = float4(baseline,baseline,0.0,0.0);
-    dual = 0.0.xxxx;
-}
-int2 GradOffset(int i)
-{
-    if(i==0) return int2(0,1);
-    if(i==1) return int2(1,0);
-    if(i==2) return int2(0,4);
-    return int2(4,0);
-}
-bool GradInside(int2 p)
-{
-    return all(p >= int2(0,0)) && all(p < int2(BUFFER_WIDTH,BUFFER_HEIGHT));
-}
-float4 GradDualStepAB(int2 p)
-{
-    float4 old = tex2Dfetch(SamplerGradDualA,p);
-    float xc = tex2Dfetch(SamplerGradStateA,p).g;
-    float2 center = tex2Dfetch(SamplerGradData,p).rg;
-    float4 result = 0.0.xxxx;
-    [unroll] for(int i=0;i<4;i++)
-    {
-        int2 n = p+GradOffset(i);
-        if(GradInside(n))
-        {
-            float2 next = tex2Dfetch(SamplerGradData,n).rg;
-            float2 d = next-center;
-            float xn = tex2Dfetch(SamplerGradStateA,n).g;
-            float q = old[i]+0.24*(xn-xc);
-            float w = i<2 ? 1.0 : 0.25;
-            float prox = clamp((q+w*d.x)/(0.24+w),min(min(d.x,d.y),0.0),max(max(d.x,d.y),0.0));
-            result[i] = q-0.24*prox;
-        }
-    }
-    return result;
-}
-float4 GradDualStepBA(int2 p)
-{
-    float4 old = tex2Dfetch(SamplerGradDualB,p);
-    float xc = tex2Dfetch(SamplerGradStateB,p).g;
-    float2 center = tex2Dfetch(SamplerGradData,p).rg;
-    float4 result = 0.0.xxxx;
-    [unroll] for(int i=0;i<4;i++)
-    {
-        int2 n = p+GradOffset(i);
-        if(GradInside(n))
-        {
-            float2 next = tex2Dfetch(SamplerGradData,n).rg;
-            float2 d = next-center;
-            float xn = tex2Dfetch(SamplerGradStateB,n).g;
-            float q = old[i]+0.24*(xn-xc);
-            float w = i<2 ? 1.0 : 0.25;
-            float prox = clamp((q+w*d.x)/(0.24+w),min(min(d.x,d.y),0.0),max(max(d.x,d.y),0.0));
-            result[i] = q-0.24*prox;
-        }
-    }
-    return result;
-}
-float4 GradPrimalStepAB(int2 p)
-{
-    float4 data = tex2Dfetch(SamplerGradData,p);
-    float x = tex2Dfetch(SamplerGradStateA,p).r;
-    float4 outDual = tex2Dfetch(SamplerGradDualB,p);
-    float adj = -dot(outDual,1.0.xxxx);
-    [unroll] for(int i=0;i<4;i++)
-    {
-        int2 n = p-GradOffset(i);
-        if(GradInside(n))
-        {
-            float4 incoming = tex2Dfetch(SamplerGradDualB,n);
-            adj += incoming[i];
-        }
-    }
-    float xn = clamp((x-0.24*adj+0.24*0.08*data.g)/(1.0+0.24*0.08),data.b,data.a);
-    return float4(xn,2.0*xn-x,0.0,0.0);
-}
-float4 GradPrimalStepBA(int2 p)
-{
-    float4 data = tex2Dfetch(SamplerGradData,p);
-    float x = tex2Dfetch(SamplerGradStateB,p).r;
-    float4 outDual = tex2Dfetch(SamplerGradDualA,p);
-    float adj = -dot(outDual,1.0.xxxx);
-    [unroll] for(int i=0;i<4;i++)
-    {
-        int2 n = p-GradOffset(i);
-        if(GradInside(n))
-        {
-            float4 incoming = tex2Dfetch(SamplerGradDualA,n);
-            adj += incoming[i];
-        }
-    }
-    float xn = clamp((x-0.24*adj+0.24*0.08*data.g)/(1.0+0.24*0.08),data.b,data.a);
-    return float4(xn,2.0*xn-x,0.0,0.0);
-}
-float4 PS_GradDualAB(float4 pos : SV_Position,float2 uv : TEXCOORD0) : SV_Target { return GradDualStepAB(int2(pos.xy)); }
-float4 PS_GradDualBA(float4 pos : SV_Position,float2 uv : TEXCOORD0) : SV_Target { return GradDualStepBA(int2(pos.xy)); }
-float4 PS_GradPrimalAB(float4 pos : SV_Position,float2 uv : TEXCOORD0) : SV_Target { return GradPrimalStepAB(int2(pos.xy)); }
-float4 PS_GradPrimalBA(float4 pos : SV_Position,float2 uv : TEXCOORD0) : SV_Target { return GradPrimalStepBA(int2(pos.xy)); }
-#endif
-
 // Technique order preserves the required histogram synchronization boundaries.
 technique EOTF_Boost_1D_APL_LUT
 {
@@ -5906,327 +5742,325 @@ technique EOTF_Boost_1D_APL_LUT
     }
 
 
-    pass Gradient_Init { VertexShader = VS_Gradient; PixelShader = PS_GradInit; RenderTarget0 = TexGradData; RenderTarget1 = TexGradStateA; RenderTarget2 = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Dual_0 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_0 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_1 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_1 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_2 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_2 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_3 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_3 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_4 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_4 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_5 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_5 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_6 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_6 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_7 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_7 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_8 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_8 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_9 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_9 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_10 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_10 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_11 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_11 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_12 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_12 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_13 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_13 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_14 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_14 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_15 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_15 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_16 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_16 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_17 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_17 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_18 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_18 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_19 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_19 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_20 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_20 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_21 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_21 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_22 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_22 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_23 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_23 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_24 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_24 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_25 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_25 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_26 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_26 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_27 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_27 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_28 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_28 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_29 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_29 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_30 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_30 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_31 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_31 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_32 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_32 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_33 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_33 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_34 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_34 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_35 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_35 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_36 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_36 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_37 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_37 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_38 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_38 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_39 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_39 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_40 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_40 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_41 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_41 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_42 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_42 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_43 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_43 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_44 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_44 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_45 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_45 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_46 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_46 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_47 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_47 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_48 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_48 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_49 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_49 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_50 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_50 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_51 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_51 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_52 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_52 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_53 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_53 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_54 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_54 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_55 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_55 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_56 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_56 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_57 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_57 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_58 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_58 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_59 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_59 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_60 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_60 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_61 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_61 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_62 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_62 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_63 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_63 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_64 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_64 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_65 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_65 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_66 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_66 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_67 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_67 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_68 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_68 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_69 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_69 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_70 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_70 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_71 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_71 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_72 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_72 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_73 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_73 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_74 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_74 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_75 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_75 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_76 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_76 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_77 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_77 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_78 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_78 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_79 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_79 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_80 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_80 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_81 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_81 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_82 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_82 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_83 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_83 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_84 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_84 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_85 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_85 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_86 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_86 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_87 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_87 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_88 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_88 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_89 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_89 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_90 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_90 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_91 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_91 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_92 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_92 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_93 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_93 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_94 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_94 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_95 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_95 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_96 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_96 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_97 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_97 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_98 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_98 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_99 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_99 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_100 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_100 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_101 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_101 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_102 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_102 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_103 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_103 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_104 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_104 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_105 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_105 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_106 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_106 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_107 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_107 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_108 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_108 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_109 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_109 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_110 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_110 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_111 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_111 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_112 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_112 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_113 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_113 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_114 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_114 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_115 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_115 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_116 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_116 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_117 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_117 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_118 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_118 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_119 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_119 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_120 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_120 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_121 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_121 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_122 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_122 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_123 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_123 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_124 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_124 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_125 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_125 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_126 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_126 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_127 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_127 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_128 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_128 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_129 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_129 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_130 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_130 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_131 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_131 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_132 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_132 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_133 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_133 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_134 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_134 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_135 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_135 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_136 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_136 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_137 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_137 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_138 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_138 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_139 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_139 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_140 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_140 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_141 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_141 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_142 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_142 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_143 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_143 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_144 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_144 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_145 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_145 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_146 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_146 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_147 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_147 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_148 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_148 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_149 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_149 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_150 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_150 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_151 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_151 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_152 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_152 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_153 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_153 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_154 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_154 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_155 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_155 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_156 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_156 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_157 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_157 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
-    pass Gradient_Dual_158 { VertexShader = VS_Gradient; PixelShader = PS_GradDualAB; RenderTarget = TexGradDualB; ClearRenderTargets = false; }
-    pass Gradient_Primal_158 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalAB; RenderTarget = TexGradStateB; ClearRenderTargets = false; }
-    pass Gradient_Dual_159 { VertexShader = VS_Gradient; PixelShader = PS_GradDualBA; RenderTarget = TexGradDualA; ClearRenderTargets = false; }
-    pass Gradient_Primal_159 { VertexShader = VS_Gradient; PixelShader = PS_GradPrimalBA; RenderTarget = TexGradStateA; ClearRenderTargets = false; }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     pass Gradient_CoarseExtract { ComputeShader=CS_GradCoarseExtract<16,16,1>; DispatchSizeX=(BUFFER_WIDTH+15)/16; DispatchSizeY=(BUFFER_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalInit { ComputeShader=CS_MGInit<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalLinear_0 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
