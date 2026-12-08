@@ -2013,11 +2013,7 @@ float GradRefineOnce(int2 p,float source,float baseline,float x,float kneePQ,flo
     float sum=GradRefineEdge(p+int2(1,0),c,kneePQ,peakPQ,1.0)
              +GradRefineEdge(p-int2(1,0),c,kneePQ,peakPQ,1.0)
              +GradRefineEdge(p+int2(0,1),c,kneePQ,peakPQ,1.0)
-             +GradRefineEdge(p-int2(0,1),c,kneePQ,peakPQ,1.0)
-             +GradRefineEdge(p+int2(4,0),c,kneePQ,peakPQ,0.25)
-             +GradRefineEdge(p-int2(4,0),c,kneePQ,peakPQ,0.25)
-             +GradRefineEdge(p+int2(0,4),c,kneePQ,peakPQ,0.25)
-             +GradRefineEdge(p-int2(0,4),c,kneePQ,peakPQ,0.25);
+             +GradRefineEdge(p-int2(0,1),c,kneePQ,peakPQ,1.0);
     return clamp(x+0.24*(sum-0.08*(x-baseline)),lo,hi);
 }
 
