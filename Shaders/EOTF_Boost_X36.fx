@@ -1155,9 +1155,9 @@ storage2D<float> StorageGradCoarseOffset { Texture=TexGradCoarseOffset; };
 texture TexGradCoarseState { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
 sampler SamplerGradCoarseState { Texture=TexGradCoarseState; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
 storage2D<float4> StorageGradCoarseState { Texture=TexGradCoarseState; };
-texture TexGradPacked { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RG32F; };
+texture TexGradPacked { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RGBA32F; };
 sampler SamplerGradPacked { Texture=TexGradPacked; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
-storage2D<float2> StorageGradPacked { Texture=TexGradPacked; };
+storage2D<float4> StorageGradPacked { Texture=TexGradPacked; };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -5408,7 +5408,7 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     float4 v=GradSampleData(min(p,m),bp);
     uint lane=tid.y*16+tid.x;
     GradExtractTile[lane]=v;
-    if(all(p<=m)) tex2Dstore(StorageGradPacked,p,v.rg);
+    if(all(p<=m)) tex2Dstore(StorageGradPacked,p,float4(v.rg,0.0,0.0));
     barrier();
     if(lane<16)
     {
