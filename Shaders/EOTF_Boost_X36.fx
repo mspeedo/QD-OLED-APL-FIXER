@@ -363,6 +363,7 @@ uniform int EnableHighlightDetailRecovery <
 > = 1;
 
 uniform bool EnableNeuralSharpen <
+    ui_spacing = 2;
     ui_label = "Enable HDR Neural Sharpening";
     UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening")
 > = false;
@@ -382,6 +383,7 @@ uniform float NeuralSharpenMotionBoost <
 > = 0.0;
 
 uniform int HDRSaturationPercent <
+    ui_spacing = 2;
     ui_type = "slider";
     ui_label = "HDR Saturation (%)";
     ui_min = 0; ui_max = 150; ui_step = 1;
