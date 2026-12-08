@@ -1990,9 +1990,9 @@ bool IsHighlightDetailActive(float4 boostParams)
 
 float3 GradRefineSample(int2 p,float kneePQ,float peakPQ)
 {
-    uint packed=asuint(tex2Dfetch(SamplerGradPacked,p));
-    float2 sb=float2(float(packed&65535u),float(packed>>16))*(1.0/65535.0);
-    bool active=sb.y>sb.x && sb.y>kneePQ;
+    uint gradCodes=asuint(tex2Dfetch(SamplerGradPacked,p));
+    float2 sb=float2(float(gradCodes&32767u)*(1.0/32767.0),float(gradCodes>>16)*(1.0/65535.0));
+    bool active=(gradCodes&32768u)!=0u;
     float lo=active?min(max(sb.x,kneePQ),sb.y):sb.y;
     float hi=active?max(max(sb.x,peakPQ),sb.y):sb.y;
     float2 uv=(float2(p)+0.5)/(8.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
@@ -5408,8 +5408,10 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     GradExtractTile[lane]=v;
     if(all(p<=m))
     {
-        uint2 codes=uint2(round(saturate(v.rg)*65535.0));
-        tex2Dstore(StorageGradPacked,p,asint(codes.x|(codes.y<<16)));
+        uint sourceCode=uint(round(saturate(v.r)*32767.0));
+        uint baseCode=uint(round(saturate(v.g)*65535.0));
+        uint activeBit=(v.a>v.b)?32768u:0u;
+        tex2Dstore(StorageGradPacked,p,asint(sourceCode|activeBit|(baseCode<<16)));
     }
     barrier();
     // Disjoint 2x2, 4x4, then 8x8 reductions; edge padding above matches CPU.
