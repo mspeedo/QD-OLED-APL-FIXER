@@ -1153,9 +1153,9 @@ storage2D<float> StorageHLPQ_Coarse
 };
 
 
-#define GRAD_COARSE_FACTOR 8
-#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH+7)/8)
-#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT+7)/8)
+#define GRAD_COARSE_FACTOR 4
+#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH+3)/4)
+#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT+3)/4)
 texture TexGradCoarseData { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
 sampler SamplerGradCoarseData { Texture=TexGradCoarseData; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
 storage2D<float4> StorageGradCoarseData { Texture=TexGradCoarseData; };
@@ -2024,7 +2024,7 @@ float3 GradRefineSample(int2 p,float kneePQ,float peakPQ)
     bool active=(guideBits&32768u)!=0u;
     float lo=active?min(max(sb.x,kneePQ),sb.y):sb.y;
     float hi=active?max(max(sb.x,peakPQ),sb.y):sb.y;
-    float2 uv=(float2(p)+0.5)/(8.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
+    float2 uv=(float2(p)+0.5)/(4.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
     float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
     return float3(sb,clamp(sb.x+d,lo,hi));
 }
@@ -2086,7 +2086,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         float peakPQ=saturate((kneeStart+compressionSpan)*pqRange+PQ_BLACK);
         float lo=min(max(orig,kneePQ),rolledOffPQ);
         float hi=max(max(orig,peakPQ),rolledOffPQ);
-        float2 uv=(float2(pixelCoord)+0.5)/(8.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
+        float2 uv=(float2(pixelCoord)+0.5)/(4.0*float2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT));
         float d=tex2Dlod(SamplerGradCoarseOffset,float4(uv,0.0,0.0)).r;
         float x=clamp(orig+d,lo,hi);
         x=GradRefineOnce(pixelCoord,orig,rolledOffPQ,x,kneePQ,peakPQ,lo,hi);
@@ -5442,22 +5442,19 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         tex2Dstore(StorageGradGuide,p,sourceCode|activeBit|(baseCode<<16));
     }
     barrier();
-    // Disjoint 2x2, 4x4, then 8x8 reductions; edge padding above matches CPU.
+    // Exact 4x4 mean, disjoint 2x2 then 4x4 reduction.
     if((tid.x%2)==0 && (tid.y%2)==0)
         GradExtractTile[lane]=(GradExtractTile[lane]+GradExtractTile[lane+1]+GradExtractTile[lane+16]+GradExtractTile[lane+17])*0.25;
     barrier();
     if((tid.x%4)==0 && (tid.y%4)==0)
-        GradExtractTile[lane]=(GradExtractTile[lane]+GradExtractTile[lane+2]+GradExtractTile[lane+32]+GradExtractTile[lane+34])*0.25;
-    barrier();
-    if((tid.x%8)==0 && (tid.y%8)==0)
     {
-        int2 cp=int2(gid.xy)*2+int2(tid.xy)/8;
+        int2 cp=int2(gid.xy)*4+int2(tid.xy)/4;
         if(GradCoarseInside(cp))
-            tex2Dstore(StorageGradCoarseData,cp,(GradExtractTile[lane]+GradExtractTile[lane+4]+GradExtractTile[lane+64]+GradExtractTile[lane+68])*0.25);
+            tex2Dstore(StorageGradCoarseData,cp,(GradExtractTile[lane]+GradExtractTile[lane+2]+GradExtractTile[lane+32]+GradExtractTile[lane+34])*0.25);
     }
 }
 // 16x16 core, 8-cell halo, one batch of 8 steps. 32 KiB shared data.
-// Eighth-grid objective, accelerated tau=4 sigma=.0289.
+// Quarter-grid objective, accelerated tau=2 sigma=.0578.
 groupshared float4 GradCD[1024];
 groupshared float2 GradCX[1024];
 groupshared float2 GradCQ[1024];
@@ -5466,8 +5463,8 @@ float GradCoarseDual(uint i,uint j,float old)
     float2 d=GradCD[j].rg-GradCD[i].rg;
     float low=min(min(d.x,d.y),0.0)-d.x;
     float high=max(max(d.x,d.y),0.0)-d.x;
-    float q=old+0.0289*(GradCX[j].y-GradCX[i].y);
-    return q-0.0289*clamp(q/(0.0289+5.0/64.0),low,high);
+    float q=old+0.0578*(GradCX[j].y-GradCX[i].y);
+    return q-0.0578*clamp(q/(0.0578+5.0/16.0),low,high);
 }
 void GradCoarseIterate(int2 origin,uint lane)
 {
@@ -5496,7 +5493,7 @@ void GradCoarseIterate(int2 origin,uint lane)
                 if(i/32>0) adj+=GradCQ[i-32].y;
                 float4 v=GradCD[i];
                 float x=GradCX[i].x;
-                float xn=clamp((x-4.0*adj+4.0*0.08*(v.g-v.r))/(1.0+4.0*0.08),v.b-v.r,v.a-v.r);
+                float xn=clamp((x-2.0*adj+2.0*0.08*(v.g-v.r))/(1.0+2.0*0.08),v.b-v.r,v.a-v.r);
                 GradCX[i]=float2(xn,2.0*xn-x);
             }
         }
@@ -5523,8 +5520,8 @@ void CS_GradCoarseSolve(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         float2 q=0.0.xx;
         if(GradCoarseInside(p))
         {
-            if(i%32<31 && GradCoarseInside(p+int2(1,0))) q.x=(5.0/64.0)*(GradCX[i+1].x-GradCX[i].x);
-            if(i/32<31 && GradCoarseInside(p+int2(0,1))) q.y=(5.0/64.0)*(GradCX[i+32].x-GradCX[i].x);
+            if(i%32<31 && GradCoarseInside(p+int2(1,0))) q.x=(5.0/16.0)*(GradCX[i+1].x-GradCX[i].x);
+            if(i/32<31 && GradCoarseInside(p+int2(0,1))) q.y=(5.0/16.0)*(GradCX[i+32].x-GradCX[i].x);
         }
         GradCQ[i]=q;
     }
