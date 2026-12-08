@@ -15,7 +15,7 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 | Enable EOTF Boost | On | Compensates for HDR brightness dimming. Other features remain available when boost is disabled. |
 | APL Freeze (%) | 8% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
 | Boost Strength | 0.9 | Adjusts brightness compensation from 0 (none) to 1 (full). |
-| Highlight Detail Recovery | Fast | None: disables recovery. Fast: original single-scale recovery. Quality: multiscale recovery with bright-edge halo protection. |
+| Highlight Detail Recovery | Standard | Off: disables recovery. Standard: original single-scale recovery. Enhanced: multiscale recovery with bright-edge halo protection. |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
 | Sharpening Intensity | 1.0 | Adjusts normal sharpening strength from 0.0 to 2.0. |
 | Sharpening Motion Boost | 0.0 | Adds extra sharpening during camera pans to reduce perceived motion blur. Set to 0.0 to disable motion tracking. |
