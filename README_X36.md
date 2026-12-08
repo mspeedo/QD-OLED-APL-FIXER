@@ -6,35 +6,42 @@ This ReShade shader compensates for the X36’s HDR brightness dimming, improvin
 
 [Download the X36 shader](Shaders/EOTF_Boost_X36.fx), place it in your ReShade shader folder and enable `EOTF_Boost_1D_APL_LUT` in ReShade.
 
-Leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrated for the X36’s Peak 1300 nits mode.
+Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrated for the X36’s Peak 1300 nits mode.
 
-## Boost and color
+## Main controls
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
 | Enable EOTF Boost | On | Compensates for HDR brightness dimming. Other features remain available when boost is disabled. |
-| APL Input Mode | Auto | Automatically detects HDR10 or scRGB. Select PQ Decoded Normalized or scRGB Normalized to override detection. |
-| APL Reference White (nits) | 1300 | Sets the reference brightness for average picture level (APL). |
-| Compensation Freeze APL % | 50% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
-| Global APL Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
-| Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
-| Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
+| APL Freeze (%) | 8% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
+| Boost Strength | 0.9 | Adjusts brightness compensation from 0 (none) to 1 (full). |
 | Highlight Detail Recovery | Fast | None: disables recovery. Fast: original single-scale recovery. Quality: multiscale recovery with bright-edge halo protection. |
-| APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
-| Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
-| Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
 | Sharpening Intensity | 1.0 | Adjusts normal sharpening strength from 0.0 to 2.0. |
 | Sharpening Motion Boost | 0.0 | Adds extra sharpening during camera pans to reduce perceived motion blur. Set to 0.0 to disable motion tracking. |
-| Preserve Color by Reducing Boost | Off | Reduces boost when necessary to preserve saturated highlight colors. |
 | HDR Saturation (%) | 100% | Adjusts color saturation. 0% is grayscale, 100% is unchanged, and 150% is the maximum. |
+
+## Advanced
+
+The Advanced category is collapsed by default.
+
+| ReShade option | Default | What it does |
+| --- | --- | --- |
+| APL Input Mode | Auto | Automatically detects HDR10 or scRGB. Select PQ Decoded Normalized or scRGB Normalized to override detection. |
+| APL Reference White (nits) | 1300 | Sets the reference brightness for average picture level (APL). |
+| Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
+| Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
+| APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
+| Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
+| Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
+| Preserve Color by Reducing Boost | Off | Reduces boost when necessary to preserve saturated highlight colors. |
 | scRGB Signal Reference (nits) | 80 | Sets the reference brightness for scRGB input. |
 | Show APL Stats | Off | Displays input and estimated output APL, peak input brightness and the active input mode. |
 | OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
 
 ## Optional calibration LUT
 
-Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions. Place your Rec.2020 PQ calibration file, `PQHDRLUT.cube`, in a ReShade texture search path.
+Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the controls under **Advanced**. Place your Rec.2020 PQ calibration file, `PQHDRLUT.cube`, in a ReShade texture search path.
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
@@ -43,7 +50,7 @@ Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions. Place your Rec.
 
 ## Optional per-APL boost strength
 
-Set `PER_APL_BOOST_STRENGTH_ENABLE=1` to expose individual boost strength sliders for different scene brightness levels. **Enable Per-APL Boost Strength** defaults to **On**. Turn it off to use the global boost strength instead.
+Set `PER_APL_BOOST_STRENGTH_ENABLE=1` to expose individual boost strength sliders under **Advanced** for different scene brightness levels. **Enable Per-APL Boost Strength** defaults to **On**. Turn it off to use the global boost strength instead.
 
 | ReShade option | Default | ReShade option | Default |
 | --- | --- | --- | --- |
@@ -55,7 +62,7 @@ Set `PER_APL_BOOST_STRENGTH_ENABLE=1` to expose individual boost strength slider
 
 ## Optional EOTF debug graph
 
-Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls. These settings do not affect the image processing.
+Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls under **Advanced**. These settings do not affect the image processing.
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
@@ -84,6 +91,6 @@ Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls. These settings
 
 ## Measured PQ EOTF
 
-X36 in Peak 1300 nits mode with default shader settings and a 100% window.
+X36 in Peak 1300 nits mode with the previous default settings (boost strength 0.5, APL freeze 50%) and a 100% window.
 
 <img width="914" height="739" alt="Measured PQ EOTF tracking on the X36 with a 100% window" src="https://github.com/user-attachments/assets/250e1214-2ff3-4aea-88d1-1a9f51f97249" />
