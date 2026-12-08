@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + stronger bright-edge guard)
+    EOTF Boost v9.9.3 (experimental two-scale exact highlight recovery + directional darkening bound)
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -58,7 +58,6 @@
 #define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
 #define TexHLPQ_Coarse X36_TEXTURE_JOIN(X36_TexHLPQ_Coarse_, __FILE_NAME_HASH__)
-#define TexHLPQ_BrightGuard X36_TEXTURE_JOIN(X36_TexHLPQ_BrightGuard_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -1058,25 +1057,6 @@ storage2D<float> StorageHLPQ_Coarse
 {
     Texture = TexHLPQ_Coarse;
 };
-texture TexHLPQ_BrightGuard
-{
-    Width = APL_HL_COARSE_WIDTH;
-    Height = APL_HL_COARSE_HEIGHT;
-    Format = R16F;
-};
-sampler SamplerHLPQ_BrightGuard
-{
-    Texture = TexHLPQ_BrightGuard;
-    AddressU = CLAMP;
-    AddressV = CLAMP;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
-};
-storage2D<float> StorageHLPQ_BrightGuard
-{
-    Texture = TexHLPQ_BrightGuard;
-};
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -1839,7 +1819,7 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 
 // Joint upsampling of the coarse base, guided by the already reconstructed
 // fine base rather than the original pixel's fine texture.
-float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ, out float brightGuard)
+float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ)
 {
     float2 q = float2(pixelCoord) * 0.25;
     float2 p0 = clamp(floor(q), 0.0.xx, float2(APL_HL_COARSE_WIDTH - 1, APL_HL_COARSE_HEIGHT - 1));
@@ -1852,11 +1832,49 @@ float SampleHighlightCoarsePQ(int2 pixelCoord, float finePQ, out float brightGua
         f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
     float4 weights = bilinear * exp2(-(d * d) * (0.72134752 / (sigma * sigma)));
     float sumW = dot(weights, 1.0.xxxx);
-    float4 guards = tex2DgatherR(SamplerHLPQ_BrightGuard, uv);
-    brightGuard = sumW > 1e-6 ? saturate(dot(guards, weights) / sumW) : 0.0;
-    // Smooth confidence expansion after interpolation (no hard threshold).
-    brightGuard *= 2.0 - brightGuard;
     return sumW > 1e-6 ? dot(samples, weights) / sumW : finePQ;
+}
+
+// Directional support for a negative recovery residual. A bright neighbor
+// on one side with no comparable dark-side excursion indicates an edge,
+// while a symmetric dark texture valley has bright neighbors on both sides.
+// The ratio is scale-independent; the existing range sigma rejects noise.
+float HighlightBrightEdgePair(float a, float b, float centerPQ)
+{
+    float da = a - centerPQ;
+    float db = b - centerPQ;
+    float bright = max(max(da, db), 0.0);
+    float dark = max(-min(da, db), 0.0);
+    float total = abs(da) + abs(db);
+    float oneSided = abs(da - db) / max(total, 1e-6);
+    float dominance = saturate((bright - dark) / max(bright, 1e-6));
+    float sigma = max(0.5 * HIGHLIGHT_DETAIL_EDGE_SIGMA, 0.005);
+    float significant = smoothstep(0.1 * sigma, 0.5 * sigma, bright);
+    return saturate(oneSided * dominance * significant);
+}
+
+float HighlightBrightEdgeAtRadius(int2 p, int radius, float centerPQ)
+{
+    int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
+    int2 ox = int2(radius, 0);
+    int2 oy = int2(0, radius);
+    float left = tex2Dfetch(SamplerHLPQ_A, clamp(p - ox, int2(0, 0), maxP)).r;
+    float right = tex2Dfetch(SamplerHLPQ_A, clamp(p + ox, int2(0, 0), maxP)).r;
+    float top = tex2Dfetch(SamplerHLPQ_A, clamp(p - oy, int2(0, 0), maxP)).r;
+    float bottom = tex2Dfetch(SamplerHLPQ_A, clamp(p + oy, int2(0, 0), maxP)).r;
+    return max(HighlightBrightEdgePair(left, right, centerPQ),
+               HighlightBrightEdgePair(top, bottom, centerPQ));
+}
+
+float HighlightNegativeRecoverySupport(int2 pixelCoord, float basePQ)
+{
+    int2 p = pixelCoord / 2;
+    // Probe the fine base at the two spatial scales. Using its center value
+    // avoids classifying the original fine texture itself as a bright edge.
+    float guard = max(HighlightBrightEdgeAtRadius(p, 4, basePQ),
+                      HighlightBrightEdgeAtRadius(p, 12, basePQ));
+    float support = 1.0 - guard;
+    return support * support;
 }
 
 bool IsHighlightDetailActive(float4 boostParams)
@@ -1940,9 +1958,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float detailPQ = guidePQ - basePQ;
 
     float coarsePQ = basePQ;
-    float brightGuard = 0.0;
     if (HIGHLIGHT_COARSE_RECOVERY > 1e-4)
-        coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ, brightGuard));
+        coarsePQ = saturate(SampleHighlightCoarsePQ(pixelCoord, basePQ));
     float coarseDetailPQ = basePQ - coarsePQ;
 
     // Fine and coarse bands telescope: (guide - fine) + (fine - coarse).
@@ -1965,13 +1982,15 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     {
         float mappedCoarsePQ = MapHighlightRecoveryPQ(coarsePQ, boostParams, rolloffMeta);
         float coarseCorrection = HighlightLostContrastPQ(coarseDetailPQ, mappedBasePQ - mappedCoarsePQ);
-        // Suppress only darkening in the coarse band beside a dominant bright
-        // neighbor. Fine reconstruction and positive coarse detail are intact.
-        coarseCorrection -= min(coarseCorrection, 0.0) * brightGuard;
         correction += HIGHLIGHT_COARSE_RECOVERY * coarseEdgeWeight * coarseCorrection;
     }
     // Preserve the original recovery envelope and the original luminance floor.
     correction = clamp(correction, -0.06, 0.06);
+    // Only the combined negative correction can create a dark halo.
+    // Positive net recovery is unaffected; the guard adds no textures/passes.
+    [branch]
+    if (correction < -1e-5)
+        correction *= HighlightNegativeRecoverySupport(pixelCoord, basePQ);
     float reconstructedPQ = clamp(rolledOffPQ + correction, origPQ, ceilingPQ);
 
     // Keep recovery continuous at the knee. At least the unrecovered
@@ -4361,7 +4380,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 // Equal pair weights preserve linear ramps and reject pairs crossing a strong
 // edge. No luminance threshold or per-tile activation on this additional pass.
 void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
-    float invRange, float sigma, inout float sum, inout float sumW, inout float brightGuard)
+    float invRange, inout float sum, inout float sumW)
 {
     int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
     int2 a = p - off;
@@ -4375,16 +4394,6 @@ void HL_CoarsePair(int2 p, int2 off, float centerPQ, float spatialWeight,
     float w = spatialWeight * exp2(-d * d * invRange);
     sum += (x + y) * w;
     sumW += 2.0 * w;
-
-    // Opposed samples distinguish a dominant bright-side excursion from
-    // an ordinary symmetric gradient. Derive confidence from existing taps.
-    float bright = max(max(x, y) - centerPQ, 0.0);
-    float dark = max(centerPQ - min(x, y), 0.0);
-    float dominance = max(bright - dark, 0.0);
-    // More sensitive bright-side detection; symmetric gradients still give zero.
-    float confidence = smoothstep(0.10 * sigma, 0.50 * sigma, dominance)
-        * smoothstep(0.25 * sigma, sigma, bright);
-    brightGuard = max(brightGuard, confidence);
 }
 
 [shader("compute")]
@@ -4404,17 +4413,15 @@ void CS_HL_Coarse(uint3 dispatchID : SV_DispatchThreadID)
     float invRange = 0.72134752 / (sigma * sigma);
     float sum = centerPQ;
     float sumW = 1.0;
-    float brightGuard = 0.0;
-    HL_CoarsePair(p, int2(8, 0), centerPQ, 0.7, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(0, 8), centerPQ, 0.7, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(6, 6), centerPQ, 0.7, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(6, -6), centerPQ, 0.7, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(16, 0), centerPQ, 0.3, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(0, 16), centerPQ, 0.3, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(12, 12), centerPQ, 0.3, invRange, sigma, sum, sumW, brightGuard);
-    HL_CoarsePair(p, int2(12, -12), centerPQ, 0.3, invRange, sigma, sum, sumW, brightGuard);
+    HL_CoarsePair(p, int2(8, 0), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(0, 8), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(6, 6), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(6, -6), centerPQ, 0.7, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(16, 0), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(0, 16), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(12, 12), centerPQ, 0.3, invRange, sum, sumW);
+    HL_CoarsePair(p, int2(12, -12), centerPQ, 0.3, invRange, sum, sumW);
     tex2Dstore(StorageHLPQ_Coarse, q, sum / sumW);
-    tex2Dstore(StorageHLPQ_BrightGuard, q, brightGuard);
 }
 
 // ============================================================================
