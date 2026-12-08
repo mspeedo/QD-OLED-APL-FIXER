@@ -4257,29 +4257,31 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     }
 }
 
-groupshared uint HL_TileCol[2880];
+groupshared uint HL_TileCol[3072];
 groupshared uint HL_TileHasBright;
 groupshared float HL_SourceKneePQ_V;
 
 // Quality mode computes the same fine vertical filter over independent
 // overlapping tiles. The original R16F horizontal samples are losslessly
 // packed two per uint; the quantized fine lattice uses a second packed
-// region. No additional pass, only 256 bytes of additional shared storage.
+// region. No additional pass; 32-wide Quality tiles reduce halo overlap.
 #define HL_Q_TILE_X 32
 #define HL_Q_TILE_Y (64 + 32 + 2 * APL_HL_HALO)
-#define HL_Q_FINE_X 24
+#define HL_Q_FINE_X 32
 #define HL_Q_FINE_Y 48
 #define HL_Q_FINE_BASE (HL_Q_TILE_X * HL_Q_TILE_Y / 2)
 
-float HL_QualityH(int col, int row)
+float HL_QualityH(int col, int row, bool packed)
 {
+    if (!packed)
+        return asfloat(HL_TileCol[row * 16 + col]);
     uint word = HL_TileCol[(row >> 1) * HL_Q_TILE_X + col];
     return f16tof32((word >> ((row & 1) * 16)) & 0xFFFFu);
 }
 
-float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invRange)
+float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invRange, bool packed)
 {
-    float centerPQ = HL_QualityH(col, row);
+    float centerPQ = HL_QualityH(col, row, packed);
     if (centerPQ < vThresh)
         return centerPQ;
     float sumVal = centerPQ;
@@ -4289,12 +4291,12 @@ float HL_QualityFine(int col, int row, float vThresh, float stepHalf, float invR
     {
         int off = min(max(1, int(round(float(k) * stepHalf))), APL_HL_HALO);
         float spatialTerm = float(k * k) * 0.05888551;
-        float sPos = HL_QualityH(col, row + off);
+        float sPos = HL_QualityH(col, row + off, packed);
         float dPos = sPos - centerPQ;
         float wPos = exp2(-spatialTerm - (dPos * dPos) * invRange);
         sumVal += sPos * wPos;
         sumW += wPos;
-        float sNeg = HL_QualityH(col, row - off);
+        float sNeg = HL_QualityH(col, row - off, packed);
         float dNeg = sNeg - centerPQ;
         float wNeg = exp2(-spatialTerm - (dNeg * dNeg) * invRange);
         sumVal += sNeg * wNeg;
@@ -4312,9 +4314,7 @@ uint HL_QualityLattice(int i, int2 origin, int qHalo, float vThresh, float stepH
     int2 p = origin + int2(x * 2 - 16, y * 2 - 16);
     if (any(p < int2(0, 0)) || p.x >= APL_HL_WIDTH || p.y >= APL_HL_HEIGHT)
         return 0u;
-    // Exterior columns are even-only; interior columns retain full resolution.
-    int col = (x < 8) ? x : ((x < 16) ? 8 + (x - 8) * 2 : 24 + x - 16);
-    return f32tof16(HL_QualityFine(col, y * 2 + qHalo, vThresh, stepHalf, invRange));
+    return f32tof16(HL_QualityFine(x, y * 2 + qHalo, vThresh, stepHalf, invRange, true));
 }
 
 void HL_QualityCoarsePair(int i, int2 p, int2 off, float centerPQ, float spatialWeight,
@@ -4356,42 +4356,66 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
     int qHalo = (maxOff + 7) & ~7;
     int packedRows = (96 + 2 * qHalo) / 2;
     int2 maxP = int2(APL_HL_WIDTH - 1, APL_HL_HEIGHT - 1);
+    // Pair adjacent original 16x128 groups into two 32x64 regions.
+    // The odd final group, when present, owns the remaining narrow column.
+    int gx = int(groupID.x);
+    int groupCountX = (APL_HL_WIDTH + 15) / 16;
+    bool tail = ((groupCountX & 1) != 0 && gx == groupCountX - 1);
+    int baseX = (gx >> 1) * 32;
+    int baseY = int(groupID.y) * 128 + (tail ? 0 : (gx & 1) * 64);
     [loop]
-    for (int segment = 0; segment < 2; ++segment)
+    for (int segment = 0; segment < (tail ? 2 : 1); ++segment)
     {
-        int2 origin = int2(int(groupID.x) * 16, int(groupID.y) * 128 + segment * 64);
-        // Load 32 columns of the original horizontal R16F base, including
-        // vertical and coarse halos. Each packed word is exactly lossless.
+        int2 origin = int2(baseX, baseY + segment * 64);
+
+        // Odd columns are not needed by any coarse pair. Filter them
+        // independently in an unpacked shared tile, then recycle storage.
+        [loop]
+        for (int j = 0; j < (64 + 2 * qHalo) / 16; ++j)
+        {
+            int idx = lane + j * 256;
+            int col = idx % 16;
+            int row = idx / 16;
+            int2 pos = origin + int2(col * 2 + 1, row - qHalo);
+            HL_TileCol[idx] = asuint(tex2Dfetch(SamplerHLPQ_B, clamp(pos, int2(0, 0), maxP)).r);
+        }
+        barrier();
+        int cx = lane % 16;
+        int cy = lane / 16;
+        [loop]
+        for (int r = 0; r < 4; ++r)
+        {
+            int y = cy + r * 16;
+            int2 pos = origin + int2(cx * 2 + 1, y);
+            if (pos.x < APL_HL_WIDTH && pos.y < APL_HL_HEIGHT)
+                tex2Dstore(StorageHLPQ_A, pos, HL_QualityFine(cx, y + qHalo, vThresh, stepHalf, invRange, false));
+        }
+        barrier();
+
+        // All remaining fine/coarse work uses only even columns.
         [loop]
         for (int j = 0; j < (HL_Q_TILE_X * packedRows) / 256; ++j)
         {
             int idx = lane + j * 256;
             int col = idx % HL_Q_TILE_X;
             int row = (idx / HL_Q_TILE_X) * 2;
-            int x = (col < 8) ? col * 2 - 16 : ((col < 24) ? col - 8 : 16 + (col - 24) * 2);
-            int2 pos = origin + int2(x, row - 16 - qHalo);
+            int2 pos = origin + int2(col * 2 - 16, row - 16 - qHalo);
             float a = tex2Dfetch(SamplerHLPQ_B, clamp(pos, int2(0, 0), maxP)).r;
             float b = tex2Dfetch(SamplerHLPQ_B, clamp(pos + int2(0, 1), int2(0, 0), maxP)).r;
             HL_TileCol[idx] = f32tof16(a) | (f32tof16(b) << 16);
         }
         barrier();
-        // Each lane owns one 2x2 fine-output block. The even/even
-        // sample is already present in the coarse lattice, so evaluate
-        // the other three samples with all lanes active.
-        int cx = lane % 8;
-        int cy = lane / 8;
+        // Even columns on odd rows are the remaining independent fine outputs.
         [loop]
-        for (int k = 1; k < 4; ++k)
+        for (int r = 0; r < 2; ++r)
         {
-            int x = cx * 2 + (k & 1);
-            int y = cy * 2 + (k >> 1);
-            int2 pos = origin + int2(x, y);
+            int y = (cy + r * 16) * 2 + 1;
+            int2 pos = origin + int2(cx * 2, y);
             if (pos.x < APL_HL_WIDTH && pos.y < APL_HL_HEIGHT)
-                tex2Dstore(StorageHLPQ_A, pos, HL_QualityFine(x + 8, y + 16 + qHalo, vThresh, stepHalf, invRange));
+                tex2Dstore(StorageHLPQ_A, pos, HL_QualityFine(cx + 8, y + 16 + qHalo, vThresh, stepHalf, invRange, true));
         }
 
-        // Separate packed lattice storage allows a compact loop instead of
-        // keeping five independently evaluated fine values live in registers.
+        // Every even/even sample is evaluated once, including coarse halos.
         [loop]
         for (int word = lane; word < HL_Q_FINE_X * HL_Q_FINE_Y / 2; word += 256)
         {
@@ -4400,25 +4424,28 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
             HL_TileCol[HL_Q_FINE_BASE + word] = a | (b << 16);
         }
         barrier();
-
-        int2 p = origin + int2(cx * 2, cy * 2);
-        if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
+        [loop]
+        for (int r = 0; r < 2; ++r)
         {
-            int i = (cy + 8) * HL_Q_FINE_X + cx + 8;
-            float centerPQ = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (i >> 1)] >> ((i & 1) * 16)) & 0xFFFFu);
-            // Reuse the R16F-quantized center for the even/even fine output.
-            tex2Dstore(StorageHLPQ_A, p, centerPQ);
-            float sum = centerPQ;
-            float sumW = 1.0;
-            HL_QualityCoarsePair(i, p, int2(8, 0), centerPQ, 0.7, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(0, 8), centerPQ, 0.7, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(6, 6), centerPQ, 0.7, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(6, -6), centerPQ, 0.7, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(16, 0), centerPQ, 0.3, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(0, 16), centerPQ, 0.3, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(12, 12), centerPQ, 0.3, coarseInvRange, sum, sumW);
-            HL_QualityCoarsePair(i, p, int2(12, -12), centerPQ, 0.3, coarseInvRange, sum, sumW);
-            tex2Dstore(StorageHLPQ_Coarse, p / 2, sum / sumW);
+            int y = cy + r * 16;
+            int2 p = origin + int2(cx * 2, y * 2);
+            if (p.x < APL_HL_WIDTH && p.y < APL_HL_HEIGHT)
+            {
+                int i = (y + 8) * HL_Q_FINE_X + cx + 8;
+                float centerPQ = f16tof32((HL_TileCol[HL_Q_FINE_BASE + (i >> 1)] >> ((i & 1) * 16)) & 0xFFFFu);
+                tex2Dstore(StorageHLPQ_A, p, centerPQ);
+                float sum = centerPQ;
+                float sumW = 1.0;
+                HL_QualityCoarsePair(i, p, int2(8, 0), centerPQ, 0.7, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(0, 8), centerPQ, 0.7, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(6, 6), centerPQ, 0.7, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(6, -6), centerPQ, 0.7, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(16, 0), centerPQ, 0.3, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(0, 16), centerPQ, 0.3, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(12, 12), centerPQ, 0.3, coarseInvRange, sum, sumW);
+                HL_QualityCoarsePair(i, p, int2(12, -12), centerPQ, 0.3, coarseInvRange, sum, sumW);
+                tex2Dstore(StorageHLPQ_Coarse, p / 2, sum / sumW);
+            }
         }
         barrier();
     }
