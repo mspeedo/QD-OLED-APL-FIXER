@@ -11,6 +11,8 @@ from scipy.ndimage import gaussian_filter
 from analyze_reference import read_hdrraw, pq_encode as pq, pq_decode as nits, Y2020
 from analyze_perceptual import prepare, evaluate
 import contrast_reconstruction as recon
+import contrast_reconstruction_v2 as recon2
+RECON_NAMES=recon.NAMES+recon2.NAMES
 
 UPSTREAM = "5dc1e27af6e8d2d21616e801afcf7c77b9dd1999"
 CONFIGS = {
@@ -129,7 +131,7 @@ def self_test(args):
     assert abs(q0-10)<.05 and q1<q0, (q0,q1)
     c=cache(y,1.5,1300,1.5); target=rgb_at_pq(rgb,y,proxy(c,8))
     q2=score(model,rgb_at_pq(rgb,y,candidate(c,"Balanced",CONFIGS["Balanced"])),target)
-    print(json.dumps({"identity_jod":q0,"injected_halo_jod":q1,"balanced_proxy_jod":q2,"reconstruction":recon.self_test(cache,pq,nits)}))
+    print(json.dumps({"identity_jod":q0,"injected_halo_jod":q1,"balanced_proxy_jod":q2,"reconstruction":recon.self_test(cache,pq,nits),"reconstruction_v2":recon2.self_test(cache)}))
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("images",nargs="*",type=Path)
@@ -143,16 +145,17 @@ def main():
     p.add_argument("--rolloff",type=float,default=1300); p.add_argument("--shape",type=float,default=1.5)
     p.add_argument("--gains",nargs="+",type=float,default=[1.5,2])
     p.add_argument("--sigmas",nargs="+",type=float,default=[8,24])
-    p.add_argument("--candidates",nargs="+",choices=list(CONFIGS)+list(recon.NAMES),default=list(CONFIGS))
+    p.add_argument("--candidates",nargs="+",choices=list(CONFIGS)+list(RECON_NAMES),default=list(CONFIGS))
     p.add_argument("--self-test",action="store_true")
     args=p.parse_args()
     if args.self_test: self_test(args); return
     if not args.images: p.error("Supply native HDRRAW captures")
     if min(args.gains)<=1 or min(args.sigmas)<=0 or args.shape<=0 or not 0<args.rolloff<=10000: p.error("Invalid gain, sigma, shape or rolloff")
+    import time
     rows=[]; models={}
     args.out.parent.mkdir(parents=True,exist_ok=True)
     metadata={k:v for k,v in vars(args).items() if k not in ("images","out")}
-    metadata.update(upstream=UPSTREAM,inputs=[str(x) for x in args.images],method="fixed-gain approximate X36; chromaticity-preserving RGB; provisional display and proxy references",coefficients={n:CONFIGS[n] for n in args.candidates if n in CONFIGS}, reconstruction_candidates=[n for n in args.candidates if n in recon.NAMES])
+    metadata.update(upstream=UPSTREAM,inputs=[str(x) for x in args.images],method="fixed-gain approximate X36; chromaticity-preserving RGB; provisional display and proxy references",coefficients={n:CONFIGS[n] for n in args.candidates if n in CONFIGS}, reconstruction_candidates=[n for n in args.candidates if n in RECON_NAMES])
     args.out.with_suffix(".json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
     with args.out.open("w",newline="",encoding="utf-8") as file:
         writer=None
@@ -166,10 +169,13 @@ def main():
                 baseline=rgb_at_pq(rgb,y,c["base"]); ctx=prepare(rgb,baseline,args.rolloff)
                 targets={s:rgb_at_pq(rgb,y,proxy(c,s)) for s in args.sigmas}
                 for name in args.candidates:
-                    p_out=recon.reconstruct(c,name) if name in recon.NAMES else candidate(c,name,CONFIGS[name])
+                    started=time.perf_counter()
+                    p_out=(recon2.reconstruct(c,name) if name in recon2.NAMES else
+                           recon.reconstruct(c,name) if name in recon.NAMES else candidate(c,name,CONFIGS[name]))
+                    solve_seconds=time.perf_counter()-started
                     out=rgb_at_pq(rgb,y,p_out)
                     metrics,_,_=evaluate(ctx,out)
-                    row=dict(scene=path.name,gain=gain,candidate=name,**metrics,**recon.diagnostics(c,p_out))
+                    row=dict(scene=path.name,gain=gain,candidate=name,solve_seconds=solve_seconds,**metrics,**recon.diagnostics(c,p_out),**recon2.extra_diagnostics(c,p_out))
                     for s,target in targets.items():
                         row[f"jod_proxy_sigma{s:g}"]=score(model,out,target)
                     if writer is None:
