@@ -1,4 +1,7 @@
 name: X36 multiresolution gradient reconstruction
+concurrency:
+  group: x36-gradient-multires-${{ github.ref }}
+  cancel-in-progress: true
 on:
   push:
     branches: [tools/perceptual-validation]
@@ -55,12 +58,12 @@ jobs:
       - run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -r tools/benchmark/requirements-cvvdp.txt
       - name: Verify solver and metric on synthetic cases
-        run: python tools/benchmark/gradient_equivalence.py --device cpu --threads 2 --self-test
+        run: python tools/benchmark/gradient_multires_sweep.py --device cpu --threads 2 --self-test
       - name: Evaluate native HDR scene
         env:
           SCENE: ${{ matrix.scene }}
         run: |
-          python tools/benchmark/gradient_equivalence.py --device cpu --threads 2 --out "results/$SCENE.csv" -- "dataset/$SCENE.hdrraw"
+          python tools/benchmark/gradient_multires_sweep.py --device cpu --threads 2 --out "results/$SCENE.csv" -- "dataset/$SCENE.hdrraw"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
