@@ -409,6 +409,15 @@ uniform float APLReferenceWhiteNits <
     UI_TOOLTIP("Sets the luminance represented by 100% APL.")
 > = MONITOR_DEFAULT_REF_WHITE_NITS;
 
+uniform int APLMeasurementRate <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0; ui_max = 240; ui_step = 1;
+    ui_label = "APL Measurement Rate (Hz)";
+    UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
+> = 0;
+
 uniform float BoostRollOff <
     ui_category = "Advanced";
     ui_category_closed = true;
@@ -427,15 +436,6 @@ uniform float BoostRollOffShape <
     UI_TOOLTIP("Controls the roll-off knee. Lower values start later; higher values start earlier.")
 > = 1.25;
 
-uniform int APLMeasurementRate <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0; ui_max = 240; ui_step = 1;
-    ui_label = "APL Measurement Rate (Hz)";
-    UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
-> = 0;
-
 uniform float TransitionSpeed <
     ui_category = "Advanced";
     ui_category_closed = true;
@@ -450,16 +450,18 @@ uniform float TransitionFallScale <
     ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.1; ui_max = 2.0; ui_step = 0.05;
-    ui_label = "Drop Smoothing Scale";
+    ui_label = "Boost Drop Smoothing Scale";
     UI_TOOLTIP("Scales Boost Smoothing Time when boost is decreasing (bright-to-dark). 1.0 = symmetric rise/fall; lower values release boost faster to prevent dark-scene flash.")
 > = 0.65;
 
-uniform bool EnableColorPreservingBoostMode <
+uniform int EnableColorPreservingBoostMode <
     ui_category = "Advanced";
     ui_category_closed = true;
-    ui_label = "Preserve Color by Reducing Boost";
+    ui_type = "combo";
+    ui_items = "Disabled\0Preserve Color by Reducing Boost\0";
+    ui_label = "Color Protection";
     UI_TOOLTIP("Reduces added boost near channel limits to preserve RGB ratios.")
-> = false;
+> = 0;
 
 uniform float SIGNAL_REFERENCE_NITS <
     ui_category = "Advanced";
@@ -2181,7 +2183,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
     else if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
     {
         float3 satColor = saturate(color);
-        if (HDRSaturationPercent == 100 && !EnableColorPreservingBoostMode && (boostParams.g <= 0.0 || Max3(satColor) <= sourceKneePQ))
+        if (HDRSaturationPercent == 100 && (EnableColorPreservingBoostMode == 0) && (boostParams.g <= 0.0 || Max3(satColor) <= sourceKneePQ))
         {
             result = PQFrameLUT_Boosted(satColor);
         }
@@ -2199,7 +2201,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
                 float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, sharpenDeltaPQ, boostParams, boostedKneeNits, pixelCoord, rolloffMeta);
                 float colorScale = boostedLumaNits / originalLumaNits;
 
-                if (EnableColorPreservingBoostMode)
+                if ((EnableColorPreservingBoostMode != 0))
                 {
                     float outputChannelLimitNits = (BoostRollOff > 0.0) ? clamp(BoostRollOff, 1.0, 10000.0) : 10000.0;
                     float maxHuePreservingScale = ComputeMaxHuePreservingScale(linearColorNits, outputChannelLimitNits);
@@ -2230,7 +2232,7 @@ float3 ApplyBoostAndHDRSaturation(float3 color, float sharpenDeltaPQ, float4 boo
             float boostedLumaNits = ComputeBoostedLumaNitsWithHighlightDetail(originalLumaNits, sharpenDeltaPQ, boostParams, boostedKneeNits, pixelCoord, rolloffMeta);
             float colorScale = boostedLumaNits / originalLumaNits;
 
-            if (EnableColorPreservingBoostMode)
+            if ((EnableColorPreservingBoostMode != 0))
             {
                 float outputChannelLimit = ((BoostRollOff > 0.0) ? clamp(BoostRollOff, 1.0, 10000.0) : 10000.0) / max(SIGNAL_REFERENCE_NITS, 1.0);
                 // Preserve signed scRGB through conversion before checking Rec.2020 channel headroom.
@@ -2255,7 +2257,7 @@ float ComputePostBoostNitsForSample(float lumaNits, float maxChannelNits, float4
 
     float boostedLumaNits = ComputeBoostedLumaNitsFromPrecomputedParams(lumaNits, boostParams);
 
-    if (EnableColorPreservingBoostMode && maxChannelNits > 1e-6)
+    if ((EnableColorPreservingBoostMode != 0) && maxChannelNits > 1e-6)
     {
 
         float outputChannelLimitNits = (BoostRollOff > 0.0) ? clamp(BoostRollOff, 1.0, 10000.0) : 10000.0;
@@ -2994,7 +2996,7 @@ int APL_QuantizeMaxNits2(float nits)
 
 int APL_ActiveHistogramBins()
 {
-    return (IsEOTFBoostActive() && EnableColorPreservingBoostMode) ? APL_FFH_MAX_BINS : APL_FFH_LUMA_BINS;
+    return (IsEOTFBoostActive() && (EnableColorPreservingBoostMode != 0)) ? APL_FFH_MAX_BINS : APL_FFH_LUMA_BINS;
 }
 
 int APL_HistogramLumaBin64(int lumaQ4)
@@ -3264,7 +3266,7 @@ void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID
     bool boostActive = IsEOTFBoostActive();
     int localIndex = int(threadID.x);
     int activeBins = APL_ActiveHistogramBins();
-    bool needsMaxHistogram = boostActive && EnableColorPreservingBoostMode;
+    bool needsMaxHistogram = boostActive && (EnableColorPreservingBoostMode != 0);
     bool trackExactMax = aplActive && ShowOSD;
 
 
@@ -3368,7 +3370,7 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 
     uint localIndex = threadID.y * APL_FFH_THREADS_X + threadID.x;
     int activeBins = APL_ActiveHistogramBins();
-    bool needsMaxHistogram = IsEOTFBoostActive() && EnableColorPreservingBoostMode;
+    bool needsMaxHistogram = IsEOTFBoostActive() && (EnableColorPreservingBoostMode != 0);
     bool trackExactMax = aplActive && ShowOSD;
 
     int rollingPhase = int(tex2Dfetch(SamplerAPLPrev, int2(0, 0)).g);
@@ -3742,7 +3744,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     }
 
     bool boostActive = IsEOTFBoostActive();
-    bool colorHistogram = boostActive && EnableColorPreservingBoostMode;
+    bool colorHistogram = boostActive && (EnableColorPreservingBoostMode != 0);
     int activeBins = colorHistogram ? APL_FFH_MAX_BINS : APL_FFH_LUMA_BINS;
 
     float4 prevData = tex2Dfetch(SamplerAPLPrev, int2(0, 0));
@@ -3985,7 +3987,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
     {
         float frameGain = max(APL_FrameLutGain, 0.0);
-        bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && !EnableColorPreservingBoostMode;
+        bool buildFusedBoost = (frameGain > 1.000001) && (HDRSaturationPercent == 100) && (EnableColorPreservingBoostMode == 0);
         [unroll]
         for (int k = 0; k < 4; ++k)
         {

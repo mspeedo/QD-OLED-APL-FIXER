@@ -29,12 +29,12 @@ The Advanced category is collapsed by default.
 | --- | --- | --- |
 | APL Input Mode | Auto | Automatically detects HDR10 or scRGB. Select PQ Decoded Normalized or scRGB Normalized to override detection. |
 | APL Reference White (nits) | 1300 | Sets the reference brightness for average picture level (APL). |
+| APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
 | Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
 | Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
-| APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
 | Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
-| Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
-| Preserve Color by Reducing Boost | Off | Reduces boost when necessary to preserve saturated highlight colors. |
+| Boost Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
+| Color Protection | Disabled | Disabled leaves color protection off. Preserve Color by Reducing Boost reduces boost when necessary to preserve saturated highlight colors. |
 | scRGB Signal Reference (nits) | 80 | Sets the reference brightness for scRGB input. |
 | Show APL Stats | Off | Displays input and estimated output APL, peak input brightness and the active input mode. |
 | OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
