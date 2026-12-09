@@ -381,11 +381,7 @@ uniform int EnableHighlightDetailRecovery <
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
 #endif
-#if X36_ENHANCED_DETAIL_RECOVERY
-> = 2;
-#else
 > = 1;
-#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
