@@ -5357,17 +5357,17 @@ bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
-// Candidate 5D+: 1/2-res (1720x720) Phase-Aligned Bilinear Extract (pow-skip) + Folded Iter-0 +
-// V(1,1) Super-Fused Global V3 (5 solves, halo=4 24x24 CoarseV3 6.2KB, 15KB SuperStep, NO TexMGEdgeBound).
+// Architecture 1 (Temporal Amortized ADMM): 1/2-res (1720x720), 3 V(1,1) solves/frame (7 solver passes).
+// Persistent StateA/EdgeA warm-start with per-pixel luminance confidence gating (zero ghosting, exact MG2_16 limit).
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
 static const int2 MGSizeC=int2(MG_CW,MG_CH);
 static const float MGWt=1.25;
-static const float MGRho=3.2;
-static const float MGBoxRho=0.256;
+static const float MGRho=2.5;
+static const float MGBoxRho=0.20;
 static const float MGMass=0.08+MGBoxRho;
-static const float MGAlpha=1.85;
+static const float MGAlpha=1.80;
 static const float MGEdgeInv=MGRho/(MGRho+MGWt);
 static const float MGKQ=MGRho*0.25;
 static const float MGKB=MGRho*0.0625;
@@ -5422,15 +5422,14 @@ float4 MGExtractSample(int2 p,float4 bp,bool isPQ,float knee,float rangePQ,float
     return float4(source,baseline,lo,hi);
 }
 
-// Pass 0: Phase-Aligned Bilinear Extract + Exact Folded Iter-0 + PreSmooth/Restrict for Solve 1.
-// Stores Box=(s-0.625, d0, lo-s, hi-s) — eliminates TexMGEdgeBound completely!
-// Writes StateB=(rhs, v, q, x1) and EdgeB so 5 solves (BA,AB,BA,AB,FinalBA) land in StateA.
+// Pass 0 (Temporal Warm-Start): Phase-Aligned Bilinear Extract + Confidence-Gated Warm-Start from prev StateA/EdgeA
+// + PreSmooth/Restrict for Solve 1. Writes Box/StateB/EdgeB/QR (100% disjoint from StateA/EdgeA).
 groupshared float4 MGInitD[400];
+groupshared float MGInitWt[400];
+groupshared float MGInitDCur[400];
+groupshared float2 MGInitVQ[324];
 groupshared float MGInitDX[361];
 groupshared float MGInitDY[361];
-groupshared float MGInitX1[324];
-groupshared float MGInitRhs[256];
-groupshared float MGInitR[256];
 
 [shader("compute")]
 void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
@@ -5452,8 +5451,23 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     uint lane=tid.y*16+tid.x;
     for(uint k=lane;k<400;k+=256)
     {
-        int2 loc=int2(int(k%20)-2,int(k/20)-2);
-        MGInitD[k]=MGExtractSample(base+loc,bp,isPQ,knee,rangePQ,invRange,invSpan,comp,power,kneePQ,peakPQ);
+        int dx=int(k%20)-2,dy=int(k/20)-2;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        float4 d00=MGExtractSample(p,bp,isPQ,knee,rangePQ,invRange,invSpan,comp,power,kneePQ,peakPQ);
+        MGInitD[k]=d00;
+        float4 stPrev=tex2Dfetch(SamplerMGStateA,p);
+        float sCurrP1=d00.r+1.0;
+        float dsT=abs(sCurrP1-stPrev.a);
+        float wt=(stPrev.a>0.5)?exp(-dsT*dsT*2500.0):0.0;
+        MGInitWt[k]=wt;
+        float d0=d00.g-d00.r;
+        float loD=d00.b-d00.r,hiD=d00.a-d00.r;
+        float dCur=clamp(lerp(d0,stPrev.r,wt),loD,hiD);
+        float vCur=clamp(lerp(d0,stPrev.g,wt),loD,hiD);
+        float qCur=stPrev.b*wt;
+        MGInitDCur[k]=dCur;
+        if(dx>=-1 && dx<17 && dy>=-1 && dy<17)
+            MGInitVQ[(dy+1)*18+(dx+1)]=float2(vCur,qCur);
     }
     barrier();
     for(uint k=lane;k<361;k+=256)
@@ -5465,6 +5479,9 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             int i20=(dy+2)*20+(dx+2);
             float4 d00=MGInitD[i20];
             float d0=d00.g-d00.r;
+            float dCur=MGInitDCur[i20];
+            float wt0=MGInitWt[i20];
+            float4 edPrev=tex2Dfetch(SamplerMGEdgeA,rawP);
             float zx=0.0,ux=0.0,zy=0.0,uy=0.0;
             if(rawP.x<MGSizeF.x-1)
             {
@@ -5472,9 +5489,12 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float2 delX=d10.rg-d00.rg;
                 float mnX=min(min(delX.x,delX.y),0.0)-delX.x;
                 float mxX=max(max(delX.x,delX.y),0.0)-delX.x;
-                float z0x=(d10.g-d10.r)-d0;
-                zx=clamp(z0x*MGEdgeInv,mnX,mxX);
-                ux=z0x-zx;
+                float z0x=MGInitDCur[i20+1]-dCur;
+                float zxf=clamp(z0x*MGEdgeInv,mnX,mxX);
+                float uxf=z0x-zxf;
+                float wx=min(wt0,MGInitWt[i20+1]);
+                zx=clamp(lerp(zxf,edPrev.r,wx),mnX,mxX);
+                ux=lerp(uxf,edPrev.b,wx);
             }
             if(rawP.y<MGSizeF.y-1)
             {
@@ -5482,9 +5502,12 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float2 delY=d01.rg-d00.rg;
                 float mnY=min(min(delY.x,delY.y),0.0)-delY.x;
                 float mxY=max(max(delY.x,delY.y),0.0)-delY.x;
-                float z0y=(d01.g-d01.r)-d0;
-                zy=clamp(z0y*MGEdgeInv,mnY,mxY);
-                uy=z0y-zy;
+                float z0y=MGInitDCur[i20+20]-dCur;
+                float zyf=clamp(z0y*MGEdgeInv,mnY,mxY);
+                float uyf=z0y-zyf;
+                float wy=min(wt0,MGInitWt[i20+20]);
+                zy=clamp(lerp(zyf,edPrev.g,wy),mnY,mxY);
+                uy=lerp(uyf,edPrev.a,wy);
             }
             MGInitDX[k]=zx-ux;
             MGInitDY[k]=zy-uy;
@@ -5505,21 +5528,20 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             int i19=(dy+2)*19+(dx+2);
             int i20=(dy+2)*20+(dx+2);
             float d0=MGInitD[i20].g-MGInitD[i20].r;
+            float2 vq=MGInitVQ[k];
             float adj=-MGInitDX[i19]-MGInitDY[i19];
             if(rawP.x>0) adj+=MGInitDX[i19-1];
             if(rawP.y>0) adj+=MGInitDY[i19-19];
-            float rhs=MGMass*d0+MGRho*adj;
-            float dL=MGInitD[i20-1].g-MGInitD[i20-1].r;
-            float dR=MGInitD[i20+1].g-MGInitD[i20+1].r;
-            float dU=MGInitD[i20-20].g-MGInitD[i20-20].r;
-            float dD=MGInitD[i20+20].g-MGInitD[i20+20].r;
-            float x1=d0+0.8*(rhs-MGMass*d0-MGRho*(4.0*d0-dL-dR-dU-dD))/MGDiag(rawP,MGSizeF,MGRho);
-            MGInitX1[k]=x1;
+            float rhs=0.08*d0+MGBoxRho*(vq.x-vq.y)+MGRho*adj;
+            float dC=MGInitDCur[i20];
+            float dL=(rawP.x>0)?MGInitDCur[i20-1]:dC;
+            float dR=(rawP.x<MGSizeF.x-1)?MGInitDCur[i20+1]:dC;
+            float dU=(rawP.y>0)?MGInitDCur[i20-20]:dC;
+            float dD=(rawP.y<MGSizeF.y-1)?MGInitDCur[i20+20]:dC;
+            float x1=dC+0.8*(rhs-MGMass*dC-MGRho*(4.0*dC-dL-dR-dU-dD))/MGDiag(rawP,MGSizeF,MGRho);
+            MGInitD[k].xy=float2(x1,rhs);
             if(dx>=0 && dx<16 && dy>=0 && dy<16)
-            {
-                MGInitRhs[dy*16+dx]=rhs;
-                tex2Dstore(StorageMGStateB,rawP,float4(rhs,d0,0.0,x1));
-            }
+                tex2Dstore(StorageMGStateB,rawP,float4(rhs,vq.x,vq.y,x1));
         }
     }
     barrier();
@@ -5527,12 +5549,12 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     if(MGInside(rawP,MGSizeF))
     {
         int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
-        float x1=MGInitX1[idx];
-        float xL=(rawP.x>0)?MGInitX1[idx-1]:x1;
-        float xR=(rawP.x<MGSizeF.x-1)?MGInitX1[idx+1]:x1;
-        float xU=(rawP.y>0)?MGInitX1[idx-18]:x1;
-        float xD=(rawP.y<MGSizeF.y-1)?MGInitX1[idx+18]:x1;
-        MGInitR[lane]=MGInitRhs[lane]-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
+        float x1=MGInitD[idx].x;
+        float xL=(rawP.x>0)?MGInitD[idx-1].x:x1;
+        float xR=(rawP.x<MGSizeF.x-1)?MGInitD[idx+1].x:x1;
+        float xU=(rawP.y>0)?MGInitD[idx-18].x:x1;
+        float xD=(rawP.y<MGSizeF.y-1)?MGInitD[idx+18].x:x1;
+        MGInitWt[lane]=MGInitD[idx].y-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
     }
     barrier();
     if((tid.x&1u)==0u && (tid.y&1u)==0u)
@@ -5543,8 +5565,8 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             int tx0=int(tid.x),ty0=int(tid.y);
             int tx1=(base.x+tx0+1<MGSizeF.x)?(tx0+1):tx0;
             int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
-            float qr=0.25*(MGInitR[ty0*16+tx0]+MGInitR[ty0*16+tx1]
-                          +MGInitR[ty1*16+tx0]+MGInitR[ty1*16+tx1]);
+            float qr=0.25*(MGInitWt[ty0*16+tx0]+MGInitWt[ty0*16+tx1]
+                          +MGInitWt[ty1*16+tx0]+MGInitWt[ty1*16+tx1]);
             tex2Dstore(StorageMGQR,q,qr);
         }
     }
@@ -6000,8 +6022,12 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     }
 }
 
-// Final pass (Solve 5): Prolong(QC) + PostSmooth + final box projection to StateA (SamplerMGOutput).
-groupshared float MGFinalX2[324];
+// Final pass (Solve 3): Prolong(QC) + PostSmooth + final box & edge update to persistent StateA/EdgeA.
+// StateA=(d, vn, qn, s_curr+1.0) and EdgeA=(zx, zy, ux, uy) warm-start the next frame (8.4 KB shared).
+groupshared float MGFinalX2[361];
+groupshared float MGFinalRhs[289];
+groupshared float4 MGFinalBox[289];
+groupshared float MGFinalD[289];
 
 [shader("compute")]
 void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
@@ -6010,29 +6036,72 @@ void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
     float2 inv2Q=0.5/float2(MGSizeQ);
-    for(uint k=lane;k<324;k+=256)
+    for(uint k=lane;k<361;k+=256)
     {
-        int dx=int(k%18)-1,dy=int(k/18)-1;
+        int dx=int(k%19)-1,dy=int(k/19)-1;
         int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
-        float x1=tex2Dfetch(SamplerMGStateB,p).a;
+        float4 st=tex2Dfetch(SamplerMGStateB,p);
         float2 uv=(float2(p)+0.5)*inv2Q;
-        MGFinalX2[k]=x1+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        MGFinalX2[k]=st.a+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        if(dx>=0 && dx<17 && dy>=0 && dy<17)
+        {
+            int i17=dy*17+dx;
+            MGFinalRhs[i17]=st.r;
+            MGFinalBox[i17]=tex2Dfetch(SamplerMGBox,p);
+        }
+    }
+    barrier();
+    for(uint k=lane;k<289;k+=256)
+    {
+        int dx=int(k%17),dy=int(k/17);
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i19=(dy+1)*19+(dx+1);
+            float x2=MGFinalX2[i19];
+            float xL=(rawP.x>0)?MGFinalX2[i19-1]:x2;
+            float xR=(rawP.x<MGSizeF.x-1)?MGFinalX2[i19+1]:x2;
+            float xU=(rawP.y>0)?MGFinalX2[i19-19]:x2;
+            float xD=(rawP.y<MGSizeF.y-1)?MGFinalX2[i19+19]:x2;
+            MGFinalD[k]=x2+0.8*(MGFinalRhs[k]-MGMass*x2-MGRho*(4.0*x2-xL-xR-xU-xD))/MGDiag(rawP,MGSizeF,MGRho);
+        }
     }
     barrier();
     int2 p=base+int2(tid.xy);
     if(!MGInside(p,MGSizeF)) return;
-    int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
-    float x2=MGFinalX2[idx];
-    float xL=(p.x>0)?MGFinalX2[idx-1]:x2;
-    float xR=(p.x<MGSizeF.x-1)?MGFinalX2[idx+1]:x2;
-    float xU=(p.y>0)?MGFinalX2[idx-18]:x2;
-    float xD=(p.y<MGSizeF.y-1)?MGFinalX2[idx+18]:x2;
+    int i17=int(tid.y)*17+int(tid.x);
+    float d=MGFinalD[i17];
+    float4 b00=MGFinalBox[i17];
+    float4 edge=tex2Dfetch(SamplerMGEdgeB,p);
+    float2 ex=0.0.xx,ey=0.0.xx;
+    if(p.x<MGSizeF.x-1)
+    {
+        float4 b10=MGFinalBox[i17+1];
+        float dsX=b10.r-b00.r;
+        float dbX=dsX+(b10.g-b00.g);
+        float mnX=min(min(dsX,dbX),0.0)-dsX;
+        float mxX=max(max(dsX,dbX),0.0)-dsX;
+        float v=MGAlpha*(MGFinalD[i17+1]-d)+(1.0-MGAlpha)*edge.r;
+        float z=clamp((v+edge.b)*MGEdgeInv,mnX,mxX);
+        ex=float2(z,edge.b+v-z);
+    }
+    if(p.y<MGSizeF.y-1)
+    {
+        float4 b01=MGFinalBox[i17+17];
+        float dsY=b01.r-b00.r;
+        float dbY=dsY+(b01.g-b00.g);
+        float mnY=min(min(dsY,dbY),0.0)-dsY;
+        float mxY=max(max(dsY,dbY),0.0)-dsY;
+        float v=MGAlpha*(MGFinalD[i17+17]-d)+(1.0-MGAlpha)*edge.g;
+        float z=clamp((v+edge.a)*MGEdgeInv,mnY,mxY);
+        ey=float2(z,edge.a+v-z);
+    }
     float4 state=tex2Dfetch(SamplerMGStateB,p);
-    float d=x2+0.8*(state.r-MGMass*x2-MGRho*(4.0*x2-xL-xR-xU-xD))/MGDiag(p,MGSizeF,MGRho);
-    float4 box=tex2Dfetch(SamplerMGBox,p);
     float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
-    float vn=clamp(vb+state.b,box.b,box.a);
-    tex2Dstore(StorageMGStateA,p,float4(d,vn,0.0,0.0));
+    float vn=clamp(vb+state.b,b00.b,b00.a);
+    float qn=state.b+vb-vn;
+    tex2Dstore(StorageMGEdgeA,p,float4(ex.x,ey.x,ex.y,ey.y));
+    tex2Dstore(StorageMGStateA,p,float4(d,vn,qn,b00.r+1.625));
 }
 #endif
 
@@ -6446,10 +6515,6 @@ technique EOTF_Boost_1D_APL_LUT
     pass Gradient_GlobalCoarse_2 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalStep_2 { ComputeShader=CS_MGSuperStepAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_3 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalStep_3 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalCoarse_4 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalStep_4 { ComputeShader=CS_MGSuperStepAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalCoarse_5 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalFinal { ComputeShader=CS_MGPostFinalBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
 
     pass Main_Boost
