@@ -27,7 +27,7 @@ Advanced controls include input mode, APL reference white, measurement rate, boo
 
 ## Optional features
 
-Enhanced recovery is compiled out by default. To enable it, set `_ENHANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
+Enhanced recovery is compiled out by default. To enable it, set `ADVANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
 
 | Preprocessor value | Available modes | Recovery default |
 | --- | --- | --- |
