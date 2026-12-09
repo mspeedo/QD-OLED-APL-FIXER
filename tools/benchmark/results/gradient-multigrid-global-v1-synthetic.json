@@ -1,0 +1,193 @@
+[
+  {
+    "tile_parity": [
+      {
+        "shape": [
+          129,
+          257
+        ],
+        "max_abs": 4.76837158203125e-7
+      },
+      {
+        "shape": [
+          180,
+          430
+        ],
+        "max_abs": 4.76837158203125e-7
+      },
+      {
+        "shape": [
+          17,
+          19
+        ],
+        "max_abs": 6.556510925292969e-7
+      },
+      {
+        "shape": [
+          31,
+          16
+        ],
+        "max_abs": 2.384185791015625e-7
+      },
+      {
+        "shape": [
+          64,
+          96
+        ],
+        "max_abs": 4.76837158203125e-7
+      }
+    ],
+    "synthetic": [
+      {
+        "width": 64,
+        "candidate": "Off",
+        "center_contrast_pct": 14.547910705152155
+      },
+      {
+        "width": 64,
+        "candidate": "PD160",
+        "center_contrast_pct": 100
+      },
+      {
+        "width": 64,
+        "candidate": "C4_PD16",
+        "center_contrast_pct": 77.22766377773262
+      },
+      {
+        "width": 64,
+        "candidate": "A2_16",
+        "center_contrast_pct": 106.0125439655079
+      },
+      {
+        "width": 64,
+        "candidate": "A2_16_PD8",
+        "center_contrast_pct": 93.18565242119699
+      },
+      {
+        "width": 64,
+        "candidate": "MG2_16",
+        "center_contrast_pct": 107.52672285306521
+      },
+      {
+        "width": 64,
+        "candidate": "MG2_16_PD8",
+        "center_contrast_pct": 94.32558032268507
+      },
+      {
+        "width": 64,
+        "candidate": "MG2_16_PD8_Preserve17",
+        "center_contrast_pct": 107.51779807188258
+      },
+      {
+        "width": 64,
+        "candidate": "MG2_16_PD8_Preserve17Half",
+        "center_contrast_pct": 100.92168919728402
+      },
+      {
+        "width": 64,
+        "candidate": "MG2_16_PD16",
+        "center_contrast_pct": 82.9768421196436
+      },
+      {
+        "width": 96,
+        "candidate": "Off",
+        "center_contrast_pct": 16.539251660474598
+      },
+      {
+        "width": 96,
+        "candidate": "PD160",
+        "center_contrast_pct": 100
+      },
+      {
+        "width": 96,
+        "candidate": "C4_PD16",
+        "center_contrast_pct": 24.498116116868232
+      },
+      {
+        "width": 96,
+        "candidate": "A2_16",
+        "center_contrast_pct": 97.23321211488559
+      },
+      {
+        "width": 96,
+        "candidate": "A2_16_PD8",
+        "center_contrast_pct": 86.52816011288512
+      },
+      {
+        "width": 96,
+        "candidate": "MG2_16",
+        "center_contrast_pct": 101.0725632487387
+      },
+      {
+        "width": 96,
+        "candidate": "MG2_16_PD8",
+        "center_contrast_pct": 89.28511461782325
+      },
+      {
+        "width": 96,
+        "candidate": "MG2_16_PD8_Preserve17",
+        "center_contrast_pct": 101.08017932341247
+      },
+      {
+        "width": 96,
+        "candidate": "MG2_16_PD8_Preserve17Half",
+        "center_contrast_pct": 95.1826469706181
+      },
+      {
+        "width": 96,
+        "candidate": "MG2_16_PD16",
+        "center_contrast_pct": 79.34288226377952
+      },
+      {
+        "width": 128,
+        "candidate": "Off",
+        "center_contrast_pct": 19.875290716977453
+      },
+      {
+        "width": 128,
+        "candidate": "PD160",
+        "center_contrast_pct": 100
+      },
+      {
+        "width": 128,
+        "candidate": "C4_PD16",
+        "center_contrast_pct": 19.93377742100335
+      },
+      {
+        "width": 128,
+        "candidate": "A2_16",
+        "center_contrast_pct": 84.879568526845
+      },
+      {
+        "width": 128,
+        "candidate": "A2_16_PD8",
+        "center_contrast_pct": 77.31996951801496
+      },
+      {
+        "width": 128,
+        "candidate": "MG2_16",
+        "center_contrast_pct": 86.02842576297556
+      },
+      {
+        "width": 128,
+        "candidate": "MG2_16_PD8",
+        "center_contrast_pct": 77.93469930293247
+      },
+      {
+        "width": 128,
+        "candidate": "MG2_16_PD8_Preserve17",
+        "center_contrast_pct": 86.06409226860012
+      },
+      {
+        "width": 128,
+        "candidate": "MG2_16_PD8_Preserve17Half",
+        "center_contrast_pct": 81.9993957857663
+      },
+      {
+        "width": 128,
+        "candidate": "MG2_16_PD16",
+        "center_contrast_pct": 72.55193995463479
+      }
+    ]
+  }
+]
