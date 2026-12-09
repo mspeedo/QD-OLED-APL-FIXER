@@ -21,13 +21,20 @@ Use ReShade 6.0 or newer. Copy [EOTF_Boost_X36.fx](Shaders/EOTF_Boost_X36.fx) in
 | Sharpening Motion Boost | 0.0 | Adds sharpening during camera pans. |
 | HDR Saturation (%) | 100 | Adjusts color intensity. |
 
-**Contrast Recovery** has three options: Off, Normal (fast), and Enhanced (slow). Enhanced preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost. Normal is the default.
+**Contrast Recovery** offers Off and Normal (fast) by default. Enhanced (slow) is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
 
 Advanced controls include input mode, APL reference white, measurement rate, boost roll-off and smoothing, Color Protection and optional APL stats. The default X36 reference white and roll-off target are both 1300 nits. Color Protection is disabled by default.
 
 ## Optional features
 
-To remove Enhanced recovery entirely, set `X36_ENHANCED_DETAIL_RECOVERY=0` in the shader's ReShade preprocessor definitions. Only Off and Normal remain available; the Enhanced textures and dispatches are compiled out. Leave it at 1 to retain all three modes.
+Enhanced recovery is compiled out by default. To enable it, set `X36_ENHANCED_DETAIL_RECOVERY=1` in the shader's ReShade preprocessor definitions.
+
+| Preprocessor value | Available modes | Recovery default |
+| --- | --- | --- |
+| 0 (default) | Off, Normal (fast) | Normal (fast) |
+| 1 | Off, Normal (fast), Enhanced (slow) | Enhanced (slow) |
+
+Existing presets may retain their saved selection rather than adopting the shader default.
 
 Optional PQ HDR calibration LUT support, APL graphs and UI tooltips can be enabled through the corresponding preprocessor definitions.
 
