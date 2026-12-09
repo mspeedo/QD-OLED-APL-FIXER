@@ -105,8 +105,8 @@
     #define _ENHANCED_CONTRAST_RECOVERY 0
 #endif
 
-#ifndef ENABLE_APL_GRAPH
-    #define ENABLE_APL_GRAPH 0
+#ifndef APL_DEBUG_GRAPHS
+    #define APL_DEBUG_GRAPHS 0
 #endif
 
 #ifndef ENABLE_UI_TOOLTIPS
@@ -219,7 +219,7 @@ static const float NIT_POINTS[NIT_COUNT] =
     3.575635, 5.171928, 7.225205, 10.050671, 13.609937, 18.423039, 24.669117, 32.378420, 42.624646, 55.159547, 71.694443, 92.698470, 118.169439, 151.523348, 191.827692, 244.458256, 307.922168, 390.672851, 494.833309, 620.319592, 783.927695, 981.175502, 1238.660348, 1350.000000
 };
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 // Measured 2D APL x Nit compensation table and window curves (used only by the optional debug graph).
 static const float GRAPH_COMP_TABLE_2D[GRAPH_APL_COUNT * NIT_COUNT] =
 {
@@ -527,7 +527,7 @@ uniform int PQHDRLUTInputColorSpace <
 > = 0;
 #endif
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 uniform bool ShowAPLGraph <
     ui_category = "Advanced";
     ui_category_closed = true;
@@ -1116,7 +1116,7 @@ storage2D<float> StorageNeuralMotionState
 #endif
 
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
 #define GRAPH_CURVE_SAMPLES 64
@@ -1494,7 +1494,7 @@ float ComputeBT2390ShapedKneeStart(float maxLum, float shapeControl)
     return standardKneeStart;
 }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 float ApplyBT2390EETFToPQWithShape(float inputPQ, float sourcePeakNits, float targetPeakNits, float shapeControl)
 {
     float safeSourcePeakNits = max(sourcePeakNits, 1e-4);
@@ -2171,7 +2171,7 @@ float SolveUniformSceneDisplayAPL(float rawAPL)
 // 6. OPTIONAL DEBUG GRAPH SIMULATION & RENDERING
 // ============================================================================
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 static const int GRAPH_WINDOW_MODE_50  = 1;
 static const int GRAPH_WINDOW_MODE_25  = 2;
 static const int GRAPH_WINDOW_MODE_15  = 3;
@@ -4477,7 +4477,7 @@ void VS_MainPass(
 #if PQHDRLUT_ENABLE
         needsMainPass = needsMainPass || EnablePQHDRLUT;
 #endif
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
         needsMainPass = needsMainPass || ShowAPLGraph;
 #endif
     }
@@ -4565,7 +4565,7 @@ float4 PS_MainPass(
         );
     }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
     if (shaderActive && ShowAPLGraph)
@@ -4575,7 +4575,7 @@ float4 PS_MainPass(
     return float4(finalColor, 1.0);
 }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
 // Solve one fixed operating point for the standard APL graph.
@@ -5754,7 +5754,7 @@ technique EOTF_Boost_1D_APL_LUT
         GenerateMipMaps = false;
     }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
     pass Graph_Params
