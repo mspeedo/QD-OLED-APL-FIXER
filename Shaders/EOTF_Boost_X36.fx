@@ -1150,8 +1150,8 @@ storage2D<float> StorageHLPQ_Coarse
 };
 
 
-#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH+1)/2)
-#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT+1)/2)
+#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
+#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
 #define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
 #define MG_BW ((MG_QW+1)/2)
@@ -5357,17 +5357,19 @@ bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
-// Architecture 1 Iter 2B (Temporal Amortized ADMM): 1/2-res (1720x720), 1 V(1,1) solve/frame (3 solver passes).
-// Persistent StateA/EdgeA warm-start with per-pixel luminance confidence gating (zero extra textures).
+// Architecture 1 Iter 3A (Leaky Temporal ADMM): 3/8-res (1290x540), 3 V(1,1) solves/frame (7 solver passes).
+// Tighter motion gate (sigma=0.01 PQ) + leaky primal/dual warm-start (wP=0.65, wD=0.25) locked onto MG2_16 / 5A+.
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
 static const int2 MGSizeC=int2(MG_CW,MG_CH);
-static const float MGWt=1.25;
-static const float MGRho=2.5;
-static const float MGBoxRho=0.20;
+static const float MGWt=0.90;
+static const float MGRho=2.6;
+static const float MGBoxRho=0.208;
 static const float MGMass=0.08+MGBoxRho;
-static const float MGAlpha=1.80;
+static const float MGAlpha=1.40;
+static const float MGTempWP=0.65;
+static const float MGTempWD=0.25;
 static const float MGEdgeInv=MGRho/(MGRho+MGWt);
 static const float MGKQ=MGRho*0.25;
 static const float MGKB=MGRho*0.0625;
@@ -5458,13 +5460,15 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         float4 stPrev=tex2Dfetch(SamplerMGStateA,p);
         float sCurrP1=d00.r+1.0;
         float dsT=abs(sCurrP1-stPrev.a);
-        float wt=(stPrev.a>0.5)?exp(-dsT*dsT*2500.0):0.0;
-        MGInitWt[k]=wt;
+        float gate=(stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
+        MGInitWt[k]=gate;
+        float wP=MGTempWP*gate;
+        float wD=MGTempWD*gate;
         float d0=d00.g-d00.r;
         float loD=d00.b-d00.r,hiD=d00.a-d00.r;
-        float dCur=clamp(lerp(d0,stPrev.r,wt),loD,hiD);
-        float vCur=clamp(lerp(d0,stPrev.g,wt),loD,hiD);
-        float qCur=stPrev.b*wt;
+        float dCur=clamp(lerp(d0,stPrev.r,wP),loD,hiD);
+        float vCur=clamp(lerp(d0,stPrev.g,wP),loD,hiD);
+        float qCur=stPrev.b*wD;
         MGInitDCur[k]=dCur;
         if(dx>=-1 && dx<17 && dy>=-1 && dy<17)
             MGInitVQ[(dy+1)*18+(dx+1)]=float2(vCur,qCur);
@@ -5492,9 +5496,9 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float z0x=MGInitDCur[i20+1]-dCur;
                 float zxf=clamp(z0x*MGEdgeInv,mnX,mxX);
                 float uxf=z0x-zxf;
-                float wx=min(wt0,MGInitWt[i20+1]);
-                zx=clamp(lerp(zxf,edPrev.r,wx),mnX,mxX);
-                ux=lerp(uxf,edPrev.b,wx);
+                float gx=min(wt0,MGInitWt[i20+1]);
+                zx=clamp(lerp(zxf,edPrev.r,MGTempWP*gx),mnX,mxX);
+                ux=lerp(uxf,edPrev.b,MGTempWD*gx);
             }
             if(rawP.y<MGSizeF.y-1)
             {
@@ -5505,9 +5509,9 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float z0y=MGInitDCur[i20+20]-dCur;
                 float zyf=clamp(z0y*MGEdgeInv,mnY,mxY);
                 float uyf=z0y-zyf;
-                float wy=min(wt0,MGInitWt[i20+20]);
-                zy=clamp(lerp(zyf,edPrev.g,wy),mnY,mxY);
-                uy=lerp(uyf,edPrev.a,wy);
+                float gy=min(wt0,MGInitWt[i20+20]);
+                zy=clamp(lerp(zyf,edPrev.g,MGTempWP*gy),mnY,mxY);
+                uy=lerp(uyf,edPrev.a,MGTempWD*gy);
             }
             MGInitDX[k]=zx-ux;
             MGInitDY[k]=zy-uy;
@@ -6511,6 +6515,10 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalStep_1 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_2 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalStep_2 { ComputeShader=CS_MGSuperStepAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_3 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalFinal { ComputeShader=CS_MGPostFinalBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
 
     pass Main_Boost
