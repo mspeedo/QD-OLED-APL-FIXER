@@ -5545,9 +5545,8 @@ void CS_MGPreA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gi
 [shader("compute")]
 void CS_MGPreB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gid,tid,true); }
 
-void MGLinearTile(uint3 gid,uint3 tid,bool useB)
+void MGLinearTile(uint3 gid,uint3 tid)
 {
-    if(!GradEnabled()) return;
     int2 of=int2(gid.xy)*16-16;
     int2 oq=of/2,ob=of/4;
     uint lane=tid.y*16+tid.x;
@@ -5624,12 +5623,13 @@ void MGLinearTile(uint3 gid,uint3 tid,bool useB)
         }
     }
     barrier();
-    int2 p=int2(gid.xy)*16+int2(tid.xy);
-    if(!MGInside(p,MGSizeF)) return;
-    int i=int(tid.y+16)*48+int(tid.x+16);
+}
+
+// This function contains no A/B resource references. The compute entry
+// points explicitly read only the source and write only the destination.
+void MGFusedProject(int2 p,int i,float4 state,float4 edge,out float4 nextState,out float4 nextEdge)
+{
     float d=MGFR[i];
-    float4 state=MGReadState(p,useB);
-    float4 edge=MGReadEdge(p,useB);
     float4 data=MGData(p);
     float2 ex=0.0.xx,ey=0.0.xx;
     if(p.x<MGSizeF.x-1)
@@ -5652,23 +5652,40 @@ void MGLinearTile(uint3 gid,uint3 tid,bool useB)
     }
     float v=1.6*d-0.6*state.g;
     float vn=clamp(v+state.b,data.b-data.r,data.a-data.r);
-    float4 nextState=float4(d,vn,state.b+v-vn,0.0);
-    float4 nextEdge=float4(ex.x,ey.x,ex.y,ey.y);
-    if(useB)
-    {
-        tex2Dstore(StorageMGStateA,p,nextState);
-        tex2Dstore(StorageMGEdgeA,p,nextEdge);
-    }
-    else
-    {
-        tex2Dstore(StorageMGStateB,p,nextState);
-        tex2Dstore(StorageMGEdgeB,p,nextEdge);
-    }
+    nextState=float4(d,vn,state.b+v-vn,0.0);
+    nextEdge=float4(ex.x,ey.x,ex.y,ey.y);
+}
+
+[shader("compute")]
+void CS_MGFusedAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    MGLinearTile(gid,tid);
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    if(!MGInside(p,MGSizeF)) return;
+    int i=int(tid.y+16)*48+int(tid.x+16);
+    float4 state=tex2Dfetch(SamplerMGStateA,p);
+    float4 edge=tex2Dfetch(SamplerMGEdgeA,p);
+    float4 nextState,nextEdge;
+    MGFusedProject(p,i,state,edge,nextState,nextEdge);
+    tex2Dstore(StorageMGStateB,p,nextState);
+    tex2Dstore(StorageMGEdgeB,p,nextEdge);
 }
 [shader("compute")]
-void CS_MGFusedAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGLinearTile(gid,tid,false); }
-[shader("compute")]
-void CS_MGFusedBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGLinearTile(gid,tid,true); }
+void CS_MGFusedBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    MGLinearTile(gid,tid);
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    if(!MGInside(p,MGSizeF)) return;
+    int i=int(tid.y+16)*48+int(tid.x+16);
+    float4 state=tex2Dfetch(SamplerMGStateB,p);
+    float4 edge=tex2Dfetch(SamplerMGEdgeB,p);
+    float4 nextState,nextEdge;
+    MGFusedProject(p,i,state,edge,nextState,nextEdge);
+    tex2Dstore(StorageMGStateA,p,nextState);
+    tex2Dstore(StorageMGEdgeA,p,nextEdge);
+}
 #endif
 
 // Technique order preserves the required histogram synchronization boundaries.

@@ -1,0 +1,5 @@
+# Fused resource-binding correctness fix
+
+User reported severe visual corruption from the fused comparison shader. HDRRAW capture matches Cyberpunk 4 reference scene (log-luminance Pearson correlation .932 on stride-4 samples). 53.53% of sampled pixels are 1250–1320 nits, compared with 0% source; median luminance 1282.92 nits vs source 266.34 nits. Mean 889.68 vs 315.72 nits. Source comparison is unboosted, not a matched baseline output.
+
+Likely fault: original fused shader's MGLinearTile(bool useB) reads both A/B resources through shared helpers and references both A/B UAVs. Literal arguments do not guarantee disjoint ReShade pass resource bindings. New compute entry points explicitly read only A and write only B or vice versa, with shared tile math and resource-independent split projection. Presmoothing still reads both but writes only separate scratch. All 16 iterations, FP32 math, tile extent and original constraints retained. No production or accepted baseline changes. Visual confirmation required; actual binding failure not yet directly observed.
