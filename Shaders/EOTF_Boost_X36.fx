@@ -64,6 +64,7 @@
 #define TexMGEdgeA X36_TEXTURE_JOIN(X36_TexMGEdgeA_, __FILE_NAME_HASH__)
 #define TexMGEdgeB X36_TEXTURE_JOIN(X36_TexMGEdgeB_, __FILE_NAME_HASH__)
 #define TexMGLinear X36_TEXTURE_JOIN(X36_TexMGLinear_, __FILE_NAME_HASH__)
+#define TexMGPre X36_TEXTURE_JOIN(X36_TexMGPre_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -1174,6 +1175,9 @@ storage2D<float4> StorageMGEdgeB { Texture=TexMGEdgeB; };
 texture TexMGLinear { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R32F; };
 sampler SamplerMGLinear { Texture=TexMGLinear; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float> StorageMGLinear { Texture=TexMGLinear; };
+texture TexMGPre { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+sampler SamplerMGPre { Texture=TexMGPre; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<float4> StorageMGPre { Texture=TexMGPre; };
 sampler SamplerMGOutput { Texture=TexMGStateA; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
@@ -5526,23 +5530,38 @@ float MGProlongQ(int2 p,int2 origin)
     float v11=MGQR[MGIndex(a+int2(1,1),origin,MGSizeQ,24)];
     return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
 }
-void MGLinearTile(uint3 gid,uint3 tid,bool useB)
+// Calculate each fine-grid RHS and initial Jacobi update exactly once.
+void MGPreSmooth(uint3 gid,uint3 tid,bool useB)
+{
+    if(!GradEnabled()) return;
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    if(!MGInside(p,MGSizeF)) return;
+    float4 state=MGReadState(p,useB);
+    float rhs=MGRhs(p,useB,state);
+    float x=state.r;
+    float sum=MGReadState(p-int2(1,0),useB).r+MGReadState(p+int2(1,0),useB).r
+             +MGReadState(p-int2(0,1),useB).r+MGReadState(p+int2(0,1),useB).r;
+    float xn=x+0.8*(rhs-MGMass*x-(4.0*x-sum))/MGDiag(p,MGSizeF,1.0);
+    tex2Dstore(StorageMGPre,p,float4(rhs,xn,0.0,0.0));
+}
+[shader("compute")]
+void CS_MGPreA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gid,tid,false); }
+[shader("compute")]
+void CS_MGPreB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gid,tid,true); }
+
+void MGLinearTile(uint3 gid,uint3 tid)
 {
     if(!GradEnabled()) return;
     int2 of=int2(gid.xy)*16-16;
     int2 oq=of/2,ob=of/4;
     uint lane=tid.y*16+tid.x;
-    // Fine pre-smooth from global state. RHS and iterate both exact.
+    // Load the globally computed RHS and first smoothing result.
     for(uint i=lane;i<2304;i+=256)
     {
         int2 p=MGClamp(of+int2(int(i%48),int(i/48)),MGSizeF);
-        float4 state=MGReadState(p,useB);
-        float rhs=MGRhs(p,useB,state);
-        float x=state.r;
-        float sum=MGReadState(p-int2(1,0),useB).r+MGReadState(p+int2(1,0),useB).r
-                 +MGReadState(p-int2(0,1),useB).r+MGReadState(p+int2(0,1),useB).r;
-        MGFR[i]=rhs;
-        MGFX[i]=x+0.8*(rhs-MGMass*x-(4.0*x-sum))/MGDiag(p,MGSizeF,1.0);
+        float2 pre=tex2Dfetch(SamplerMGPre,p).rg;
+        MGFR[i]=pre.r;
+        MGFX[i]=pre.g;
     }
     barrier();
     // Restrict residual to quarter grid, one pre-smooth from zero.
@@ -5604,9 +5623,7 @@ void MGLinearTile(uint3 gid,uint3 tid,bool useB)
     }
 }
 [shader("compute")]
-void CS_MGLinearA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGLinearTile(gid,tid,false); }
-[shader("compute")]
-void CS_MGLinearB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGLinearTile(gid,tid,true); }
+void CS_MGLinear(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGLinearTile(gid,tid); }
 
 float2 MGEdgeUpdate(int2 p,int2 n,float d,float4 data,float z,float u)
 {
@@ -6063,37 +6080,53 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass Gradient_CoarseExtract { ComputeShader=CS_GradCoarseExtract<16,16,1>; DispatchSizeX=(BUFFER_WIDTH+15)/16; DispatchSizeY=(BUFFER_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalInit { ComputeShader=CS_MGInit<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_0 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_0 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_0 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_0 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_1 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_1 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_1 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_1 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_2 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_2 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_2 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_2 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_3 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_3 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_3 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_3 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_4 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_4 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_4 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_4 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_5 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_5 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_5 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_5 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_6 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_6 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_6 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_6 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_7 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_7 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_7 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_7 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_8 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_8 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_8 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_8 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_9 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_9 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_9 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_9 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_10 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_10 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_10 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_10 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_11 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_11 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_11 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_11 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_12 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_12 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_12 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_12 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_13 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_13 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_13 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_13 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_14 { ComputeShader=CS_MGLinearA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_14 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_14 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_14 { ComputeShader=CS_MGUpdateAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalLinear_15 { ComputeShader=CS_MGLinearB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_15 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalLinear_15 { ComputeShader=CS_MGLinear<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalUpdate_15 { ComputeShader=CS_MGUpdateBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
 
     pass Main_Boost
