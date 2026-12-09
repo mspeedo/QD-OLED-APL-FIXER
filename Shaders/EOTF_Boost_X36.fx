@@ -58,6 +58,8 @@
 #define TexAPLRowMeta X36_TEXTURE_JOIN(X36_TexAPLRowMeta_, __FILE_NAME_HASH__)
 #define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
+#define TexMGActivation X36_TEXTURE_JOIN(X36_TexMGActivation_, __FILE_NAME_HASH__)
+#define TexMGTileActive X36_TEXTURE_JOIN(X36_TexMGTileActive_, __FILE_NAME_HASH__)
 #define TexMGBox X36_TEXTURE_JOIN(X36_TexMGBox_, __FILE_NAME_HASH__)
 #define TexMGStateA X36_TEXTURE_JOIN(X36_TexMGStateA_, __FILE_NAME_HASH__)
 #define TexMGStateB X36_TEXTURE_JOIN(X36_TexMGStateB_, __FILE_NAME_HASH__)
@@ -1116,6 +1118,18 @@ storage2D<float> StorageHLPQ_B
 
 
 #if X36_ENHANCED_DETAIL_RECOVERY
+// Match the existing horizontal bilateral dispatch grid. Each group checks
+// the corresponding full-resolution 256x8 tile when Enhanced is selected.
+#define MG_DETECT_W ((APL_HL_WIDTH+127)/128)
+#define MG_DETECT_H ((APL_HL_HEIGHT+3)/4)
+uniform uint MGFrameCount < source = "framecount"; >;
+texture TexMGTileActive { Width=MG_DETECT_W; Height=MG_DETECT_H; Format=R16F; };
+sampler SamplerMGTileActive { Texture=TexMGTileActive; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<float> StorageMGTileActive { Texture=TexMGTileActive; };
+// R: current active; G: warm-start allowed; B: frame-count stamp.
+texture TexMGActivation { Width=1; Height=1; Format=RGBA32F; };
+sampler SamplerMGActivation { Texture=TexMGActivation; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
+storage2D<float4> StorageMGActivation { Texture=TexMGActivation; };
 #define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
 #define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
@@ -1947,7 +1961,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
 #if X36_ENHANCED_DETAIL_RECOVERY
-    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT && boostParams.r > 1.000001 && BoostRollOff > 0.0)
+    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT && boostParams.r > 1.000001 && BoostRollOff > 0.0
+        && tex2Dfetch(SamplerMGActivation,int2(0,0)).r > 0.5)
     {
         float orig=NitsToPQ(safeInputLumaNits);
         if(rolledOffPQ<=orig) return safeInputLumaNits;
@@ -4164,9 +4179,98 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
 
+#if X36_ENHANCED_DETAIL_RECOVERY
+// High-gain frames are conservatively kept active; avoid paying the
+// detection cost in scenes most likely to need recovery.
+static const float MG_DETECT_MAX_GAIN = 1.5;
+bool MGCanRecover(float4 bp)
+{
+    return IsEOTFBoostActive() && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
+}
+groupshared uint MGTileHasCompression;
+void MGDetectTile(uint3 gid,uint lane,float4 bp)
+{
+    if(!MGCanRecover(bp) || bp.r>MG_DETECT_MAX_GAIN)
+        return;
+
+    bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
+    // Conservative sharpening upper bounds from ApplyNeuralSharpenHDRFast:
+    // PQ channels can increase by <= 0.11 * effective intensity;
+    // scRGB luma can increase by at most 4x.
+    float sharpenMax=EnableNeuralSharpen
+        ? max(NeuralSharpenIntensity,0.0)+max(NeuralSharpenMotionBoost,0.0) : 0.0;
+    float kneePQ=ComputeHighlightDetailSourceKneePQ(bp);
+    float threshold=isPQ
+        ? kneePQ-2.0/1023.0-0.11*sharpenMax
+        : PQToLinearScalar(kneePQ)*10000.0*(sharpenMax>0.0001?0.25:1.0)*0.999;
+    if(lane==0) MGTileHasCompression=0;
+    barrier();
+    bool hit=false;
+    int2 base=int2(gid.xy)*int2(256,8);
+    [loop]
+    for(int y=0;y<8 && !hit;++y)
+    {
+        int py=base.y+y;
+        if(py>=BUFFER_HEIGHT) break;
+        // Two coalesced 128-pixel spans; every source pixel is checked.
+        [unroll]
+        for(int x=0;x<2;++x)
+        {
+            int px=base.x+int(lane)+x*128;
+            if(px<BUFFER_WIDTH)
+            {
+                float3 c=tex2Dfetch(ReShade::BackBuffer,int2(px,py)).rgb;
+                float upper=isPQ?Max3(saturate(c)):max(GetLuma709(c)*SIGNAL_REFERENCE_NITS,0.0);
+                hit=hit || upper>=threshold;
+            }
+        }
+    }
+    if(hit) atomicOr(MGTileHasCompression,1u);
+    barrier();
+    if(lane==0) tex2Dstore(StorageMGTileActive,int2(gid.xy),float(MGTileHasCompression));
+}
+groupshared uint MGFrameHasCompression;
+void MGResolveActivation(uint lane,float4 bp)
+{
+    bool possible=MGCanRecover(bp);
+    bool active=possible && bp.r>MG_DETECT_MAX_GAIN;
+    if(possible && !active)
+    {
+        if(lane==0) MGFrameHasCompression=0;
+        barrier();
+        bool hit=false;
+        [loop]
+        for(uint k=lane;k<MG_DETECT_W*MG_DETECT_H;k+=256)
+        {
+            int2 p=int2(k%MG_DETECT_W,k/MG_DETECT_W);
+            if(tex2Dfetch(SamplerMGTileActive,p).r>0.5) { hit=true; break; }
+        }
+        if(hit) atomicOr(MGFrameHasCompression,1u);
+        barrier();
+        active=MGFrameHasCompression!=0u;
+    }
+    if(lane==0)
+    {
+        float4 old=tex2Dfetch(StorageMGActivation,int2(0,0));
+        uint stamp=MGFrameCount & 1048575u;
+        uint previous=(MGFrameCount-1u)&1048575u;
+        bool history=active && old.r>0.5 && uint(old.b)==previous;
+        tex2Dstore(StorageMGActivation,int2(0,0),float4(active?1.0:0.0,history?1.0:0.0,float(stamp),0.0));
+    }
+}
+#endif
+
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+#if X36_ENHANCED_DETAIL_RECOVERY
+    [branch]
+    if(EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT)
+    {
+        MGDetectTile(groupID,threadID.x,tex2Dfetch(SamplerBoostParams,int2(0,0)));
+        return;
+    }
+#endif
     if (!IsEOTFBoostActive() || !X36_STANDARD_DETAIL_ACTIVE || BoostRollOff <= 0.0)
         return;
 
@@ -4254,6 +4358,15 @@ groupshared float HL_SourceKneePQ_V;
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+#if X36_ENHANCED_DETAIL_RECOVERY
+    [branch]
+    if(EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT)
+    {
+        if(all(groupID.xy==0u))
+            MGResolveActivation(threadID.y*16u+threadID.x,tex2Dfetch(SamplerBoostParams,int2(0,0)));
+        return;
+    }
+#endif
     if (!IsEOTFBoostActive() || !X36_STANDARD_DETAIL_ACTIVE || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
@@ -5010,7 +5123,9 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
-    return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
+    if(!IsEOTFBoostActive() || EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_GRADIENT || BoostRollOff<=0.0)
+        return false;
+    return tex2Dfetch(SamplerMGActivation,int2(0,0)).r>0.5;
 }
 // Temporal ADMM at 3/8 resolution, with three multigrid V-cycles per execution.
 // Source-luminance confidence gates the primal and dual warm start.
@@ -5093,6 +5208,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     float4 bp=tex2Dfetch(SamplerBoostParams,int2(0,0));
+    bool historyValid=tex2Dfetch(SamplerMGActivation,int2(0,0)).g>0.5;
     bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
     float knee=saturate(bp.b);
     float rangePQ=bp.g;
@@ -5115,7 +5231,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         float4 stPrev=tex2Dfetch(SamplerMGStateA,p);
         float sCurrP1=d00.r+1.0;
         float dsT=abs(sCurrP1-stPrev.a);
-        float gate=(stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
+        float gate=(historyValid && stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
         MGInitWt[k]=gate;
         float wP=MGTempWP*gate;
         float wD=MGTempWD*gate;
