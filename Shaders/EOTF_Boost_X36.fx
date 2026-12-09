@@ -101,8 +101,8 @@
 // 0: compile only the Normal/Off recovery pipeline (default: Normal); no Enhanced dispatches,
 // textures, or main-pass sampling. 1: compile Enhanced-only recovery (Off / Enhanced,
 // default: Enhanced); compiles out Normal bilateral passes and textures for lower overhead.
-#ifndef X36_ENHANCED_CONTRAST_RECOVERY
-    #define X36_ENHANCED_CONTRAST_RECOVERY 0
+#ifndef _ENHANCED_CONTRAST_RECOVERY
+    #define _ENHANCED_CONTRAST_RECOVERY 0
 #endif
 
 #ifndef ENABLE_APL_GRAPH
@@ -370,13 +370,13 @@ uniform float MaxAPLBoostStrength <
 // Retain preset compatibility: 0 = Off, non-zero = active mode (Normal when 0, Enhanced when 1).
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-#if X36_ENHANCED_CONTRAST_RECOVERY
+#if _ENHANCED_CONTRAST_RECOVERY
     ui_items = "Off\0Enhanced (slow)\0";
 #else
     ui_items = "Off\0Normal (fast)\0";
 #endif
     ui_label = "Contrast Recovery";
-#if X36_ENHANCED_CONTRAST_RECOVERY
+#if _ENHANCED_CONTRAST_RECOVERY
     UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting using the temporal multigrid solver for natural HDR depth and highlight separation.")
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
@@ -606,7 +606,7 @@ uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
 
-#if !X36_ENHANCED_CONTRAST_RECOVERY
+#if !_ENHANCED_CONTRAST_RECOVERY
     #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
 
 // Normal contrast recovery tuning constants.
@@ -967,7 +967,7 @@ storage2D<int> StorageAPLRowMeta
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
 // Normal contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
-#if !X36_ENHANCED_CONTRAST_RECOVERY
+#if !_ENHANCED_CONTRAST_RECOVERY
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
 
@@ -1725,7 +1725,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
     return max(ApplyBT2390EETFToNitsWithPrecomputedParams(fullyBoostedNits, boostParams), safeInputLumaNits);
 }
 
-#if !X36_ENHANCED_CONTRAST_RECOVERY
+#if !_ENHANCED_CONTRAST_RECOVERY
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
@@ -1792,7 +1792,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
-#if X36_ENHANCED_CONTRAST_RECOVERY
+#if _ENHANCED_CONTRAST_RECOVERY
     if (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
         float orig=NitsToPQ(safeInputLumaNits);
@@ -3257,7 +3257,7 @@ groupshared float APL_FrameLutGain;
     } \
     barrier();
 
-#if HDR_PIPELINE_COMPILED && X36_ENHANCED_CONTRAST_RECOVERY
+#if HDR_PIPELINE_COMPILED && _ENHANCED_CONTRAST_RECOVERY
 // Publish the gain-only activation state from lane 0 of the APL solve pass.
 void MGResolveActivation(float4 bp)
 {
@@ -3785,7 +3785,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             }
         }
 
-#if HDR_PIPELINE_COMPILED && X36_ENHANCED_CONTRAST_RECOVERY
+#if HDR_PIPELINE_COMPILED && _ENHANCED_CONTRAST_RECOVERY
         MGResolveActivation(finalBoostParams);
 #endif
         APL_FrameLutGain = finalBoostParams.r;
@@ -4003,7 +4003,7 @@ float3 DrawStatsOverlay(float2 texcoord, float3 sceneColor, float rawInputAPL, f
 // 9. NORMAL CONTRAST RECOVERY
 // ============================================================================
 
-#if !X36_ENHANCED_CONTRAST_RECOVERY
+#if !_ENHANCED_CONTRAST_RECOVERY
 // Half-resolution PQ extraction and separable groupshared bilateral filtering.
 #define APL_HL_HALO 24
 
@@ -4871,7 +4871,7 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 }
 #endif
 
-#if HDR_PIPELINE_COMPILED && X36_ENHANCED_CONTRAST_RECOVERY
+#if HDR_PIPELINE_COMPILED && _ENHANCED_CONTRAST_RECOVERY
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
@@ -5786,7 +5786,7 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
-#if !X36_ENHANCED_CONTRAST_RECOVERY
+#if !_ENHANCED_CONTRAST_RECOVERY
     pass HL_Extract_And_Bilateral_H
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
