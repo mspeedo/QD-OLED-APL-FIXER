@@ -65,10 +65,6 @@
 #define TexMGStateB X36_TEXTURE_JOIN(X36_TexMGStateB_, __FILE_NAME_HASH__)
 #define TexMGEdgeA X36_TEXTURE_JOIN(X36_TexMGEdgeA_, __FILE_NAME_HASH__)
 #define TexMGEdgeB X36_TEXTURE_JOIN(X36_TexMGEdgeB_, __FILE_NAME_HASH__)
-#define TexMGRhsA X36_TEXTURE_JOIN(X36_TexMGRhsA_, __FILE_NAME_HASH__)
-#define TexMGRhsB X36_TEXTURE_JOIN(X36_TexMGRhsB_, __FILE_NAME_HASH__)
-#define TexMGX1A X36_TEXTURE_JOIN(X36_TexMGX1A_, __FILE_NAME_HASH__)
-#define TexMGX1B X36_TEXTURE_JOIN(X36_TexMGX1B_, __FILE_NAME_HASH__)
 #define TexMGQR X36_TEXTURE_JOIN(X36_TexMGQR_, __FILE_NAME_HASH__)
 #define TexMGQC X36_TEXTURE_JOIN(X36_TexMGQC_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
@@ -1186,18 +1182,6 @@ storage2D<float4> StorageMGEdgeA { Texture=TexMGEdgeA; };
 texture TexMGEdgeB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGEdgeB { Texture=TexMGEdgeB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float4> StorageMGEdgeB { Texture=TexMGEdgeB; };
-texture TexMGRhsA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
-sampler SamplerMGRhsA { Texture=TexMGRhsA; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
-storage2D<float> StorageMGRhsA { Texture=TexMGRhsA; };
-texture TexMGRhsB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
-sampler SamplerMGRhsB { Texture=TexMGRhsB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
-storage2D<float> StorageMGRhsB { Texture=TexMGRhsB; };
-texture TexMGX1A { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
-sampler SamplerMGX1A { Texture=TexMGX1A; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
-storage2D<float> StorageMGX1A { Texture=TexMGX1A; };
-texture TexMGX1B { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
-sampler SamplerMGX1B { Texture=TexMGX1B; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
-storage2D<float> StorageMGX1B { Texture=TexMGX1B; };
 texture TexMGQR { Width=MG_QW; Height=MG_QH; Format=R16F; };
 sampler SamplerMGQR { Texture=TexMGQR; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float> StorageMGQR { Texture=TexMGQR; };
@@ -5527,7 +5511,6 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             {
                 tex2Dstore(StorageMGBox,rawP,float4(d0,d00.b-d00.r,d00.a-d00.r,0.0));
                 tex2Dstore(StorageMGEdgeBound,rawP,float4(mnX,mxX,mnY,mxY));
-                tex2Dstore(StorageMGStateB,rawP,float4(d0,d0,0.0,0.0));
                 tex2Dstore(StorageMGEdgeB,rawP,float4(zx,zy,ux,uy));
             }
         }
@@ -5555,8 +5538,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             if(dx>=0 && dx<16 && dy>=0 && dy<16)
             {
                 MGInitRhs[dy*16+dx]=rhs;
-                tex2Dstore(StorageMGRhsB,rawP,rhs);
-                tex2Dstore(StorageMGX1B,rawP,x1);
+                tex2Dstore(StorageMGStateB,rawP,float4(rhs,d0,0.0,x1));
             }
         }
     }
@@ -5722,14 +5704,17 @@ void CS_MGCoarseV3(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     }
 }
 
-// Super-Fused Half-res Step: Prolong(QC) + PostSmooth(k) + ADMM Project(k) + PreSmooth(k+1) + Restrict(k+1).
-// Eliminates all separate PreRestrict passes. 11.0 KB shared memory, strictly disjoint A/B bindings.
+// Super-Fused Half-res Step with packed State=(rhs, v, q, x1):
+// Prolong(QC) + PostSmooth(k) + ADMM Project(k) + PreSmooth(k+1) + Restrict(k+1).
+// Eliminates all separate Rhs/X1 textures and PreRestrict passes. Strictly disjoint A/B bindings.
 groupshared float MGSX[484];
+groupshared float MGSRhsIn[400];
 groupshared float MGSD[400];
 groupshared float MGSDiffX[361];
 groupshared float MGSDiffY[361];
 groupshared float MGSVQ[324];
 groupshared float MGSX1[324];
+groupshared float2 MGSOutVQ[256];
 groupshared float MGSRhs[256];
 groupshared float MGSR[256];
 
@@ -5744,9 +5729,11 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     {
         int dx=int(k%22)-3,dy=int(k/22)-3;
         int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
-        float x1=tex2Dfetch(SamplerMGX1B,p).r;
+        float4 st=tex2Dfetch(SamplerMGStateB,p);
         float2 uv=(float2(p)+0.5)*inv2Q;
-        MGSX[k]=x1+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        MGSX[k]=st.a+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        if(dx>=-2 && dx<=17 && dy>=-2 && dy<=17)
+            MGSRhsIn[(dy+2)*20+(dx+2)]=st.r;
     }
     barrier();
     for(uint k=lane;k<400;k+=256)
@@ -5756,8 +5743,7 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         int i22=(dy+3)*22+(dx+3);
         float x=MGSX[i22];
         float sum=MGSX[i22-1]+MGSX[i22+1]+MGSX[i22-22]+MGSX[i22+22];
-        float rhs=tex2Dfetch(SamplerMGRhsB,p).r;
-        MGSD[k]=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
+        MGSD[k]=x+0.8*(MGSRhsIn[k]-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
     }
     barrier();
     for(uint k=lane;k<361;k+=256)
@@ -5792,10 +5778,10 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
                 float vn=clamp(vb+state.b,box.g,box.b);
                 float qn=state.b+vb-vn;
-                MGSVQ[(dy+1)*18+(dx+1)]=vn-qn;
+                MGSVQ[(dy+1)*18+(dx+1)]=0.08*box.r+MGBoxRho*(vn-qn);
                 if(dx>=0 && dx<16 && dy>=0 && dy<16)
                 {
-                    tex2Dstore(StorageMGStateA,rawP,float4(d,vn,qn,0.0));
+                    MGSOutVQ[dy*16+dx]=float2(vn,qn);
                     tex2Dstore(StorageMGEdgeA,rawP,float4(ex.x,ey.x,ex.y,ey.y));
                 }
             }
@@ -5813,7 +5799,7 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             float adj=-MGSDiffX[i19]-MGSDiffY[i19];
             if(rawP.x>0) adj+=MGSDiffX[i19-1];
             if(rawP.y>0) adj+=MGSDiffY[i19-19];
-            float rhs=0.08*tex2Dfetch(SamplerMGBox,rawP).r+MGBoxRho*MGSVQ[k]+MGRho*adj;
+            float rhs=MGSVQ[k]+MGRho*adj;
             float d=MGSD[i20];
             float dL=(rawP.x>0)?MGSD[i20-1]:d;
             float dR=(rawP.x<MGSizeF.x-1)?MGSD[i20+1]:d;
@@ -5823,9 +5809,10 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             MGSX1[k]=x1;
             if(dx>=0 && dx<16 && dy>=0 && dy<16)
             {
-                MGSRhs[dy*16+dx]=rhs;
-                tex2Dstore(StorageMGRhsA,rawP,rhs);
-                tex2Dstore(StorageMGX1A,rawP,x1);
+                int cidx=dy*16+dx;
+                MGSRhs[cidx]=rhs;
+                float2 vq=MGSOutVQ[cidx];
+                tex2Dstore(StorageMGStateA,rawP,float4(rhs,vq.x,vq.y,x1));
             }
         }
     }
@@ -5868,9 +5855,11 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     {
         int dx=int(k%22)-3,dy=int(k/22)-3;
         int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
-        float x1=tex2Dfetch(SamplerMGX1A,p).r;
+        float4 st=tex2Dfetch(SamplerMGStateA,p);
         float2 uv=(float2(p)+0.5)*inv2Q;
-        MGSX[k]=x1+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        MGSX[k]=st.a+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        if(dx>=-2 && dx<=17 && dy>=-2 && dy<=17)
+            MGSRhsIn[(dy+2)*20+(dx+2)]=st.r;
     }
     barrier();
     for(uint k=lane;k<400;k+=256)
@@ -5880,8 +5869,7 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
         int i22=(dy+3)*22+(dx+3);
         float x=MGSX[i22];
         float sum=MGSX[i22-1]+MGSX[i22+1]+MGSX[i22-22]+MGSX[i22+22];
-        float rhs=tex2Dfetch(SamplerMGRhsA,p).r;
-        MGSD[k]=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
+        MGSD[k]=x+0.8*(MGSRhsIn[k]-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
     }
     barrier();
     for(uint k=lane;k<361;k+=256)
@@ -5916,10 +5904,10 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
                 float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
                 float vn=clamp(vb+state.b,box.g,box.b);
                 float qn=state.b+vb-vn;
-                MGSVQ[(dy+1)*18+(dx+1)]=vn-qn;
+                MGSVQ[(dy+1)*18+(dx+1)]=0.08*box.r+MGBoxRho*(vn-qn);
                 if(dx>=0 && dx<16 && dy>=0 && dy<16)
                 {
-                    tex2Dstore(StorageMGStateB,rawP,float4(d,vn,qn,0.0));
+                    MGSOutVQ[dy*16+dx]=float2(vn,qn);
                     tex2Dstore(StorageMGEdgeB,rawP,float4(ex.x,ey.x,ex.y,ey.y));
                 }
             }
@@ -5937,7 +5925,7 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             float adj=-MGSDiffX[i19]-MGSDiffY[i19];
             if(rawP.x>0) adj+=MGSDiffX[i19-1];
             if(rawP.y>0) adj+=MGSDiffY[i19-19];
-            float rhs=0.08*tex2Dfetch(SamplerMGBox,rawP).r+MGBoxRho*MGSVQ[k]+MGRho*adj;
+            float rhs=MGSVQ[k]+MGRho*adj;
             float d=MGSD[i20];
             float dL=(rawP.x>0)?MGSD[i20-1]:d;
             float dR=(rawP.x<MGSizeF.x-1)?MGSD[i20+1]:d;
@@ -5947,9 +5935,10 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             MGSX1[k]=x1;
             if(dx>=0 && dx<16 && dy>=0 && dy<16)
             {
-                MGSRhs[dy*16+dx]=rhs;
-                tex2Dstore(StorageMGRhsB,rawP,rhs);
-                tex2Dstore(StorageMGX1B,rawP,x1);
+                int cidx=dy*16+dx;
+                MGSRhs[cidx]=rhs;
+                float2 vq=MGSOutVQ[cidx];
+                tex2Dstore(StorageMGStateB,rawP,float4(rhs,vq.x,vq.y,x1));
             }
         }
     }
@@ -5982,7 +5971,7 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 }
 
 // Final pass (Iteration 7): computes only the 16x16 post-smoothed d and bounded split v,
-// writing only StateA (skipping edge updates, next-iter pre-smooth, and quarter restriction).
+// reading packed StateB=(rhs, v, q, x1) and writing only StateA.
 groupshared float MGFinalX[324];
 
 [shader("compute")]
@@ -5996,7 +5985,7 @@ void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     {
         int dx=int(k%18)-1,dy=int(k/18)-1;
         int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
-        float x1=tex2Dfetch(SamplerMGX1B,p).r;
+        float x1=tex2Dfetch(SamplerMGStateB,p).a;
         float2 uv=(float2(p)+0.5)*inv2Q;
         MGFinalX[k]=x1+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
     }
@@ -6006,9 +5995,8 @@ void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
     float x=MGFinalX[idx];
     float sum=MGFinalX[idx-1]+MGFinalX[idx+1]+MGFinalX[idx-18]+MGFinalX[idx+18];
-    float rhs=tex2Dfetch(SamplerMGRhsB,p).r;
-    float d=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
     float4 state=tex2Dfetch(SamplerMGStateB,p);
+    float d=x+0.8*(state.r-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
     float4 box=tex2Dfetch(SamplerMGBox,p);
     float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
     float vn=clamp(vb+state.b,box.g,box.b);
