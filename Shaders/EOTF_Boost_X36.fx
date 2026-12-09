@@ -59,6 +59,8 @@
 #define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
 #define TexMGActivation X36_TEXTURE_JOIN(X36_TexMGActivation_, __FILE_NAME_HASH__)
+#define TexMGTileActive X36_TEXTURE_JOIN(X36_TexMGTileActive_, __FILE_NAME_HASH__)
+#define TexMGTileStamp X36_TEXTURE_JOIN(X36_TexMGTileStamp_, __FILE_NAME_HASH__)
 #define TexMGBox X36_TEXTURE_JOIN(X36_TexMGBox_, __FILE_NAME_HASH__)
 #define TexMGStateA X36_TEXTURE_JOIN(X36_TexMGStateA_, __FILE_NAME_HASH__)
 #define TexMGStateB X36_TEXTURE_JOIN(X36_TexMGStateB_, __FILE_NAME_HASH__)
@@ -1129,12 +1131,20 @@ sampler SamplerMGActivation { Texture=TexMGActivation; MinFilter=POINT; MagFilte
 storage2D<float4> StorageMGActivation { Texture=TexMGActivation; };
 #define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
 #define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
+#define MG_TW ((GRAD_COARSE_WIDTH+15)/16)
+#define MG_TH ((GRAD_COARSE_HEIGHT+15)/16)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
 #define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
 #define MG_BW ((MG_QW+1)/2)
 #define MG_BH ((MG_QH+1)/2)
 #define MG_CW ((MG_BW+1)/2)
 #define MG_CH ((MG_BH+1)/2)
+texture TexMGTileActive { Width=MG_TW; Height=MG_TH; Format=R16F; };
+sampler SamplerMGTileActive { Texture=TexMGTileActive; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGTileActive { Texture=TexMGTileActive; };
+texture TexMGTileStamp { Width=MG_TW; Height=MG_TH; Format=R32I; };
+sampler2D<int> SamplerMGTileStamp { Texture=TexMGTileStamp; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<int> StorageMGTileStamp { Texture=TexMGTileStamp; };
 sampler SamplerBackBufferLinear { Texture=ReShade::BackBufferTex; AddressU=CLAMP; AddressV=CLAMP; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; };
 texture TexMGBox { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGBox { Texture=TexMGBox; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
@@ -5121,14 +5131,17 @@ groupshared float MGInitDCur[400];
 groupshared float2 MGInitVQ[324];
 groupshared float MGInitDX[361];
 groupshared float MGInitDY[361];
+groupshared uint MGTileHasComp;
+groupshared uint MGTilePrevValid[9];
 
 [shader("compute")]
 void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
-    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
+    float4 act=tex2Dfetch(SamplerMGActivation,int2(0,0));
+    if(act.r<=0.5) return;
     float4 bp=tex2Dfetch(SamplerBoostParams,int2(0,0));
-    bool historyValid=tex2Dfetch(SamplerMGActivation,int2(0,0)).g>0.5;
+    bool historyValid=act.g>0.5;
     bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
     float knee=saturate(bp.b);
     float rangePQ=bp.g;
@@ -5142,16 +5155,68 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGTileHasComp=0u;
+    barrier();
+
+    bool localComp=false;
     for(uint k=lane;k<400;k+=256)
     {
         int dx=int(k%20)-2,dy=int(k/20)-2;
         int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
         float4 d00=MGExtractSample(p,bp,isPQ,knee,rangePQ,invRange,invSpan,comp,power,kneePQ,peakPQ);
         MGInitD[k]=d00;
-        float4 stPrev=tex2Dfetch(SamplerMGStateA,p);
+        if(d00.a>d00.b+1e-6) localComp=true;
+    }
+    if(localComp) atomicOr(MGTileHasComp,1u);
+    barrier();
+
+    if(MGTileHasComp==0u)
+    {
+        if(lane==0u) tex2Dstore(StorageMGTileActive,int2(gid.xy),0.0);
+        int2 rawP=base+int2(tid.xy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i20=(int(tid.y)+2)*20+(int(tid.x)+2);
+            float4 d00=MGInitD[i20];
+            float d0=d00.g-d00.r;
+            float dL=(rawP.x>0)?(MGInitD[i20-1].g-MGInitD[i20-1].r):d0;
+            float dR=(rawP.x<MGSizeF.x-1)?(MGInitD[i20+1].g-MGInitD[i20+1].r):d0;
+            float dU=(rawP.y>0)?(MGInitD[i20-20].g-MGInitD[i20-20].r):d0;
+            float dD=(rawP.y<MGSizeF.y-1)?(MGInitD[i20+20].g-MGInitD[i20+20].r):d0;
+            float rhs0=MGMass*d0+MGRho*(4.0*d0-dL-dR-dU-dD);
+            tex2Dstore(StorageMGBox,rawP,float4(d00.r-0.625,d0,d0,d0));
+            tex2Dstore(StorageMGEdgeB,rawP,float4(dR-d0,dD-d0,0.0,0.0));
+            tex2Dstore(StorageMGStateB,rawP,float4(rhs0,d0,0.0,d0));
+        }
+        if((tid.x&1u)==0u && (tid.y&1u)==0u)
+        {
+            int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+            if(MGInside(q,MGSizeQ)) tex2Dstore(StorageMGQR,q,0.0);
+        }
+        return;
+    }
+
+    if(lane==0u) tex2Dstore(StorageMGTileActive,int2(gid.xy),1.0);
+    if(lane<9u)
+    {
+        int ox=int(lane%3u)-1,oy=int(lane/3u)-1;
+        int2 nt=clamp(int2(gid.xy)+int2(ox,oy),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        int prevStamp=tex2Dfetch(SamplerMGTileStamp,nt).r;
+        MGTilePrevValid[lane]=(historyValid && MGFrameCount>0u && prevStamp==int(MGFrameCount))?1u:0u;
+    }
+    barrier();
+
+    for(uint k=lane;k<400;k+=256)
+    {
+        int dx=int(k%20)-2,dy=int(k/20)-2;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        int2 dt=(p>>4)-int2(gid.xy);
+        bool pHist=(MGTilePrevValid[(dt.y+1)*3+(dt.x+1)]!=0u);
+        float4 d00=MGInitD[k];
+        float4 stPrev=pHist?tex2Dfetch(SamplerMGStateA,p):0.0.xxxx;
         float sCurrP1=d00.r+1.0;
         float dsT=abs(sCurrP1-stPrev.a);
-        float gate=(historyValid && stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
+        float gate=(pHist && stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
         MGInitWt[k]=gate;
         float wP=MGTempWP*gate;
         float wD=MGTempWD*gate;
@@ -5339,14 +5404,30 @@ float MGProlongB_V3(int2 p,int2 origin)
     return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
 }
 
+groupshared uint MGCoarseTileAct;
+
 [shader("compute")]
 void CS_MGCoarseV3(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
+    uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGCoarseTileAct=0u;
+    barrier();
+    if(lane<16u)
+    {
+        int2 ft=clamp(int2(gid.xy)*2+int2(int(lane&3u)-1,int(lane>>2u)-1),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        if(tex2Dfetch(SamplerMGTileActive,ft).r>0.5) atomicOr(MGCoarseTileAct,1u);
+    }
+    barrier();
+    if(MGCoarseTileAct==0u)
+    {
+        int2 p=int2(gid.xy)*16+int2(tid.xy);
+        if(MGInside(p,MGSizeQ)) tex2Dstore(StorageMGQC,p,0.0);
+        return;
+    }
     int2 oq=int2(gid.xy)*16-4;
     int2 ob=oq/2,oc=oq/4;
-    uint lane=tid.y*16+tid.x;
     for(uint i=lane;i<576;i+=256)
     {
         int2 p=MGClamp(oq+int2(int(i%24u),int(i/24u)),MGSizeQ);
@@ -5429,14 +5510,25 @@ groupshared float MGS_C[400];
 groupshared float4 MGS_Box[400];
 groupshared float2 MGS_VQ[324];
 groupshared float MGS_SVQ[324];
+groupshared uint MGStepTileAct;
 
 [shader("compute")]
 void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
-    int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGStepTileAct=0u;
+    barrier();
+    if(lane<9u)
+    {
+        int ox=int(lane%3u)-1,oy=int(lane/3u)-1;
+        int2 ft=clamp(int2(gid.xy)+int2(ox,oy),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        if(tex2Dfetch(SamplerMGTileActive,ft).r>0.5) atomicOr(MGStepTileAct,(lane==4u)?3u:1u);
+    }
+    barrier();
+    if(MGStepTileAct==0u) return;
+    int2 base=int2(gid.xy)*16;
     float2 inv2Q=0.5/float2(MGSizeQ);
     for(uint k=lane;k<484;k+=256)
     {
@@ -5570,7 +5662,7 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
             float qr=0.25*(MGS_C[ty0*16+tx0]+MGS_C[ty0*16+tx1]
                           +MGS_C[ty1*16+tx0]+MGS_C[ty1*16+tx1]);
-            tex2Dstore(StorageMGQR,q,qr);
+            tex2Dstore(StorageMGQR,q,((MGStepTileAct&2u)!=0u)?qr:0.0);
         }
     }
 }
@@ -5580,6 +5672,7 @@ void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
+    if(tex2Dfetch(SamplerMGTileActive,int2(gid.xy)).r<=0.5) return;
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
     float2 inv2Q=0.5/float2(MGSizeQ);
@@ -5732,8 +5825,10 @@ void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
+    if(tex2Dfetch(SamplerMGTileActive,int2(gid.xy)).r<=0.5) return;
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
+    if(lane==0u) tex2Dstore(StorageMGTileStamp,int2(gid.xy),int(MGFrameCount)+1);
     float2 inv2Q=0.5/float2(MGSizeQ);
     for(uint k=lane;k<361;k+=256)
     {
