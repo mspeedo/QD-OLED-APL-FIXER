@@ -97,9 +97,10 @@
 #endif
 
 // 0: compile only the Normal/Off recovery pipeline; no Enhanced dispatches,
-// textures, or main-pass sampling. 1: retain the full RC recovery pipeline.
+// textures, or main-pass sampling; Normal is the default. 1: enable the
+// full recovery pipeline and default to Enhanced.
 #ifndef X36_ENHANCED_DETAIL_RECOVERY
-    #define X36_ENHANCED_DETAIL_RECOVERY 1
+    #define X36_ENHANCED_DETAIL_RECOVERY 0
 #endif
 
 #ifndef PER_APL_BOOST_STRENGTH_ENABLE
@@ -383,7 +384,11 @@ uniform int EnableHighlightDetailRecovery <
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
 #endif
+#if X36_ENHANCED_DETAIL_RECOVERY
+> = 2;
+#else
 > = 1;
+#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
