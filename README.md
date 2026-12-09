@@ -21,18 +21,18 @@ Use ReShade 6.0 or newer. Copy [EOTF_Boost_X36.fx](Shaders/EOTF_Boost_X36.fx) in
 | Sharpening Motion Boost | 0.0 | Adds sharpening during camera pans. |
 | HDR Saturation (%) | 100 | Adjusts color intensity. |
 
-**Contrast Recovery** offers Off and Normal (fast) by default. Enhanced is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
+**Contrast Recovery** offers Off and Normal (fast) by default. Enhanced (slow) is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
 
 Advanced controls include input mode, APL reference white, measurement rate, boost roll-off and smoothing, Color Protection and optional APL stats. The default X36 reference white and roll-off target are both 1300 nits. Color Protection is disabled by default.
 
 ## Optional features
 
-Enhanced recovery is compiled out by default. To enable it, set `X36_ENHANCED_DETAIL_RECOVERY=1` in the shader's ReShade preprocessor definitions.
+Enhanced recovery is compiled out by default. To enable it, set `X36_ENHANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
 
 | Preprocessor value | Available modes | Recovery default |
 | --- | --- | --- |
 | 0 (default) | Off, Normal (fast) | Normal (fast) |
-| 1 | Off, Enhanced | Enhanced |
+| 1 | Off, Enhanced (slow) | Enhanced (slow) |
 
 Only the selected recovery pipeline is compiled: enabling Enhanced removes the Normal bilateral passes and textures. Off remains available in either configuration. Existing presets retain Off or an enabled recovery selection; nonzero legacy selections use the compiled recovery mode.
 
