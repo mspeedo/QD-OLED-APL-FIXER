@@ -105,10 +105,6 @@
     #define X36_ENHANCED_CONTRAST_RECOVERY 0
 #endif
 
-#ifndef PER_APL_BOOST_STRENGTH_ENABLE
-    #define PER_APL_BOOST_STRENGTH_ENABLE 0
-#endif
-
 #ifndef ENABLE_APL_GRAPH
     #define ENABLE_APL_GRAPH 0
 #endif
@@ -208,7 +204,7 @@ static const float COMP_APL_1D[COMP_APL_COUNT] =
     4.530331
 };
 
-// Measured APL data used by the optional graph and per-APL controls.
+// Measured APL data used by the optional graph.
 static const int GRAPH_APL_COUNT = 10;
 static const int NIT_COUNT = 24;
 
@@ -512,105 +508,6 @@ uniform float OSDBrightness <
     ui_label = "OSD Brightness";
     UI_TOOLTIP("Sets OSD and graph brightness.")
 > = 0.5;
-
-#if PER_APL_BOOST_STRENGTH_ENABLE
-uniform bool EnablePerAPLBoostStrength <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_label = "Enable Per-APL Boost Strength";
-    UI_TOOLTIP("Uses the per-APL strength controls instead of the global strength.")
-> = true;
-
-uniform float APLBoostStrength03 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 3% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 3% APL.")
-> = 0.4;
-
-uniform float APLBoostStrength05 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 5% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 5% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength07 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 7% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 7% APL.")
-> = 0.9;
-
-uniform float APLBoostStrength10 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 10% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 10% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength14 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 14% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 14% APL.")
-> = 0.65;
-
-uniform float APLBoostStrength18 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 18% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 18% APL.")
-> = 0.54;
-
-uniform float APLBoostStrength22 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 22% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 22% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength25 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 25% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 25% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength35 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 35% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 35% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength50 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 50% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 50% APL.")
-> = 0.5;
-#endif
 
 #if PQHDRLUT_ENABLE
 uniform bool EnablePQHDRLUT <
@@ -1717,38 +1614,6 @@ float LookupMeasuredComp1D(float aplPct)
     );
 }
 
-#if PER_APL_BOOST_STRENGTH_ENABLE
-float GetPerAPLBoostStrengthAtIndex(int idx)
-{
-    if (idx == 0) return APLBoostStrength03;
-    if (idx == 1) return APLBoostStrength05;
-    if (idx == 2) return APLBoostStrength07;
-    if (idx == 3) return APLBoostStrength10;
-    if (idx == 4) return APLBoostStrength14;
-    if (idx == 5) return APLBoostStrength18;
-    if (idx == 6) return APLBoostStrength22;
-    if (idx == 7) return APLBoostStrength25;
-    if (idx == 8) return APLBoostStrength35;
-    return APLBoostStrength50;
-}
-
-float LookupPerAPLBoostStrength(float aplPct)
-{
-    if (!EnablePerAPLBoostStrength)
-        return MaxAPLBoostStrength;
-
-    float clampedAPL = clamp(aplPct, GRAPH_APL_POINTS[0], GRAPH_APL_POINTS[GRAPH_APL_COUNT - 1]);
-    int a0 = FindGraphAPLIndex(clampedAPL);
-    int a1 = min(a0 + 1, GRAPH_APL_COUNT - 1);
-
-    return SegmentLerp(
-        clampedAPL,
-        GRAPH_APL_POINTS[a0], GetPerAPLBoostStrengthAtIndex(a0),
-        GRAPH_APL_POINTS[a1], GetPerAPLBoostStrengthAtIndex(a1)
-    );
-}
-#endif
-
 float ComputeTemporalBlendFactor(float smoothingSeconds, float elapsedMs)
 {
     if (smoothingSeconds <= 1e-6)
@@ -1758,50 +1623,18 @@ float ComputeTemporalBlendFactor(float smoothingSeconds, float elapsedMs)
     return saturate(1.0 - exp(-dtSeconds / max(smoothingSeconds, 1e-6)));
 }
 
-
-float ComputeSceneBoostStrength(float currentAPL)
-{
-#if PER_APL_BOOST_STRENGTH_ENABLE
-    float aplPct = saturate(currentAPL) * 100.0;
-    float boostStrength = LookupPerAPLBoostStrength(aplPct);
-#else
-    float boostStrength = MaxAPLBoostStrength;
-#endif
-    return max(boostStrength, 0.0);
-}
-
-
-float ComputeSceneLogGainFromMeasuredComp(float measuredComp, float currentAPL)
-{
-    float safeMeasuredComp = max(measuredComp, 1.0);
-    return log2(safeMeasuredComp) * ComputeSceneBoostStrength(currentAPL);
-}
-
 float ComputeSceneLogGainFromAPL(float currentAPL)
 {
     float aplPct = saturate(currentAPL) * 100.0;
     float measuredComp = max(LookupMeasuredComp1D(aplPct), 1.0);
-    return ComputeSceneLogGainFromMeasuredComp(measuredComp, currentAPL);
+    return log2(measuredComp) * max(MaxAPLBoostStrength, 0.0);
 }
-
 
 // Upper bound for the closed-loop gain search.
 float ComputeCandidateMaxLogGain()
 {
     float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
-    float maxStrength = MaxAPLBoostStrength;
-
-#if PER_APL_BOOST_STRENGTH_ENABLE
-    if (EnablePerAPLBoostStrength)
-    {
-        maxStrength = 0.0;
-        [unroll]
-        for (int j = 0; j < GRAPH_APL_COUNT; ++j)
-            maxStrength = max(maxStrength, GetPerAPLBoostStrengthAtIndex(j));
-    }
-#endif
-
-    return max(log2(maxComp) * max(maxStrength, 0.0), 0.0);
+    return max(log2(maxComp) * max(MaxAPLBoostStrength, 0.0), 0.0);
 }
 
 
