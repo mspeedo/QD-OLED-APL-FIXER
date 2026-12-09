@@ -1150,8 +1150,8 @@ storage2D<float> StorageHLPQ_Coarse
 };
 
 
-#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH+1)/2)
-#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT+1)/2)
+#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
+#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
 #define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
 #define MG_BW ((MG_QW+1)/2)
@@ -5357,17 +5357,17 @@ bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
-// Architecture 1 (Temporal Amortized ADMM): 1/2-res (1720x720), 3 V(1,1) solves/frame (7 solver passes).
-// Persistent StateA/EdgeA warm-start with per-pixel luminance confidence gating (zero ghosting, exact MG2_16 limit).
+// Architecture 1 Iter 2A (Temporal Amortized ADMM): 3/8-res (1290x540), 3 V(1,1) solves/frame (7 solver passes).
+// Persistent StateA/EdgeA warm-start with per-pixel luminance confidence gating (L2-resident, zero ghosting).
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
 static const int2 MGSizeC=int2(MG_CW,MG_CH);
-static const float MGWt=1.25;
-static const float MGRho=2.5;
-static const float MGBoxRho=0.20;
+static const float MGWt=0.90;
+static const float MGRho=2.2;
+static const float MGBoxRho=0.176;
 static const float MGMass=0.08+MGBoxRho;
-static const float MGAlpha=1.80;
+static const float MGAlpha=1.75;
 static const float MGEdgeInv=MGRho/(MGRho+MGWt);
 static const float MGKQ=MGRho*0.25;
 static const float MGKB=MGRho*0.0625;
