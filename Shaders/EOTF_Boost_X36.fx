@@ -361,13 +361,13 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
-// Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard.
+// Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard; 2 = Enhanced.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0Gradient Optimized\0Enhanced\0Standard\0";
+    ui_items = "Off\0Standard\0Enhanced\0";
     ui_label = "Highlight Detail Recovery";
-    UI_TOOLTIP("Compare Standard, the original 160-iteration gradient reference, and the optimized coarse gradient solver.")
-> = 1;
+    UI_TOOLTIP("Restores highlight contrast compressed by Boost Roll-Off. Standard uses fast single-scale bilateral recovery; Enhanced uses the temporal multigrid gradient solver.")
+> = 2;
 
 uniform float HighlightFinePositive <
     hidden = true;
@@ -722,9 +722,9 @@ uniform bool GraphUsePQSpace <
 uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
-static const int HIGHLIGHT_MODE_FAST = 3;
-static const int HIGHLIGHT_MODE_QUALITY = 2;
-static const int HIGHLIGHT_MODE_GRADIENT = 1;
+static const int HIGHLIGHT_MODE_FAST = 1;
+static const int HIGHLIGHT_MODE_GRADIENT = 2;
+static const int HIGHLIGHT_MODE_QUALITY = -1;
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
@@ -4309,7 +4309,7 @@ groupshared float HL_SourceKneePQ_H;
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == HIGHLIGHT_MODE_NONE || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_FAST || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
@@ -4586,7 +4586,7 @@ void HL_FusedQualityV(uint3 groupID, uint3 threadID, float4 boostParams)
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == HIGHLIGHT_MODE_NONE || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_FAST || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
