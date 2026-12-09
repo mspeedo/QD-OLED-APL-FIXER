@@ -1150,8 +1150,8 @@ storage2D<float> StorageHLPQ_Coarse
 };
 
 
-#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
-#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
+#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH+1)/3)
+#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT+1)/3)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
 #define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
 #define MG_BW ((MG_QW+1)/2)
@@ -5357,15 +5357,15 @@ bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
-// Candidate 5A: 3/8-res (1290x540) Phase-Aligned Bilinear Extract + Folded Iter-0 +
+// Candidate 5B: 1/3-res (1147x480) Phase-Aligned Bilinear Extract + Folded Iter-0 +
 // V(1,1) Super-Fused Global V3 (5 solves, halo=4 24x24 CoarseV3 6.2KB, NO TexMGEdgeBound).
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
 static const int2 MGSizeC=int2(MG_CW,MG_CH);
-static const float MGWt=0.90;
-static const float MGRho=2.6;
-static const float MGBoxRho=0.208;
+static const float MGWt=0.80;
+static const float MGRho=2.4;
+static const float MGBoxRho=0.192;
 static const float MGMass=0.08+MGBoxRho;
 static const float MGAlpha=1.85;
 static const float MGEdgeInv=MGRho/(MGRho+MGWt);
