@@ -4254,7 +4254,7 @@ void MGResolveActivation(uint lane,float4 bp)
         float4 old=tex2Dfetch(StorageMGActivation,int2(0,0));
         uint stamp=MGFrameCount & 1048575u;
         uint previous=(MGFrameCount-1u)&1048575u;
-        bool history=active && old.r>0.5 && uint(old.b)==previous;
+        bool history=active && old.r>0.5 && (uint(old.b)==previous || uint(old.b)==stamp);
         tex2Dstore(StorageMGActivation,int2(0,0),float4(active?1.0:0.0,history?1.0:0.0,float(stamp),0.0));
     }
 }
@@ -5123,9 +5123,7 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
-    if(!IsEOTFBoostActive() || EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_GRADIENT || BoostRollOff<=0.0)
-        return false;
-    return tex2Dfetch(SamplerMGActivation,int2(0,0)).r>0.5;
+    return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
 // Temporal ADMM at 3/8 resolution, with three multigrid V-cycles per execution.
 // Source-luminance confidence gates the primal and dual warm start.
@@ -5207,6 +5205,7 @@ groupshared float MGInitDY[361];
 void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
     float4 bp=tex2Dfetch(SamplerBoostParams,int2(0,0));
     bool historyValid=tex2Dfetch(SamplerMGActivation,int2(0,0)).g>0.5;
     bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
@@ -5423,6 +5422,7 @@ float MGProlongB_V3(int2 p,int2 origin)
 void CS_MGCoarseV3(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
     int2 oq=int2(gid.xy)*16-4;
     int2 ob=oq/2,oc=oq/4;
     uint lane=tid.y*16+tid.x;
@@ -5513,6 +5513,7 @@ groupshared float MGS_SVQ[324];
 void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
     float2 inv2Q=0.5/float2(MGSizeQ);
@@ -5657,6 +5658,7 @@ void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 void CS_MGSuperStepAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
     float2 inv2Q=0.5/float2(MGSizeQ);
@@ -5808,6 +5810,7 @@ groupshared float MGFinalD[289];
 void CS_MGPostFinalBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerMGActivation,int2(0,0)).r<=0.5) return;
     int2 base=int2(gid.xy)*16;
     uint lane=tid.y*16+tid.x;
     float2 inv2Q=0.5/float2(MGSizeQ);
