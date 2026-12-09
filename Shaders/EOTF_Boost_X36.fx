@@ -98,9 +98,9 @@
     #endif
 #endif
 
-// 0: compile only the Normal/Off recovery pipeline; no Enhanced dispatches,
-// textures, or main-pass sampling; Normal is the default. 1: enable the
-// full recovery pipeline and default to Enhanced.
+// 0: compile only the Normal/Off recovery pipeline (default: Normal); no Enhanced dispatches,
+// textures, or main-pass sampling. 1: compile Enhanced-only recovery (Off / Enhanced,
+// default: Enhanced); compiles out Normal bilateral passes and textures for lower overhead.
 #ifndef X36_ENHANCED_DETAIL_RECOVERY
     #define X36_ENHANCED_DETAIL_RECOVERY 0
 #endif
@@ -371,26 +371,21 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
-// Retain preset compatibility: 0 = Off, 1 = Normal, 2 = Enhanced.
-// With Enhanced compiled out, legacy value 2 falls back to Normal.
+// Retain preset compatibility: 0 = Off, non-zero = active mode (Normal when 0, Enhanced when 1).
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
 #if X36_ENHANCED_DETAIL_RECOVERY
-    ui_items = "Off\0Normal (fast)\0Enhanced (slow)\0";
+    ui_items = "Off\0Enhanced\0";
 #else
     ui_items = "Off\0Normal (fast)\0";
 #endif
     ui_label = "Contrast Recovery";
 #if X36_ENHANCED_DETAIL_RECOVERY
-    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting. Normal (fast) recovers local detail; Enhanced (slow) preserves contrast across larger regions for natural HDR depth and highlight separation.")
+    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting using the temporal multigrid solver for natural HDR depth and highlight separation.")
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
 #endif
-#if X36_ENHANCED_DETAIL_RECOVERY
-> = 2;
-#else
 > = 1;
-#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
@@ -713,19 +708,15 @@ uniform bool GraphUsePQSpace <
 uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
-static const int HIGHLIGHT_MODE_FAST = 1;
-static const int HIGHLIGHT_MODE_GRADIENT = 2;
 
-#if X36_ENHANCED_DETAIL_RECOVERY
-    #define X36_STANDARD_DETAIL_ACTIVE (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST)
-#else
+#if !X36_ENHANCED_DETAIL_RECOVERY
     #define X36_STANDARD_DETAIL_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
-#endif
 
 // Normal contrast recovery tuning constants.
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Bilateral recovery strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
+#endif
 
 // HDR neural sharpening motion-adaptation constants.
 static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
@@ -1079,6 +1070,7 @@ storage2D<int> StorageAPLRowMeta
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
 // Normal contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
+#if !X36_ENHANCED_DETAIL_RECOVERY
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
 
@@ -1121,9 +1113,7 @@ storage2D<float> StorageHLPQ_B
 {
     Texture = TexHLPQ_B;
 };
-
-
-#if X36_ENHANCED_DETAIL_RECOVERY
+#else
 uniform uint MGFrameCount < source = "framecount"; >;
 // R: current active; G: warm-start allowed; B: frame-count stamp.
 texture TexMGActivation { Width=1; Height=1; Format=RGBA32F; };
@@ -1902,6 +1892,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
     return max(ApplyBT2390EETFToNitsWithPrecomputedParams(fullyBoostedNits, boostParams), safeInputLumaNits);
 }
 
+#if !X36_ENHANCED_DETAIL_RECOVERY
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
@@ -1936,6 +1927,7 @@ bool IsHighlightDetailActive(float4 boostParams)
         && (boostParams.r > 1.000001)
         && (boostParams.g > 0.0);
 }
+#endif
 
 
 // Apply analytical roll-off and the selected contrast recovery mode.
@@ -1968,7 +1960,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
 #if X36_ENHANCED_DETAIL_RECOVERY
-    if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT && boostParams.r > 1.000001 && BoostRollOff > 0.0)
+    if (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
         float orig=NitsToPQ(safeInputLumaNits);
         if(rolledOffPQ<=orig) return safeInputLumaNits;
@@ -1981,8 +1973,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         float x=clamp(orig+d,lo,hi);
         return max(PQToLinearScalar(x)*10000.0,safeInputLumaNits);
     }
-#endif
-
+    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+#else
     if (!IsHighlightDetailActive(boostParams))
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
@@ -2004,6 +1996,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     }
 
     return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+#endif
 }
 
 float Max3(float3 v)
@@ -3431,7 +3424,20 @@ groupshared float APL_FrameLutGain;
     } \
     barrier();
 
-float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHistory)
+#if HDR_PIPELINE_COMPILED && X36_ENHANCED_DETAIL_RECOVERY
+// Publish the gain-only activation state from lane 0 of the APL solve pass.
+void MGResolveActivation(float4 bp)
+{
+    bool active=IsEOTFBoostActive() && (EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_NONE) && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
+    float4 old=tex2Dfetch(StorageMGActivation,int2(0,0));
+    uint stamp=MGFrameCount & 1048575u;
+    uint previous=(MGFrameCount-1u)&1048575u;
+    bool history=active && old.r>0.5 && (uint(old.b)==previous || uint(old.b)==stamp);
+    tex2Dstore(StorageMGActivation,int2(0,0),float4(active?1.0:0.0,history?1.0:0.0,float(stamp),0.0));
+}
+#endif
+
+float4 UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHistory)
 {
     float targetLogGain = ComputeSceneLogGainFromAPL(targetAPL);
     float smoothedLogGain = targetLogGain;
@@ -3456,7 +3462,7 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist
     float4 finalParams = ComputeBoostRolloffParamsFromSceneLogGain(smoothedLogGain);
     tex2Dstore(StorageAPL, int2(0, 0), float4(targetAPL, targetAPL, 1.0, smoothedLogGain));
     tex2Dstore(StorageBoostParams, int2(0, 0), finalParams);
-    return finalParams.r;
+    return finalParams;
 }
 
 #if HDR_PIPELINE_COMPILED
@@ -3885,18 +3891,18 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
 
     if (localIndex == 0)
     {
-        float frameGain = 1.0;
+        float4 finalBoostParams = float4(1.0, 0.0, 1.0, 0.0);
 
         if (!runHistogram)
         {
             if (boostActive)
             {
-                frameGain = UpdateSmoothedLogGain(prevData.r, prevData.a, prevData.b > 0.0);
+                finalBoostParams = UpdateSmoothedLogGain(prevData.r, prevData.a, prevData.b > 0.0);
             }
             else
             {
                 tex2Dstore(StorageAPL, int2(0, 0), float4(prevData.r, prevData.r, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+                tex2Dstore(StorageBoostParams, int2(0, 0), finalBoostParams);
             }
         }
         else
@@ -3937,16 +3943,19 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             {
                 float gMax = ComputeCandidateMaxLogGain();
                 float currentDisplayAPL = SolveClosedLoopDisplayAPLFromResponseNodes(rawAPL, responseNodes, gMax);
-                frameGain = UpdateSmoothedLogGain(currentDisplayAPL, prevData.a, prevData.b > 0.0);
+                finalBoostParams = UpdateSmoothedLogGain(currentDisplayAPL, prevData.a, prevData.b > 0.0);
             }
             else
             {
                 tex2Dstore(StorageAPL, int2(0, 0), float4(rawAPL, rawAPL, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+                tex2Dstore(StorageBoostParams, int2(0, 0), finalBoostParams);
             }
         }
 
-        APL_FrameLutGain = frameGain;
+#if HDR_PIPELINE_COMPILED && X36_ENHANCED_DETAIL_RECOVERY
+        MGResolveActivation(finalBoostParams);
+#endif
+        APL_FrameLutGain = finalBoostParams.r;
     }
     barrier();
 
@@ -4161,6 +4170,7 @@ float3 DrawStatsOverlay(float2 texcoord, float3 sceneColor, float rawInputAPL, f
 // 9. NORMAL CONTRAST RECOVERY
 // ============================================================================
 
+#if !X36_ENHANCED_DETAIL_RECOVERY
 // Half-resolution PQ extraction and separable groupshared bilateral filtering.
 #define APL_HL_HALO 24
 
@@ -4184,20 +4194,6 @@ float HL_ExtractPQAt(int hx, int hy, bool isPQ)
 
 groupshared float HL_TileRow[128 + APL_HL_HALO * 2];
 groupshared float HL_SourceKneePQ_H;
-
-#if X36_ENHANCED_DETAIL_RECOVERY
-// Publish the gain-only activation state from the otherwise inactive
-// vertical bilateral pass. No scan or workgroup synchronization is needed.
-void MGResolveActivation(float4 bp)
-{
-    bool active=IsEOTFBoostActive() && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
-    float4 old=tex2Dfetch(StorageMGActivation,int2(0,0));
-    uint stamp=MGFrameCount & 1048575u;
-    uint previous=(MGFrameCount-1u)&1048575u;
-    bool history=active && old.r>0.5 && (uint(old.b)==previous || uint(old.b)==stamp);
-    tex2Dstore(StorageMGActivation,int2(0,0),float4(active?1.0:0.0,history?1.0:0.0,float(stamp),0.0));
-}
-#endif
 
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
@@ -4289,15 +4285,6 @@ groupshared float HL_SourceKneePQ_V;
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-#if X36_ENHANCED_DETAIL_RECOVERY
-    [branch]
-    if(EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT)
-    {
-        if(all(groupID.xy==0u) && all(threadID.xy==0u))
-            MGResolveActivation(tex2Dfetch(SamplerBoostParams,int2(0,0)));
-        return;
-    }
-#endif
     if (!IsEOTFBoostActive() || !X36_STANDARD_DETAIL_ACTIVE || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
@@ -4398,6 +4385,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         }
     }
 }
+#endif
 
 // ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
@@ -5054,7 +5042,7 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
-    return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
+    return IsEOTFBoostActive() && EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_NONE && BoostRollOff>0.0;
 }
 // Temporal ADMM at 3/8 resolution, with three multigrid V-cycles per execution.
 // Source-luminance confidence gates the primal and dual warm start.
@@ -5965,6 +5953,7 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
+#if !X36_ENHANCED_DETAIL_RECOVERY
     pass HL_Extract_And_Bilateral_H
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
@@ -5982,8 +5971,7 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
-
-#if X36_ENHANCED_DETAIL_RECOVERY
+#else
     pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalStep_1 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
