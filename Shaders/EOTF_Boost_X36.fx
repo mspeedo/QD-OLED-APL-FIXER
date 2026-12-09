@@ -94,6 +94,12 @@
     #endif
 #endif
 
+// 0: compile only the Standard/Off recovery pipeline; no Enhanced dispatches,
+// textures, or main-pass sampling. 1: retain the full RC recovery pipeline.
+#ifndef X36_ENHANCED_DETAIL_RECOVERY
+    #define X36_ENHANCED_DETAIL_RECOVERY 1
+#endif
+
 #ifndef PER_APL_BOOST_STRENGTH_ENABLE
     #define PER_APL_BOOST_STRENGTH_ENABLE 0
 #endif
@@ -360,13 +366,26 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
-// Retain the preset key: legacy numeric Off/On (0/1) maps to Off/Standard; 2 = Enhanced.
+// Retain preset compatibility: 0 = Off, 1 = Standard, 2 = Enhanced.
+// With Enhanced compiled out, legacy value 2 falls back to Standard.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
+#if X36_ENHANCED_DETAIL_RECOVERY
     ui_items = "Off\0Standard\0Enhanced\0";
+#else
+    ui_items = "Off\0Standard\0";
+#endif
     ui_label = "Highlight Detail Recovery";
+#if X36_ENHANCED_DETAIL_RECOVERY
     UI_TOOLTIP("Restores highlight contrast compressed by Boost Roll-Off. Standard uses fast single-scale bilateral recovery; Enhanced uses the temporal multigrid gradient solver.")
+#else
+    UI_TOOLTIP("Restores highlight contrast compressed by Boost Roll-Off using the fast bilateral filter. Enhanced is disabled at compile time.")
+#endif
+#if X36_ENHANCED_DETAIL_RECOVERY
 > = 2;
+#else
+> = 1;
+#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
@@ -691,6 +710,12 @@ uniform uint MeasurementClockMs < source = "timer"; >;
 static const int HIGHLIGHT_MODE_NONE = 0;
 static const int HIGHLIGHT_MODE_FAST = 1;
 static const int HIGHLIGHT_MODE_GRADIENT = 2;
+
+#if X36_ENHANCED_DETAIL_RECOVERY
+    #define X36_STANDARD_DETAIL_ACTIVE (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST)
+#else
+    #define X36_STANDARD_DETAIL_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
+#endif
 
 // Highlight Detail Recovery tuning constants (edit here if needed).
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
@@ -1093,6 +1118,7 @@ storage2D<float> StorageHLPQ_B
 };
 
 
+#if X36_ENHANCED_DETAIL_RECOVERY
 #define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
 #define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
 #define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
@@ -1124,6 +1150,7 @@ texture TexMGQC { Width=MG_QW; Height=MG_QH; Format=R16F; };
 sampler SamplerMGQCLinear { Texture=TexMGQC; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float> StorageMGQC { Texture=TexMGQC; };
 sampler SamplerMGOutput { Texture=TexMGStateA; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+#endif
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -1887,7 +1914,7 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 bool IsHighlightDetailActive(float4 boostParams)
 {
     return IsEOTFBoostActive()
-        && (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_FAST)
+        && X36_STANDARD_DETAIL_ACTIVE
         && (HIGHLIGHT_DETAIL_RECOVERY_FAST > 1e-4)
         && (BoostRollOff > 0.0)
         && (boostParams.r > 1.000001)
@@ -1924,6 +1951,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
+#if X36_ENHANCED_DETAIL_RECOVERY
     if (EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
         float orig=NitsToPQ(safeInputLumaNits);
@@ -1937,6 +1965,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         float x=clamp(orig+d,lo,hi);
         return max(PQToLinearScalar(x)*10000.0,safeInputLumaNits);
     }
+#endif
 
     if (!IsHighlightDetailActive(boostParams))
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
@@ -4143,7 +4172,7 @@ groupshared float HL_SourceKneePQ_H;
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_FAST || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || !X36_STANDARD_DETAIL_ACTIVE || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
@@ -4230,7 +4259,7 @@ groupshared float HL_SourceKneePQ_V;
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery != HIGHLIGHT_MODE_FAST || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || !X36_STANDARD_DETAIL_ACTIVE || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
     float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
@@ -4986,8 +5015,8 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 
 
 
-#if HDR_PIPELINE_COMPILED
-// Half-resolution exact block means, global ADMM with compact multigrid linear step.
+#if HDR_PIPELINE_COMPILED && X36_ENHANCED_DETAIL_RECOVERY
+// Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
@@ -6148,6 +6177,7 @@ technique EOTF_Boost_1D_APL_LUT
 
 
 
+#if X36_ENHANCED_DETAIL_RECOVERY
     pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalStep_1 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
@@ -6155,6 +6185,7 @@ technique EOTF_Boost_1D_APL_LUT
     pass Gradient_GlobalStep_2 { ComputeShader=CS_MGSuperStepAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_3 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalFinal { ComputeShader=CS_MGPostFinalBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+#endif
 
     pass Main_Boost
     {
