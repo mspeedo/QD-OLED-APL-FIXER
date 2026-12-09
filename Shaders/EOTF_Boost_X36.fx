@@ -4934,7 +4934,7 @@ void VS_MainPass(
 
     float effectiveSharpenIntensity = 0.0;
 #if HDR_PIPELINE_COMPILED
-    if (shaderActive && EnableNeuralSharpen && !(boostActive && EnableHighlightDetailRecovery == HIGHLIGHT_MODE_GRADIENT))
+    if (shaderActive && EnableNeuralSharpen)
     {
         effectiveSharpenIntensity = NeuralSharpenIntensity;
         if (NeuralSharpenMotionBoost > 0.0001)
