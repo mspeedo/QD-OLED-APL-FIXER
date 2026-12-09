@@ -371,13 +371,13 @@ uniform float MaxAPLBoostStrength <
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
 #if X36_ENHANCED_DETAIL_RECOVERY
-    ui_items = "Off\0Standard\0Enhanced\0";
+    ui_items = "Off\0Normal (fast)\0Enhanced (slow)\0";
 #else
-    ui_items = "Off\0Standard\0";
+    ui_items = "Off\0Normal (fast)\0";
 #endif
     ui_label = "Contrast Recovery";
 #if X36_ENHANCED_DETAIL_RECOVERY
-    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting. Standard recovers local detail; Enhanced preserves contrast across larger regions for natural HDR depth and highlight separation.")
+    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting. Normal (fast) recovers local detail; Enhanced (slow) preserves contrast across larger regions for natural HDR depth and highlight separation.")
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
 #endif
