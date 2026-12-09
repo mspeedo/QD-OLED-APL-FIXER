@@ -59,11 +59,16 @@
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
 #define TexHLPQ_Coarse X36_TEXTURE_JOIN(X36_TexHLPQ_Coarse_, __FILE_NAME_HASH__)
 #define TexGradCoarseData X36_TEXTURE_JOIN(X36_TexGradCoarseData_, __FILE_NAME_HASH__)
+#define TexMGBox X36_TEXTURE_JOIN(X36_TexMGBox_, __FILE_NAME_HASH__)
+#define TexMGEdgeBound X36_TEXTURE_JOIN(X36_TexMGEdgeBound_, __FILE_NAME_HASH__)
 #define TexMGStateA X36_TEXTURE_JOIN(X36_TexMGStateA_, __FILE_NAME_HASH__)
 #define TexMGStateB X36_TEXTURE_JOIN(X36_TexMGStateB_, __FILE_NAME_HASH__)
 #define TexMGEdgeA X36_TEXTURE_JOIN(X36_TexMGEdgeA_, __FILE_NAME_HASH__)
 #define TexMGEdgeB X36_TEXTURE_JOIN(X36_TexMGEdgeB_, __FILE_NAME_HASH__)
-#define TexMGPre X36_TEXTURE_JOIN(X36_TexMGPre_, __FILE_NAME_HASH__)
+#define TexMGRhs X36_TEXTURE_JOIN(X36_TexMGRhs_, __FILE_NAME_HASH__)
+#define TexMGX1 X36_TEXTURE_JOIN(X36_TexMGX1_, __FILE_NAME_HASH__)
+#define TexMGQR X36_TEXTURE_JOIN(X36_TexMGQR_, __FILE_NAME_HASH__)
+#define TexMGQC X36_TEXTURE_JOIN(X36_TexMGQC_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
@@ -1156,24 +1161,41 @@ storage2D<float> StorageHLPQ_Coarse
 #define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
 #define MG_BW ((MG_QW+1)/2)
 #define MG_BH ((MG_QH+1)/2)
+#define MG_CW ((MG_BW+1)/2)
+#define MG_CH ((MG_BH+1)/2)
 texture TexGradCoarseData { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
 sampler SamplerGradCoarseData { Texture=TexGradCoarseData; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
 storage2D<float4> StorageGradCoarseData { Texture=TexGradCoarseData; };
-texture TexMGStateA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+texture TexMGBox { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGBox { Texture=TexMGBox; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGBox { Texture=TexMGBox; };
+texture TexMGEdgeBound { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGEdgeBound { Texture=TexMGEdgeBound; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGEdgeBound { Texture=TexMGEdgeBound; };
+texture TexMGStateA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGStateA { Texture=TexMGStateA; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float4> StorageMGStateA { Texture=TexMGStateA; };
-texture TexMGStateB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+texture TexMGStateB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGStateB { Texture=TexMGStateB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float4> StorageMGStateB { Texture=TexMGStateB; };
-texture TexMGEdgeA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+texture TexMGEdgeA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGEdgeA { Texture=TexMGEdgeA; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float4> StorageMGEdgeA { Texture=TexMGEdgeA; };
-texture TexMGEdgeB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
+texture TexMGEdgeB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
 sampler SamplerMGEdgeB { Texture=TexMGEdgeB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 storage2D<float4> StorageMGEdgeB { Texture=TexMGEdgeB; };
-texture TexMGPre { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA32F; };
-sampler SamplerMGPre { Texture=TexMGPre; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
-storage2D<float4> StorageMGPre { Texture=TexMGPre; };
+texture TexMGRhs { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
+sampler SamplerMGRhs { Texture=TexMGRhs; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGRhs { Texture=TexMGRhs; };
+texture TexMGX1 { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=R16F; };
+sampler SamplerMGX1 { Texture=TexMGX1; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGX1 { Texture=TexMGX1; };
+texture TexMGQR { Width=MG_QW; Height=MG_QH; Format=R16F; };
+sampler SamplerMGQR { Texture=TexMGQR; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGQR { Texture=TexMGQR; };
+texture TexMGQC { Width=MG_QW; Height=MG_QH; Format=R16F; };
+sampler SamplerMGQCLinear { Texture=TexMGQC; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGQC { Texture=TexMGQC; };
 sampler SamplerMGOutput { Texture=TexMGStateA; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
@@ -5400,13 +5422,21 @@ void CS_GradCoarseExtract(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             tex2Dstore(StorageGradCoarseData,cp,(GradExtractTile[lane]+GradExtractTile[lane+1]+GradExtractTile[lane+16]+GradExtractTile[lane+17])*0.25);
     }
 }
-// ADMM state: (linear iterate d, bounded split v, box scaled dual q, unused).
-// Edge state: (horizontal/vertical split z, horizontal/vertical scaled dual u).
-// A/B ping-pong is mandatory; the linear iterate is written to separate R32F.
+// Half-resolution ADMM with Global-Half + Tiled-Quarter 4-level V-cycle (V3),
+// FP16 state/edge/bound textures, scaled penalty (rho=2.5, boxrho=0.20, alpha=1.8),
+// and explicit disjoint A/B resource bindings (8 outer iterations).
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
-static const float MGMass=0.16;
+static const int2 MGSizeC=int2(MG_CW,MG_CH);
+static const float MGRho=2.5;
+static const float MGBoxRho=0.20;
+static const float MGMass=0.08+MGBoxRho;
+static const float MGAlpha=1.8;
+static const float MGEdgeInv=MGRho/(MGRho+1.25);
+static const float MGKQ=MGRho*0.25;
+static const float MGKB=MGRho*0.0625;
+static const float MGKC=MGRho*0.015625;
 
 int2 MGClamp(int2 p,int2 dims)
 {
@@ -5429,260 +5459,380 @@ float4 MGData(int2 p)
 {
     return tex2Dfetch(SamplerGradCoarseData,MGClamp(p,MGSizeF));
 }
-float MGBaselineOffset(int2 p)
-{
-    float4 v=MGData(p);return v.g-v.r;
-}
+
 [shader("compute")]
 void CS_MGInit(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
     int2 p=int2(gid.xy)*16+int2(tid.xy);
     if(!MGInside(p,MGSizeF)) return;
-    float d=MGBaselineOffset(p);
-    float2 z=float2(MGBaselineOffset(p+int2(1,0))-d,MGBaselineOffset(p+int2(0,1))-d);
-    tex2Dstore(StorageMGStateA,p,float4(d,d,0.0,0.0));
+    float4 d00=MGData(p);
+    float d0=d00.g-d00.r;
+    float ld=d00.b-d00.r;
+    float hd=d00.a-d00.r;
+    float4 dx=MGData(p+int2(1,0));
+    float4 dy=MGData(p+int2(0,1));
+    float2 delX=dx.rg-d00.rg;
+    float mnX=min(min(delX.x,delX.y),0.0)-delX.x;
+    float mxX=max(max(delX.x,delX.y),0.0)-delX.x;
+    float2 delY=dy.rg-d00.rg;
+    float mnY=min(min(delY.x,delY.y),0.0)-delY.x;
+    float mxY=max(max(delY.x,delY.y),0.0)-delY.x;
+    float2 z=float2((dx.g-dx.r)-d0,(dy.g-dy.r)-d0);
+    tex2Dstore(StorageMGBox,p,float4(d0,ld,hd,0.0));
+    tex2Dstore(StorageMGEdgeBound,p,float4(mnX,mxX,mnY,mxY));
+    tex2Dstore(StorageMGStateA,p,float4(d0,d0,0.0,0.0));
     tex2Dstore(StorageMGEdgeA,p,float4(z,0.0,0.0));
 }
-float4 MGReadState(int2 p,bool useB)
+
+// Pass 1 (per iteration): Half-res RHS, pre-smooth, and 2x2 residual restriction to quarter grid.
+// Disjoint A and B entry points prevent any cross-pair resource bindings.
+groupshared float MGPreX1[324];
+groupshared float MGPreRhs[256];
+groupshared float MGPreR[256];
+
+[shader("compute")]
+void CS_MGPreRestrictA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
-    p=MGClamp(p,MGSizeF);
-    return useB?tex2Dfetch(SamplerMGStateB,p):tex2Dfetch(SamplerMGStateA,p);
-}
-float4 MGReadEdge(int2 p,bool useB)
-{
-    return useB?tex2Dfetch(SamplerMGEdgeB,p):tex2Dfetch(SamplerMGEdgeA,p);
-}
-float MGRhs(int2 p,bool useB,float4 state)
-{
-    float4 e=MGReadEdge(p,useB);
-    float rhs=0.08*MGBaselineOffset(p)+0.08*(state.g-state.b)-e.r-e.g+e.b+e.a;
-    if(p.x>0) { float4 v=MGReadEdge(p-int2(1,0),useB); rhs+=v.r-v.b; }
-    if(p.y>0) { float4 v=MGReadEdge(p-int2(0,1),useB); rhs+=v.g-v.a; }
-    return rhs;
+    if(!GradEnabled()) return;
+    int2 base=int2(gid.xy)*16;
+    uint lane=tid.y*16+tid.x;
+    for(uint k=lane;k<324;k+=256)
+    {
+        int2 loc=int2(int(k%18),int(k/18));
+        int2 rawP=base+loc-int2(1,1);
+        int2 p=MGClamp(rawP,MGSizeF);
+        float4 st=tex2Dfetch(SamplerMGStateA,p);
+        float4 e=tex2Dfetch(SamplerMGEdgeA,p);
+        float d0=tex2Dfetch(SamplerMGBox,p).r;
+        float adj=-e.r-e.g+e.b+e.a;
+        if(p.x>0) { float4 v=tex2Dfetch(SamplerMGEdgeA,p-int2(1,0)); adj+=v.r-v.b; }
+        if(p.y>0) { float4 v=tex2Dfetch(SamplerMGEdgeA,p-int2(0,1)); adj+=v.g-v.a; }
+        float rhs=0.08*d0+MGBoxRho*(st.g-st.b)+MGRho*adj;
+        float x=st.r;
+        float sum=tex2Dfetch(SamplerMGStateA,MGClamp(p-int2(1,0),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateA,MGClamp(p+int2(1,0),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateA,MGClamp(p-int2(0,1),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateA,MGClamp(p+int2(0,1),MGSizeF)).r;
+        float x1=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
+        MGPreX1[k]=x1;
+        if(loc.x>=1 && loc.x<=16 && loc.y>=1 && loc.y<=16)
+        {
+            MGPreRhs[(loc.y-1)*16+(loc.x-1)]=rhs;
+            if(MGInside(rawP,MGSizeF))
+            {
+                tex2Dstore(StorageMGRhs,rawP,rhs);
+                tex2Dstore(StorageMGX1,rawP,x1);
+            }
+        }
+    }
+    barrier();
+    int2 rawP=base+int2(tid.xy);
+    if(MGInside(rawP,MGSizeF))
+    {
+        int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
+        float x1=MGPreX1[idx];
+        float sum=MGPreX1[idx-1]+MGPreX1[idx+1]+MGPreX1[idx-18]+MGPreX1[idx+18];
+        MGPreR[lane]=MGPreRhs[lane]-MGMass*x1-MGRho*(4.0*x1-sum);
+    }
+    barrier();
+    if((tid.x&1u)==0u && (tid.y&1u)==0u)
+    {
+        int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+        if(MGInside(q,MGSizeQ))
+        {
+            int tx0=int(tid.x),ty0=int(tid.y);
+            int tx1=(base.x+tx0+1<MGSizeF.x)?(tx0+1):tx0;
+            int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
+            float qr=0.25*(MGPreR[ty0*16+tx0]+MGPreR[ty0*16+tx1]
+                          +MGPreR[ty1*16+tx0]+MGPreR[ty1*16+tx1]);
+            tex2Dstore(StorageMGQR,q,qr);
+        }
+    }
 }
 
-// 16x16 output core, 16-cell halo, 48/24/12 grids. Independent groups
-// implement one whole compact V-cycle. 24,768 bytes shared memory.
-// Each restriction uses edge-padded exact means. All Neumann boundaries
-// use the real grid limits, not the workgroup tile limits.
-groupshared float MGFR[2304];
-groupshared float MGFX[2304];
-groupshared float MGQR[576];
-groupshared float MGQX[576];
-groupshared float MGBR[144];
-groupshared float MGBX[144];
-groupshared float MGBY[144];
+[shader("compute")]
+void CS_MGPreRestrictB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    int2 base=int2(gid.xy)*16;
+    uint lane=tid.y*16+tid.x;
+    for(uint k=lane;k<324;k+=256)
+    {
+        int2 loc=int2(int(k%18),int(k/18));
+        int2 rawP=base+loc-int2(1,1);
+        int2 p=MGClamp(rawP,MGSizeF);
+        float4 st=tex2Dfetch(SamplerMGStateB,p);
+        float4 e=tex2Dfetch(SamplerMGEdgeB,p);
+        float d0=tex2Dfetch(SamplerMGBox,p).r;
+        float adj=-e.r-e.g+e.b+e.a;
+        if(p.x>0) { float4 v=tex2Dfetch(SamplerMGEdgeB,p-int2(1,0)); adj+=v.r-v.b; }
+        if(p.y>0) { float4 v=tex2Dfetch(SamplerMGEdgeB,p-int2(0,1)); adj+=v.g-v.a; }
+        float rhs=0.08*d0+MGBoxRho*(st.g-st.b)+MGRho*adj;
+        float x=st.r;
+        float sum=tex2Dfetch(SamplerMGStateB,MGClamp(p-int2(1,0),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateB,MGClamp(p+int2(1,0),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateB,MGClamp(p-int2(0,1),MGSizeF)).r
+                 +tex2Dfetch(SamplerMGStateB,MGClamp(p+int2(0,1),MGSizeF)).r;
+        float x1=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
+        MGPreX1[k]=x1;
+        if(loc.x>=1 && loc.x<=16 && loc.y>=1 && loc.y<=16)
+        {
+            MGPreRhs[(loc.y-1)*16+(loc.x-1)]=rhs;
+            if(MGInside(rawP,MGSizeF))
+            {
+                tex2Dstore(StorageMGRhs,rawP,rhs);
+                tex2Dstore(StorageMGX1,rawP,x1);
+            }
+        }
+    }
+    barrier();
+    int2 rawP=base+int2(tid.xy);
+    if(MGInside(rawP,MGSizeF))
+    {
+        int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
+        float x1=MGPreX1[idx];
+        float sum=MGPreX1[idx-1]+MGPreX1[idx+1]+MGPreX1[idx-18]+MGPreX1[idx+18];
+        MGPreR[lane]=MGPreRhs[lane]-MGMass*x1-MGRho*(4.0*x1-sum);
+    }
+    barrier();
+    if((tid.x&1u)==0u && (tid.y&1u)==0u)
+    {
+        int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+        if(MGInside(q,MGSizeQ))
+        {
+            int tx0=int(tid.x),ty0=int(tid.y);
+            int tx1=(base.x+tx0+1<MGSizeF.x)?(tx0+1):tx0;
+            int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
+            float qr=0.25*(MGPreR[ty0*16+tx0]+MGPreR[ty0*16+tx1]
+                          +MGPreR[ty1*16+tx0]+MGPreR[ty1*16+tx1]);
+            tex2Dstore(StorageMGQR,q,qr);
+        }
+    }
+}
+
+// Pass 2 (per iteration): Quarter/Eighth/Sixteenth 3-level coarse V-cycle on quarter grid
+// (1/4 native pixels, 4x fewer workgroups, L2-resident R16F input/output).
+groupshared float MGQR_S[2304];
+groupshared float MGQX_S[2304];
+groupshared float MGBR_S[576];
+groupshared float MGBX_S[576];
+groupshared float MGCR_S[144];
+groupshared float MGCX_S[144];
+groupshared float MGCY_S[144];
 
 int MGIndex(int2 p,int2 origin,int2 dims,int side)
 {
     int2 q=clamp(MGClamp(p,dims)-origin,int2(0,0),int2(side-1,side-1));
     return q.y*side+q.x;
 }
-float MGFValue(int2 p,int2 origin) { return MGFX[MGIndex(p,origin,MGSizeF,48)]; }
-float MGQValue(int2 p,int2 origin) { return MGQX[MGIndex(p,origin,MGSizeQ,24)]; }
-float MGBValue(int2 p,int2 origin) { return MGBX[MGIndex(p,origin,MGSizeB,12)]; }
-float MGFResidual(int2 p,int2 origin)
-{
-    p=MGClamp(p,MGSizeF);
-    int i=MGIndex(p,origin,MGSizeF,48);float x=MGFX[i];
-    float sum=MGFValue(p-int2(1,0),origin)+MGFValue(p+int2(1,0),origin)
-             +MGFValue(p-int2(0,1),origin)+MGFValue(p+int2(0,1),origin);
-    return MGFR[i]-MGMass*x-(4.0*x-sum);
-}
-float MGQResidual(int2 p,int2 origin)
+float MGQVal_V3(int2 p,int2 origin) { return MGQX_S[MGIndex(p,origin,MGSizeQ,48)]; }
+float MGBVal_V3(int2 p,int2 origin) { return MGBX_S[MGIndex(p,origin,MGSizeB,24)]; }
+float MGCVal_V3(int2 p,int2 origin) { return MGCX_S[MGIndex(p,origin,MGSizeC,12)]; }
+float MGQRes_V3(int2 p,int2 origin)
 {
     p=MGClamp(p,MGSizeQ);
-    int i=MGIndex(p,origin,MGSizeQ,24);float x=MGQX[i];
-    float sum=MGQValue(p-int2(1,0),origin)+MGQValue(p+int2(1,0),origin)
-             +MGQValue(p-int2(0,1),origin)+MGQValue(p+int2(0,1),origin);
-    return MGQR[i]-MGMass*x-0.25*(4.0*x-sum);
+    int i=MGIndex(p,origin,MGSizeQ,48);float x=MGQX_S[i];
+    float sum=MGQVal_V3(p-int2(1,0),origin)+MGQVal_V3(p+int2(1,0),origin)
+             +MGQVal_V3(p-int2(0,1),origin)+MGQVal_V3(p+int2(0,1),origin);
+    return MGQR_S[i]-MGMass*x-MGKQ*(4.0*x-sum);
 }
-float MGBResidual(int2 p,int2 origin)
+float MGBRes_V3(int2 p,int2 origin)
 {
     p=MGClamp(p,MGSizeB);
-    int i=MGIndex(p,origin,MGSizeB,12);float x=MGBX[i];
-    float sum=MGBValue(p-int2(1,0),origin)+MGBValue(p+int2(1,0),origin)
-             +MGBValue(p-int2(0,1),origin)+MGBValue(p+int2(0,1),origin);
-    return MGBR[i]-MGMass*x-0.0625*(4.0*x-sum);
+    int i=MGIndex(p,origin,MGSizeB,24);float x=MGBX_S[i];
+    float sum=MGBVal_V3(p-int2(1,0),origin)+MGBVal_V3(p+int2(1,0),origin)
+             +MGBVal_V3(p-int2(0,1),origin)+MGBVal_V3(p+int2(0,1),origin);
+    return MGBR_S[i]-MGMass*x-MGKB*(4.0*x-sum);
 }
-float MGProlongB(int2 p,int2 origin)
+float MGCRes_V3(int2 p,int2 origin)
+{
+    p=MGClamp(p,MGSizeC);
+    int i=MGIndex(p,origin,MGSizeC,12);float x=MGCX_S[i];
+    float sum=MGCVal_V3(p-int2(1,0),origin)+MGCVal_V3(p+int2(1,0),origin)
+             +MGCVal_V3(p-int2(0,1),origin)+MGCVal_V3(p+int2(0,1),origin);
+    return MGCR_S[i]-MGMass*x-MGKC*(4.0*x-sum);
+}
+float MGProlongC_V3(int2 p,int2 origin)
 {
     float2 t=(float2(p)+0.5)*0.5-0.5;
     int2 a=int2(floor(t));float2 f=frac(t);
-    float v00=MGBY[MGIndex(a,origin,MGSizeB,12)];
-    float v10=MGBY[MGIndex(a+int2(1,0),origin,MGSizeB,12)];
-    float v01=MGBY[MGIndex(a+int2(0,1),origin,MGSizeB,12)];
-    float v11=MGBY[MGIndex(a+int2(1,1),origin,MGSizeB,12)];
+    float v00=MGCY_S[MGIndex(a,origin,MGSizeC,12)];
+    float v10=MGCY_S[MGIndex(a+int2(1,0),origin,MGSizeC,12)];
+    float v01=MGCY_S[MGIndex(a+int2(0,1),origin,MGSizeC,12)];
+    float v11=MGCY_S[MGIndex(a+int2(1,1),origin,MGSizeC,12)];
     return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
 }
-float MGProlongQ(int2 p,int2 origin)
+float MGProlongB_V3(int2 p,int2 origin)
 {
     float2 t=(float2(p)+0.5)*0.5-0.5;
     int2 a=int2(floor(t));float2 f=frac(t);
-    float v00=MGQR[MGIndex(a,origin,MGSizeQ,24)];
-    float v10=MGQR[MGIndex(a+int2(1,0),origin,MGSizeQ,24)];
-    float v01=MGQR[MGIndex(a+int2(0,1),origin,MGSizeQ,24)];
-    float v11=MGQR[MGIndex(a+int2(1,1),origin,MGSizeQ,24)];
+    float v00=MGBR_S[MGIndex(a,origin,MGSizeB,24)];
+    float v10=MGBR_S[MGIndex(a+int2(1,0),origin,MGSizeB,24)];
+    float v01=MGBR_S[MGIndex(a+int2(0,1),origin,MGSizeB,24)];
+    float v11=MGBR_S[MGIndex(a+int2(1,1),origin,MGSizeB,24)];
     return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
 }
-// Calculate each fine-grid RHS and initial Jacobi update exactly once.
-void MGPreSmooth(uint3 gid,uint3 tid,bool useB)
+
+[shader("compute")]
+void CS_MGCoarseV3(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
-    int2 p=int2(gid.xy)*16+int2(tid.xy);
-    if(!MGInside(p,MGSizeF)) return;
-    float4 state=MGReadState(p,useB);
-    float rhs=MGRhs(p,useB,state);
-    float x=state.r;
-    float sum=MGReadState(p-int2(1,0),useB).r+MGReadState(p+int2(1,0),useB).r
-             +MGReadState(p-int2(0,1),useB).r+MGReadState(p+int2(0,1),useB).r;
-    float xn=x+0.8*(rhs-MGMass*x-(4.0*x-sum))/MGDiag(p,MGSizeF,1.0);
-    tex2Dstore(StorageMGPre,p,float4(rhs,xn,0.0,0.0));
-}
-[shader("compute")]
-void CS_MGPreA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gid,tid,false); }
-[shader("compute")]
-void CS_MGPreB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID) { MGPreSmooth(gid,tid,true); }
-
-void MGLinearTile(uint3 gid,uint3 tid)
-{
-    int2 of=int2(gid.xy)*16-16;
-    int2 oq=of/2,ob=of/4;
+    int2 oq=int2(gid.xy)*16-16;
+    int2 ob=oq/2,oc=oq/4;
     uint lane=tid.y*16+tid.x;
-    // Load the globally computed RHS and first smoothing result.
     for(uint i=lane;i<2304;i+=256)
     {
-        int2 p=MGClamp(of+int2(int(i%48),int(i/48)),MGSizeF);
-        float2 pre=tex2Dfetch(SamplerMGPre,p).rg;
-        MGFR[i]=pre.r;
-        MGFX[i]=pre.g;
+        int2 p=MGClamp(oq+int2(int(i%48),int(i/48)),MGSizeQ);
+        float rhs=tex2Dfetch(SamplerMGQR,p).r;
+        MGQR_S[i]=rhs;
+        MGQX_S[i]=0.8*rhs/MGDiag(p,MGSizeQ,MGKQ);
     }
     barrier();
-    // Restrict residual to quarter grid, one pre-smooth from zero.
     for(uint i=lane;i<576;i+=256)
     {
-        int2 p=MGClamp(oq+int2(int(i%24),int(i/24)),MGSizeQ);
+        int2 p=MGClamp(ob+int2(int(i%24),int(i/24)),MGSizeB);
         int2 t=2*p;
-        float rhs=0.25*(MGFResidual(t,of)+MGFResidual(t+int2(1,0),of)
-                       +MGFResidual(t+int2(0,1),of)+MGFResidual(t+int2(1,1),of));
-        MGQR[i]=rhs;
-        MGQX[i]=0.8*rhs/MGDiag(p,MGSizeQ,0.25);
-    }
-    barrier();
-    // Restrict to eighth grid and perform two bottom Jacobi updates.
-    for(uint i=lane;i<144;i+=256)
-    {
-        int2 p=MGClamp(ob+int2(int(i%12),int(i/12)),MGSizeB);
-        int2 t=2*p;
-        float rhs=0.25*(MGQResidual(t,oq)+MGQResidual(t+int2(1,0),oq)
-                       +MGQResidual(t+int2(0,1),oq)+MGQResidual(t+int2(1,1),oq));
-        MGBR[i]=rhs;
-        MGBX[i]=0.8*rhs/MGDiag(p,MGSizeB,0.0625);
+        float rhs=0.25*(MGQRes_V3(t,oq)+MGQRes_V3(t+int2(1,0),oq)
+                       +MGQRes_V3(t+int2(0,1),oq)+MGQRes_V3(t+int2(1,1),oq));
+        MGBR_S[i]=rhs;
+        MGBX_S[i]=0.8*rhs/MGDiag(p,MGSizeB,MGKB);
     }
     barrier();
     for(uint i=lane;i<144;i+=256)
     {
-        int2 p=MGClamp(ob+int2(int(i%12),int(i/12)),MGSizeB);
-        MGBY[i]=MGBX[i]+0.8*MGBResidual(p,ob)/MGDiag(p,MGSizeB,0.0625);
+        int2 p=MGClamp(oc+int2(int(i%12),int(i/12)),MGSizeC);
+        int2 t=2*p;
+        float rhs=0.25*(MGBRes_V3(t,ob)+MGBRes_V3(t+int2(1,0),ob)
+                       +MGBRes_V3(t+int2(0,1),ob)+MGBRes_V3(t+int2(1,1),ob));
+        MGCR_S[i]=rhs;
+        MGCX_S[i]=0.8*rhs/MGDiag(p,MGSizeC,MGKC);
     }
     barrier();
-    // Quarter correction, then post-smooth. Reuse RHS storage only
-    // for valid grid cells; RHS reads are strictly own-cell.
+    for(uint i=lane;i<144;i+=256)
+    {
+        int2 p=MGClamp(oc+int2(int(i%12),int(i/12)),MGSizeC);
+        MGCY_S[i]=MGCX_S[i]+0.8*MGCRes_V3(p,oc)/MGDiag(p,MGSizeC,MGKC);
+    }
+    barrier();
     for(uint i=lane;i<576;i+=256)
     {
-        int2 p=oq+int2(int(i%24),int(i/24));
-        if(MGInside(p,MGSizeQ)) MGQX[i]+=MGProlongB(p,ob);
+        int2 p=ob+int2(int(i%24),int(i/24));
+        if(MGInside(p,MGSizeB)) MGBX_S[i]+=MGProlongC_V3(p,oc);
     }
     barrier();
     for(uint i=lane;i<576;i+=256)
     {
-        int2 p=oq+int2(int(i%24),int(i/24));
-        if(MGInside(p,MGSizeQ))
-            MGQR[i]=MGQX[i]+0.8*MGQResidual(p,oq)/MGDiag(p,MGSizeQ,0.25);
+        int2 p=ob+int2(int(i%24),int(i/24));
+        if(MGInside(p,MGSizeB))
+            MGBR_S[i]=MGBX_S[i]+0.8*MGBRes_V3(p,ob)/MGDiag(p,MGSizeB,MGKB);
     }
     barrier();
-    for(uint i=lane;i<2304;i+=256)
+    // Prolong B -> Q only onto the 18x18 patch needed for the 16x16 Q post-smooth.
+    for(uint k=lane;k<324;k+=256)
     {
-        int2 p=of+int2(int(i%48),int(i/48));
-        if(MGInside(p,MGSizeF)) MGFX[i]+=MGProlongQ(p,oq);
-    }
-    barrier();
-    // Compute the core and its positive one-cell halo. The existing
-    // 16-cell input halo covers all dependencies of the 17x17 patch.
-    // MGFR is now dead except each cell's own RHS during post-smoothing.
-    // Each lane writes only its own RHS slot; residual uses neighbor MGFX.
-    for(uint j=lane;j<289;j+=256)
-    {
-        int2 t=int2(int(j%17),int(j/17));
+        int2 t=int2(int(k%18)-1,int(k/18)-1);
         int2 p=int2(gid.xy)*16+t;
-        if(MGInside(p,MGSizeF))
+        if(MGInside(p,MGSizeQ))
         {
-            int idx=(t.y+16)*48+t.x+16;
-            MGFR[idx]=MGFX[idx]+0.8*MGFResidual(p,of)/MGDiag(p,MGSizeF,1.0);
+            int idx=(t.y+16)*48+(t.x+16);
+            MGQX_S[idx]+=MGProlongB_V3(p,ob);
         }
     }
     barrier();
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    if(MGInside(p,MGSizeQ))
+    {
+        int idx=(int(tid.y)+16)*48+(int(tid.x)+16);
+        float qOut=MGQX_S[idx]+0.8*MGQRes_V3(p,oq)/MGDiag(p,MGSizeQ,MGKQ);
+        tex2Dstore(StorageMGQC,p,qOut);
+    }
 }
 
-// This function contains no A/B resource references. The compute entry
-// points explicitly read only the source and write only the destination.
-void MGFusedProject(int2 p,int i,float4 state,float4 edge,out float4 nextState,out float4 nextEdge)
+// Pass 3 (per iteration): Half-res hardware-bilinear prolong, 17x17 post-smooth, and ADMM projection.
+groupshared float MGPostX[361];
+groupshared float MGPostD[289];
+
+void MGPostSmoothTile(uint3 gid,uint3 tid)
 {
-    float d=MGFR[i];
-    float4 data=MGData(p);
+    int2 base=int2(gid.xy)*16;
+    uint lane=tid.y*16+tid.x;
+    float2 inv2Q=0.5/float2(MGSizeQ);
+    for(uint k=lane;k<361;k+=256)
+    {
+        int2 loc=int2(int(k%19),int(k/19));
+        int2 p=MGClamp(base+loc-int2(1,1),MGSizeF);
+        float x1=tex2Dfetch(SamplerMGX1,p).r;
+        float2 uv=(float2(p)+0.5)*inv2Q;
+        float corr=tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        MGPostX[k]=x1+corr;
+    }
+    barrier();
+    for(uint j=lane;j<289;j+=256)
+    {
+        int2 t=int2(int(j%17),int(j/17));
+        int2 p=MGClamp(base+t,MGSizeF);
+        int idx=(t.y+1)*19+(t.x+1);
+        float x=MGPostX[idx];
+        float sum=MGPostX[idx-1]+MGPostX[idx+1]+MGPostX[idx-19]+MGPostX[idx+19];
+        float rhs=tex2Dfetch(SamplerMGRhs,p).r;
+        MGPostD[j]=x+0.8*(rhs-MGMass*x-MGRho*(4.0*x-sum))/MGDiag(p,MGSizeF,MGRho);
+    }
+    barrier();
+}
+
+// Resource-independent ADMM split/dual update using precomputed FP16 box/edge bounds.
+void MGFusedProjectV3(int2 p,int i,float4 state,float4 edge,out float4 nextState,out float4 nextEdge)
+{
+    float d=MGPostD[i];
+    float4 box=tex2Dfetch(SamplerMGBox,p);
+    float4 eb=tex2Dfetch(SamplerMGEdgeBound,p);
     float2 ex=0.0.xx,ey=0.0.xx;
     if(p.x<MGSizeF.x-1)
     {
-        float2 delta=MGData(p+int2(1,0)).rg-data.rg;
-        float mn=min(min(delta.x,delta.y),0.0)-delta.x;
-        float mx=max(max(delta.x,delta.y),0.0)-delta.x;
-        float v=1.6*(MGFR[i+1]-d)-0.6*edge.r;
-        float z=clamp((v+edge.b)/2.25,mn,mx);
+        float v=MGAlpha*(MGPostD[i+1]-d)+(1.0-MGAlpha)*edge.r;
+        float z=clamp((v+edge.b)*MGEdgeInv,eb.r,eb.g);
         ex=float2(z,edge.b+v-z);
     }
     if(p.y<MGSizeF.y-1)
     {
-        float2 delta=MGData(p+int2(0,1)).rg-data.rg;
-        float mn=min(min(delta.x,delta.y),0.0)-delta.x;
-        float mx=max(max(delta.x,delta.y),0.0)-delta.x;
-        float v=1.6*(MGFR[i+48]-d)-0.6*edge.g;
-        float z=clamp((v+edge.a)/2.25,mn,mx);
+        float v=MGAlpha*(MGPostD[i+17]-d)+(1.0-MGAlpha)*edge.g;
+        float z=clamp((v+edge.a)*MGEdgeInv,eb.b,eb.a);
         ey=float2(z,edge.a+v-z);
     }
-    float v=1.6*d-0.6*state.g;
-    float vn=clamp(v+state.b,data.b-data.r,data.a-data.r);
-    nextState=float4(d,vn,state.b+v-vn,0.0);
+    float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
+    float vn=clamp(vb+state.b,box.g,box.b);
+    nextState=float4(d,vn,state.b+vb-vn,0.0);
     nextEdge=float4(ex.x,ey.x,ex.y,ey.y);
 }
 
 [shader("compute")]
-void CS_MGFusedAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+void CS_MGPostProjectAB(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
-    MGLinearTile(gid,tid);
+    MGPostSmoothTile(gid,tid);
     int2 p=int2(gid.xy)*16+int2(tid.xy);
     if(!MGInside(p,MGSizeF)) return;
-    int i=int(tid.y+16)*48+int(tid.x+16);
+    int i=int(tid.y)*17+int(tid.x);
     float4 state=tex2Dfetch(SamplerMGStateA,p);
     float4 edge=tex2Dfetch(SamplerMGEdgeA,p);
     float4 nextState,nextEdge;
-    MGFusedProject(p,i,state,edge,nextState,nextEdge);
+    MGFusedProjectV3(p,i,state,edge,nextState,nextEdge);
     tex2Dstore(StorageMGStateB,p,nextState);
     tex2Dstore(StorageMGEdgeB,p,nextEdge);
 }
 [shader("compute")]
-void CS_MGFusedBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+void CS_MGPostProjectBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
 {
     if(!GradEnabled()) return;
-    MGLinearTile(gid,tid);
+    MGPostSmoothTile(gid,tid);
     int2 p=int2(gid.xy)*16+int2(tid.xy);
     if(!MGInside(p,MGSizeF)) return;
-    int i=int(tid.y+16)*48+int(tid.x+16);
+    int i=int(tid.y)*17+int(tid.x);
     float4 state=tex2Dfetch(SamplerMGStateB,p);
     float4 edge=tex2Dfetch(SamplerMGEdgeB,p);
     float4 nextState,nextEdge;
-    MGFusedProject(p,i,state,edge,nextState,nextEdge);
+    MGFusedProjectV3(p,i,state,edge,nextState,nextEdge);
     tex2Dstore(StorageMGStateA,p,nextState);
     tex2Dstore(StorageMGEdgeA,p,nextEdge);
 }
@@ -6094,38 +6244,30 @@ technique EOTF_Boost_1D_APL_LUT
 
     pass Gradient_CoarseExtract { ComputeShader=CS_GradCoarseExtract<16,16,1>; DispatchSizeX=(BUFFER_WIDTH+15)/16; DispatchSizeY=(BUFFER_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalInit { ComputeShader=CS_MGInit<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_0 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_0 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_1 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_1 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_2 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_2 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_3 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_3 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_4 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_4 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_5 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_5 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_6 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_6 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_7 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_7 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_8 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_8 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_9 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_9 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_10 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_10 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_11 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_11 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_12 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_12 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_13 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_13 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_14 { ComputeShader=CS_MGPreA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_14 { ComputeShader=CS_MGFusedAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalPre_15 { ComputeShader=CS_MGPreB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
-    pass Gradient_GlobalFused_15 { ComputeShader=CS_MGFusedBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_0 { ComputeShader=CS_MGPreRestrictA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_0 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_0 { ComputeShader=CS_MGPostProjectAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_1 { ComputeShader=CS_MGPreRestrictB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_1 { ComputeShader=CS_MGPostProjectBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_2 { ComputeShader=CS_MGPreRestrictA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_2 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_2 { ComputeShader=CS_MGPostProjectAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_3 { ComputeShader=CS_MGPreRestrictB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_3 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_3 { ComputeShader=CS_MGPostProjectBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_4 { ComputeShader=CS_MGPreRestrictA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_4 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_4 { ComputeShader=CS_MGPostProjectAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_5 { ComputeShader=CS_MGPreRestrictB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_5 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_5 { ComputeShader=CS_MGPostProjectBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_6 { ComputeShader=CS_MGPreRestrictA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_6 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_6 { ComputeShader=CS_MGPostProjectAB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPre_7 { ComputeShader=CS_MGPreRestrictB<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_7 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalPost_7 { ComputeShader=CS_MGPostProjectBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
 
     pass Main_Boost
     {
