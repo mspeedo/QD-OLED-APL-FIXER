@@ -116,11 +116,11 @@
 // 0 strips the HDR pipeline at compile time in confirmed SDR (BUFFER_COLOR_SPACE == 1) for minimal runtime cost,
 // while keeping the full pipeline compiled for HDR and Unknown (0, e.g. add-on custom render targets).
 // 1 keeps the full pipeline compiled in confirmed SDR as well for manual PQ/scRGB override.
-#ifndef ALLOW_SDR_MANUAL_OVERRIDE
-    #define ALLOW_SDR_MANUAL_OVERRIDE 0
+#ifndef SDR_MANUAL_OVERRIDE
+    #define SDR_MANUAL_OVERRIDE 0
 #endif
 
-#if (BUFFER_COLOR_SPACE != 1) || (ALLOW_SDR_MANUAL_OVERRIDE != 0)
+#if (BUFFER_COLOR_SPACE != 1) || (SDR_MANUAL_OVERRIDE != 0)
     #define HDR_PIPELINE_COMPILED 1
 #else
     #define HDR_PIPELINE_COMPILED 0
