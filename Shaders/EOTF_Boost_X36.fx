@@ -109,8 +109,8 @@
     #define APL_DEBUG_GRAPHS 0
 #endif
 
-#ifndef ENABLE_UI_TOOLTIPS
-    #define ENABLE_UI_TOOLTIPS 0
+#ifndef UI_TOOLTIPS_ENABLE
+    #define UI_TOOLTIPS_ENABLE 0
 #endif
 
 // 0 strips the HDR pipeline at compile time in confirmed SDR (BUFFER_COLOR_SPACE == 1) for minimal runtime cost,
@@ -132,7 +132,7 @@
 #endif
 
 // UI tooltips can be removed at compile time.
-#if ENABLE_UI_TOOLTIPS
+#if UI_TOOLTIPS_ENABLE
     #define UI_TOOLTIP(text) ui_tooltip = text;
 #else
     #define UI_TOOLTIP(text)
