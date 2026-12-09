@@ -375,11 +375,11 @@ uniform int EnableHighlightDetailRecovery <
 #else
     ui_items = "Off\0Standard\0";
 #endif
-    ui_label = "Highlight Detail Recovery";
+    ui_label = "Contrast Recovery";
 #if X36_ENHANCED_DETAIL_RECOVERY
-    UI_TOOLTIP("Restores highlight contrast compressed by Boost Roll-Off. Standard uses fast single-scale bilateral recovery; Enhanced uses the temporal multigrid gradient solver.")
+    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting. Standard recovers local detail; Enhanced preserves contrast across larger regions for natural HDR depth and highlight separation.")
 #else
-    UI_TOOLTIP("Restores highlight contrast compressed by Boost Roll-Off using the fast bilateral filter. Enhanced is disabled at compile time.")
+    UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
 #endif
 #if X36_ENHANCED_DETAIL_RECOVERY
 > = 2;
