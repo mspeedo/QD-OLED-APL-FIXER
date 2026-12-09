@@ -5178,7 +5178,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
             float dU=(rawP.y>0)?MGInitDCur[i20-20]:dC;
             float dD=(rawP.y<MGSizeF.y-1)?MGInitDCur[i20+20]:dC;
             float x1=dC+0.8*(rhs-MGMass*dC-MGRho*(4.0*dC-dL-dR-dU-dD))/MGDiag(rawP,MGSizeF,MGRho);
-            MGInitD[k].xy=float2(x1,rhs);
+            MGInitVQ[k]=float2(x1,rhs);
             if(dx>=0 && dx<16 && dy>=0 && dy<16)
                 tex2Dstore(StorageMGStateB,rawP,float4(rhs,vq.x,vq.y,x1));
         }
@@ -5188,12 +5188,12 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     if(MGInside(rawP,MGSizeF))
     {
         int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
-        float x1=MGInitD[idx].x;
-        float xL=(rawP.x>0)?MGInitD[idx-1].x:x1;
-        float xR=(rawP.x<MGSizeF.x-1)?MGInitD[idx+1].x:x1;
-        float xU=(rawP.y>0)?MGInitD[idx-18].x:x1;
-        float xD=(rawP.y<MGSizeF.y-1)?MGInitD[idx+18].x:x1;
-        MGInitWt[lane]=MGInitD[idx].y-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
+        float x1=MGInitVQ[idx].x;
+        float xL=(rawP.x>0)?MGInitVQ[idx-1].x:x1;
+        float xR=(rawP.x<MGSizeF.x-1)?MGInitVQ[idx+1].x:x1;
+        float xU=(rawP.y>0)?MGInitVQ[idx-18].x:x1;
+        float xD=(rawP.y<MGSizeF.y-1)?MGInitVQ[idx+18].x:x1;
+        MGInitWt[lane]=MGInitVQ[idx].y-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
     }
     barrier();
     if((tid.x&1u)==0u && (tid.y&1u)==0u)
