@@ -418,7 +418,7 @@ uniform int APLInputMode <
     ui_type = "combo";
     ui_items = "scRGB Normalized\0PQ Decoded Normalized\0Auto\0";
     ui_label = "APL Input Mode";
-    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set ALLOW_SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
+    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
 > = 2;
 
 uniform float APLReferenceWhiteNits <
