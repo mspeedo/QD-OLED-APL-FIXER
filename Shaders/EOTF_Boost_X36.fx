@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v10.0 - Gradient Anchored visual reference
+    EOTF Boost v10.0
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -10,8 +10,9 @@
     points. A bracketed solver finds display-side APL, then temporal smoothing
     in log-gain (stops) space produces the final gain. PQ highlight roll-off
     removes added boost near the configured target, optional edge-aware
-    bilateral highlight detail recovery restores local highlight contrast inside
-    the compressed roll-off shoulder, and optional fused HDR Fast neural
+    contrast recovery restores contrast inside the compressed roll-off shoulder
+    using a bilateral filter (Normal) or a temporal multigrid solver (Enhanced).
+    Optional fused HDR Fast neural
     sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
     enhances fine detail before boost with built-in perceptual anti-halo
     protection and zero sharpening work when disabled.
@@ -25,8 +26,8 @@
       6. Optional Debug Graph Simulation & Rendering
       7. Live APL Measurement & Solver Passes (Passes 0 - 4)
       8. OSD Rendering
-      9. Highlight Detail Recovery Passes (Pass 5)
-     10. HDR Neural Sharpening, Main Output Pass, Optional Graph Passes & Technique (Pass 6)
+      9. Normal Contrast Recovery
+     10. HDR Neural Sharpening, Main Output, Graphs, Enhanced Recovery & Technique
 
     Max Raw Nits is tracked only while the OSD is visible.
     Each scheduled measurement advances one rolling phase. Rendering continues every execution.
@@ -94,7 +95,7 @@
     #endif
 #endif
 
-// 0: compile only the Standard/Off recovery pipeline; no Enhanced dispatches,
+// 0: compile only the Normal/Off recovery pipeline; no Enhanced dispatches,
 // textures, or main-pass sampling. 1: retain the full RC recovery pipeline.
 #ifndef X36_ENHANCED_DETAIL_RECOVERY
     #define X36_ENHANCED_DETAIL_RECOVERY 1
@@ -366,8 +367,8 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
-// Retain preset compatibility: 0 = Off, 1 = Standard, 2 = Enhanced.
-// With Enhanced compiled out, legacy value 2 falls back to Standard.
+// Retain preset compatibility: 0 = Off, 1 = Normal, 2 = Enhanced.
+// With Enhanced compiled out, legacy value 2 falls back to Normal.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
 #if X36_ENHANCED_DETAIL_RECOVERY
@@ -713,8 +714,8 @@ static const int HIGHLIGHT_MODE_GRADIENT = 2;
     #define X36_STANDARD_DETAIL_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
 #endif
 
-// Highlight Detail Recovery tuning constants (edit here if needed).
-static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Original single-scale strength
+// Normal contrast recovery tuning constants.
+static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Bilateral recovery strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
 
@@ -1069,7 +1070,7 @@ storage2D<int> StorageAPLRowMeta
 #endif
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
-// highlight detail recovery (Extract -> Bilateral H -> Bilateral V -> JBU Main).
+// Normal contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
 
@@ -1281,8 +1282,6 @@ sampler SamplerGraphLines
 };
 
 #endif
-
-
 
 // ============================================================================
 // 5. COLOR SCIENCE, PQ / EOTF, LUT & ROLL-OFF MATH
@@ -1918,7 +1917,7 @@ bool IsHighlightDetailActive(float4 boostParams)
 }
 
 
-// Two-scale derivative-based recovery with original luminance bounds.
+// Apply analytical roll-off and the selected contrast recovery mode.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
@@ -1970,7 +1969,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
-    // Standard mode retains the original 9.9.4 recovery path verbatim.
+    // Normal mode restores local contrast using the bilateral base layer.
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
     {
@@ -4138,10 +4137,10 @@ float3 DrawStatsOverlay(float2 texcoord, float3 sceneColor, float rawInputAPL, f
 
 
 // ============================================================================
-// 9. HIGHLIGHT DETAIL RECOVERY PASSES (PASS 5)
+// 9. NORMAL CONTRAST RECOVERY
 // ============================================================================
 
-// Pass 5: half-resolution fused PQ extract + separable groupshared bilateral filter for highlight detail recovery.
+// Half-resolution PQ extraction and separable groupshared bilateral filtering.
 #define APL_HL_HALO 24
 
 float ComputeHighlightDetailSourceKneePQ(float4 boostParams)
@@ -4355,8 +4354,6 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         }
     }
 }
-
-
 
 // ============================================================================
 // 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
@@ -4641,7 +4638,7 @@ void VS_MainPass(
     position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-// Pass 6: apply optional HDR neural sharpening, boost, highlight detail recovery, and saturation, calibrate, then draw OSD/graph.
+// Apply optional HDR neural sharpening, boost, contrast recovery, saturation and calibration; draw overlays.
 float4 PS_MainPass(
     float4 vpos : SV_Position,
     float2 texcoord : TEXCOORD0,
@@ -5009,16 +5006,14 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 }
 #endif
 
-
-
 #if HDR_PIPELINE_COMPILED && X36_ENHANCED_DETAIL_RECOVERY
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
     return IsEOTFBoostActive() && EnableHighlightDetailRecovery==HIGHLIGHT_MODE_GRADIENT && BoostRollOff>0.0;
 }
-// Architecture 1 Iter 3A (Leaky Temporal ADMM): 3/8-res (1290x540), 3 V(1,1) solves/frame (7 solver passes).
-// Tighter motion gate (sigma=0.01 PQ) + leaky primal/dual warm-start (wP=0.65, wD=0.25) locked onto MG2_16 / 5A+.
+// Temporal ADMM at 3/8 resolution, with three multigrid V-cycles per execution.
+// Source-luminance confidence gates the primal and dual warm start.
 static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
 static const int2 MGSizeQ=int2(MG_QW,MG_QH);
 static const int2 MGSizeB=int2(MG_BW,MG_BH);
@@ -5053,7 +5048,7 @@ float MGDiag(int2 p,int2 dims,float k)
     return MGMass+k*MGDegree(p,dims);
 }
 
-// Phase-aligned single hardware-bilinear fetch per solver grid cell (skips pow() below knee).
+// Phase-aligned bilinear source sampling and luminance bounds.
 float4 MGExtractSample(int2 p,float4 bp,bool isPQ,float knee,float rangePQ,float invRange,float invSpan,float comp,float power,float kneePQ,float peakPQ)
 {
     p=MGClamp(p,MGSizeF);
@@ -5236,7 +5231,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     }
 }
 
-// Ultra-compact halo=4 Quarter/Eighth/Sixteenth 3-level coarse V-cycle
+// Three-level coarse multigrid V-cycle with a four-cell halo
 // (24x24 Q / 12x12 B / 6x6 C = 6.2 KB shared memory, 3 bottom smooths on C).
 groupshared float MGQR_S[576];
 groupshared float MGQX_S[576];
@@ -5852,326 +5847,6 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #if X36_ENHANCED_DETAIL_RECOVERY
     pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
