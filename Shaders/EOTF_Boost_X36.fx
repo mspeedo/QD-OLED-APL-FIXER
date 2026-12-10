@@ -1679,6 +1679,7 @@ float ComputeSceneLogGainFromAPL(float currentAPL)
     float strength = saturate(MaxAPLBoostStrength);
     float lin = saturate(ABLLinearization);
 
+    [branch]
     if (lin <= 1e-6 || rawStops <= 1e-6)
         return rawStops * strength;
 
@@ -1702,6 +1703,7 @@ float ComputeSceneLogGainFromAPL(float currentAPL)
 // Upper bound for the closed-loop gain search (scans interior points when linearized gain peaks around 10-25% APL).
 float ComputeCandidateMaxLogGain()
 {
+    [branch]
     if (ABLLinearization <= 1e-6)
     {
         float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
@@ -4756,6 +4758,7 @@ float4 PS_MainPass(
         if (sharpenIntensity > 0.0001)
         {
             float pixelSharpen = sharpenIntensity;
+            [branch]
             if (NeuralSharpenMotionBoost > 0.0001)
             {
                 float localMot = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
@@ -4764,6 +4767,7 @@ float4 PS_MainPass(
 #endif
                 pixelSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * localMot;
             }
+            [branch]
             if (pixelSharpen > 0.0001)
                 color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, pixelSharpen, sharpenDeltaPQ);
         }
