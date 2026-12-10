@@ -1082,14 +1082,14 @@ sampler SamplerBackBufferPoint
 };
 
 #if HDR_PIPELINE_COMPILED
-// 32x16 R16F previous-frame anti-aliased coarse luma snapshot for FrameGen-safe regional motion boost (1 KB VRAM).
+// 32x16 RGBA16F previous-frame 4-quadrant PQ luma snapshot (64x32 effective grid, 4 KB VRAM).
 texture TexNeuralMotionPrev
 {
     Width = 32;
     Height = 16;
-    Format = R16F;
+    Format = RGBA16F;
 };
-storage2D<float> StorageNeuralMotionPrev
+storage2D<float4> StorageNeuralMotionPrev
 {
     Texture = TexNeuralMotionPrev;
 };
@@ -3405,11 +3405,9 @@ groupshared float gs_NSMotionPrevMean;
 groupshared float gs_NSMotionCurrMean;
 groupshared float gs_NSMotionBuf[512];
 groupshared float gs_NSMotionRedA[256];
-groupshared float gs_NSMotionRedB[256];
 groupshared float gs_NSMotionColA[16];
-groupshared float gs_NSMotionColB[16];
 
-float NSMotionSampleCellPQ(int gx, int gy, int mode)
+float4 NSMotionSampleCellPQ4(int gx, int gy, int mode)
 {
     float2 cellOrigin = float2(float(gx) * (1.0 / 32.0), float(gy) * (1.0 / 16.0));
     float2 q0 = cellOrigin + float2(0.25 / 32.0, 0.25 / 16.0);
@@ -3424,21 +3422,51 @@ float NSMotionSampleCellPQ(int gx, int gy, int mode)
 
     if (mode == APL_MODE_PQ)
     {
-        return 0.25 * (
-            GetLuma2020(saturate(c0)) +
-            GetLuma2020(saturate(c1)) +
-            GetLuma2020(saturate(c2)) +
+        return float4(
+            GetLuma2020(saturate(c0)),
+            GetLuma2020(saturate(c1)),
+            GetLuma2020(saturate(c2)),
             GetLuma2020(saturate(c3)));
     }
     else
     {
         float refScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
-        return 0.25 * (
-            NeuralFastLinearToPQ(max(GetLuma709(c0), 0.0) * refScale) +
-            NeuralFastLinearToPQ(max(GetLuma709(c1), 0.0) * refScale) +
-            NeuralFastLinearToPQ(max(GetLuma709(c2), 0.0) * refScale) +
+        return float4(
+            NeuralFastLinearToPQ(max(GetLuma709(c0), 0.0) * refScale),
+            NeuralFastLinearToPQ(max(GetLuma709(c1), 0.0) * refScale),
+            NeuralFastLinearToPQ(max(GetLuma709(c2), 0.0) * refScale),
             NeuralFastLinearToPQ(max(GetLuma709(c3), 0.0) * refScale));
     }
+}
+
+float NSMotionComputeCellRaw(float4 currQ, float4 prevQ, int gx, int gy, float meanCurr, float prevMean, float rateScale)
+{
+    if (gs_NSMotionDtMs > 200.0)
+        return 0.0;
+
+    float4 dRaw = abs(currQ - prevQ);
+    float4 dZm  = abs((currQ - meanCurr) - (prevQ - prevMean));
+    float4 d4   = min(dRaw, dZm) * rateScale;
+
+    // Trimmed mean of the 2 middle quadrants: eliminates intra-cell cancellation while rejecting 1-tap aliasing spikes.
+    float dMin = min(min(d4.x, d4.y), min(d4.z, d4.w));
+    float dMax = max(max(d4.x, d4.y), max(d4.z, d4.w));
+    float dMidMean = 0.5 * (d4.x + d4.y + d4.z + d4.w - dMin - dMax);
+
+    // Local contrast from both intra-cell 4-quadrant span (curr & prev) and orthogonal cell neighbors.
+    float cSpan = max(max(currQ.x, currQ.y), max(currQ.z, currQ.w)) - min(min(currQ.x, currQ.y), min(currQ.z, currQ.w));
+    float pSpan = max(max(prevQ.x, prevQ.y), max(prevQ.z, prevQ.w)) - min(min(prevQ.x, prevQ.y), min(prevQ.z, prevQ.w));
+    float mL = gs_NSMotionBuf[gy * 32 + max(gx - 1, 0)];
+    float mR = gs_NSMotionBuf[gy * 32 + min(gx + 1, 31)];
+    float mU = gs_NSMotionBuf[max(gy - 1, 0) * 32 + gx];
+    float mD = gs_NSMotionBuf[min(gy + 1, 15) * 32 + gx];
+    float nbrContrast = 0.5 * (abs(mR - mL) + abs(mD - mU));
+    float localContrast = max(max(cSpan, pSpan), nbrContrast);
+
+    // Gentle contrast normalization with an absolute PQ noise floor so flat dark regions stay clean.
+    float dEff = max(dMidMean - 0.0035, 0.0);
+    float normSpd = (dEff * NEURAL_SHARPEN_MOTION_SENSITIVITY) / (0.045 + 0.55 * localContrast);
+    return saturate(normSpd * 5.0);
 }
 
 float NSMotionSpatialFilter(int gx, int gy)
@@ -3465,8 +3493,8 @@ float NSMotionSpatialFilter(int gx, int gy)
     return saturate(blurMot * 1.20 * localGate);
 }
 
-// Single 256-thread group computing a 32x16 coarse regional motion mask for HDR Neural Sharpening,
-// executed in parallel on groupID.x == 1 alongside the APL solver group.
+// Single 256-thread group computing a 32x16 coarse regional motion mask (64x32 quadrant sampling)
+// for HDR Neural Sharpening, executed in parallel on groupID.x == 1 alongside the APL solver group.
 void RunNeuralSharpenMotionGroup(uint lane)
 {
     int idx0 = int(lane);
@@ -3564,50 +3592,43 @@ void RunNeuralSharpenMotionGroup(uint lane)
         tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, m1.g, 0.0, 0.0));
 
         gs_NSMotionRedA[lane] = max(s0, s1);
-        gs_NSMotionRedB[lane] = max(m0.g, m1.g);
         barrier();
 
         if (lane < 16u)
         {
             uint baseIdx = lane * 16u;
             float maxA = 0.0;
-            float maxB = 0.0;
             [unroll]
             for (uint k = 0u; k < 16u; ++k)
-            {
                 maxA = max(maxA, gs_NSMotionRedA[baseIdx + k]);
-                maxB = max(maxB, gs_NSMotionRedB[baseIdx + k]);
-            }
             gs_NSMotionColA[lane] = maxA;
-            gs_NSMotionColB[lane] = maxB;
         }
         barrier();
 
         if (lane == 0u)
         {
             float peakS = 0.0;
-            float peakT = 0.0;
             [unroll]
             for (uint k = 0u; k < 16u; ++k)
-            {
                 peakS = max(peakS, gs_NSMotionColA[k]);
-                peakT = max(peakT, gs_NSMotionColB[k]);
-            }
             tex2Dstore(StorageNeuralMotionState, int2(0, 0), peakS);
-            tex2Dstore(StorageNeuralMotionState, int2(2, 0), peakT);
         }
         return;
     }
 
-    // Action 2 (init) or 3 (measure): capture 32x16 anti-aliased PQ luma snapshot and compute frame mean.
-    float curr0 = NSMotionSampleCellPQ(gx0, gy0, gs_NSMotionMode);
-    float curr1 = NSMotionSampleCellPQ(gx1, gy1, gs_NSMotionMode);
-    float prev0 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx0, gy0));
-    float prev1 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx1, gy1));
+    // Action 2 (init) or 3 (measure): capture 32x16 4-quadrant PQ luma snapshot (64x32 effective) and compute frame mean.
+    float4 curr0 = NSMotionSampleCellPQ4(gx0, gy0, gs_NSMotionMode);
+    float4 curr1 = NSMotionSampleCellPQ4(gx1, gy1, gs_NSMotionMode);
+    float4 prev0 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx0, gy0));
+    float4 prev1 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx1, gy1));
     tex2Dstore(StorageNeuralMotionPrev, int2(gx0, gy0), curr0);
     tex2Dstore(StorageNeuralMotionPrev, int2(gx1, gy1), curr1);
 
-    gs_NSMotionRedA[lane] = curr0 + curr1;
+    float cellMean0 = 0.25 * (curr0.x + curr0.y + curr0.z + curr0.w);
+    float cellMean1 = 0.25 * (curr1.x + curr1.y + curr1.z + curr1.w);
+    gs_NSMotionBuf[idx0] = cellMean0;
+    gs_NSMotionBuf[idx1] = cellMean1;
+    gs_NSMotionRedA[lane] = cellMean0 + cellMean1;
     barrier();
 
     if (lane < 16u)
@@ -3640,14 +3661,13 @@ void RunNeuralSharpenMotionGroup(uint lane)
         return;
     }
 
-    // Action 3: exposure-safe per-cell motion energy, 3x3 HUD-preserving spatial filter, and temporal smoothing.
+    // Action 3: 4-quadrant trimmed-mean diff with local contrast normalization, 3x3 HUD-preserving spatial filter, and smoothing.
     float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
     float meanCurr = gs_NSMotionCurrMean;
     float prevMean = gs_NSMotionPrevMean;
-    float d0 = min(abs(curr0 - prev0), abs((curr0 - meanCurr) - (prev0 - prevMean))) * rateScale;
-    float d1 = min(abs(curr1 - prev1), abs((curr1 - meanCurr) - (prev1 - prevMean))) * rateScale;
-    float raw0 = (gs_NSMotionDtMs > 200.0) ? 0.0 : saturate((d0 * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.005) * (1.0 / 0.025));
-    float raw1 = (gs_NSMotionDtMs > 200.0) ? 0.0 : saturate((d1 * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.005) * (1.0 / 0.025));
+    float raw0 = NSMotionComputeCellRaw(curr0, prev0, gx0, gy0, meanCurr, prevMean, rateScale);
+    float raw1 = NSMotionComputeCellRaw(curr1, prev1, gx1, gy1, meanCurr, prevMean, rateScale);
+    barrier();
 
     gs_NSMotionBuf[idx0] = raw0;
     gs_NSMotionBuf[idx1] = raw1;
@@ -3667,37 +3687,26 @@ void RunNeuralSharpenMotionGroup(uint lane)
     tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, t1, 0.0, 0.0));
 
     gs_NSMotionRedA[lane] = max(s0, s1);
-    gs_NSMotionRedB[lane] = max(t0, t1);
     barrier();
 
     if (lane < 16u)
     {
         uint baseIdx = lane * 16u;
         float maxA = 0.0;
-        float maxB = 0.0;
         [unroll]
         for (uint k = 0u; k < 16u; ++k)
-        {
             maxA = max(maxA, gs_NSMotionRedA[baseIdx + k]);
-            maxB = max(maxB, gs_NSMotionRedB[baseIdx + k]);
-        }
         gs_NSMotionColA[lane] = maxA;
-        gs_NSMotionColB[lane] = maxB;
     }
     barrier();
 
     if (lane == 0u)
     {
         float peakS = 0.0;
-        float peakT = 0.0;
         [unroll]
         for (uint k = 0u; k < 16u; ++k)
-        {
             peakS = max(peakS, gs_NSMotionColA[k]);
-            peakT = max(peakT, gs_NSMotionColB[k]);
-        }
         tex2Dstore(StorageNeuralMotionState, int2(0, 0), peakS);
-        tex2Dstore(StorageNeuralMotionState, int2(2, 0), peakT);
     }
 }
 #endif
@@ -4030,18 +4039,15 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
 #define OSD_G_T   29
 #define OSD_G_U   30
 #define OSD_G_W   31
-#define OSD_G_F   32
-#define OSD_G_H   33
 
 // 3x5 bitpacked glyphs (bit = x + y * 3, x=0..2 left-to-right, y=0..4 bottom-to-top).
-// Indices 0..9 match digits '0'..'9'; 10..33 match symbols and letters above.
-static const uint OSD_GLYPHS[34] =
+// Indices 0..9 match digits '0'..'9'; 10..31 match symbols and letters above.
+static const uint OSD_GLYPHS[32] =
 {
     31599u,  9362u, 31183u, 31143u, 23524u, 29671u, 29679u, 31012u, 31727u, 31719u,
         2u,  6284u,     0u,
     11245u, 15083u, 25166u, 15211u, 29391u, 25454u, 29847u, 23277u,  4687u, 24557u,
-    24573u, 31599u, 15049u, 31612u, 15085u, 29671u, 29842u, 23407u, 23421u, 29385u,
-    23533u
+    24573u, 31599u, 15049u, 31612u, 15085u, 29671u, 29842u, 23407u, 23421u
 };
 
 // Fixed 8-column row labels (rows 0..3).
@@ -4140,16 +4146,8 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
     float cellStepX = glyphW * 1.28;
     float cellStepY = glyphH * 1.32;
 
-    bool showMotionBar = false;
-#if HDR_PIPELINE_COMPILED
-    showMotionBar = (inputMode < APL_MODE_SDR) && EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001);
-#endif
-
     float totalW = cellStepX * 15.0 + glyphW;
-    float baseTextH = cellStepY * 3.0 + glyphH;
-    float barGap = glyphH * 0.35;
-    float barH = glyphH * 0.65;
-    float totalH = showMotionBar ? (cellStepY * 4.0 + glyphH + barGap + barH) : baseTextH;
+    float totalH = cellStepY * 3.0 + glyphH;
 
     float right = 1.0 - 0.016;
     float left = right - totalW;
@@ -4172,32 +4170,10 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
             (local.y - float(row) * cellStepY) / glyphH
         );
 
-        int maxRows = showMotionBar ? 5 : 4;
-        if (row >= 0 && row < maxRows && col >= 0 && col < 16 &&
+        if (row >= 0 && row < 4 && col >= 0 && col < 16 &&
             cellUV.x >= 0.0 && cellUV.x < 1.0 && cellUV.y >= 0.0 && cellUV.y < 1.0)
         {
-            int ch = OSD_G_SP;
-            if (row < 4)
-            {
-                ch = OSD_GetCellChar(row, col, rawInputAPL, outputAPL, maxSceneNits, inputMode);
-            }
-#if HDR_PIPELINE_COMPILED
-            else
-            {
-                static const int shpEffLabel[8] = { OSD_G_S, OSD_G_H, OSD_G_P, OSD_G_SP, OSD_G_E, OSD_G_F, OSD_G_F, OSD_G_SP };
-                if (col < 8)
-                {
-                    ch = shpEffLabel[col];
-                }
-                else if (col >= 9)
-                {
-                    float smoothMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(0, 0)).r);
-                    float effSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * smoothMot;
-                    uint v = uint(clamp(int(floor(clamp(effSharpen, 0.0, 9.9999) * 10000.0 + 0.5)), 0, 99999));
-                    ch = OSD_FormatPercentCell(v, col);
-                }
-            }
-#endif
+            int ch = OSD_GetCellChar(row, col, rawInputAPL, outputAPL, maxSceneNits, inputMode);
             int gx = clamp(int(cellUV.x * 3.0), 0, 2);
             int gy = clamp(int((1.0 - cellUV.y) * 5.0), 0, 4);
             float glyphMask = float((OSD_GLYPHS[ch] >> uint(gx + gy * 3)) & 1u);
@@ -4205,30 +4181,11 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
             float3 rowColor = (row == 0) ? float3(0.30, 1.00, 0.30)
                             : ((row == 1) ? float3(1.00, 0.90, 0.18)
                             : ((row == 2) ? float3(0.60, 0.85, 1.00)
-                            : ((row == 3) ? ((inputMode >= APL_MODE_SDR) ? float3(1.00, 0.45, 0.35) : float3(0.85, 0.85, 0.85))
-                            : float3(0.95, 0.95, 0.95))));
+                            : ((inputMode >= APL_MODE_SDR) ? float3(1.00, 0.45, 0.35) : float3(0.85, 0.85, 0.85))));
             rowColor *= OSDBrightness;
 
             result = float4(rowColor * glyphMask, lerp(bgAlpha, 1.0, glyphMask));
         }
-#if HDR_PIPELINE_COMPILED
-        else if (showMotionBar)
-        {
-            float barTop = cellStepY * 4.0 + glyphH + barGap;
-            if (local.y >= barTop && local.y <= barTop + barH && local.x >= 0.0 && local.x <= totalW)
-            {
-                float u = saturate(local.x / max(totalW, 1e-6));
-                float smoothMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(0, 0)).r);
-                float targetMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(2, 0)).r);
-                float3 barCol = float3(0.18, 0.18, 0.18);
-                if (u <= smoothMot)
-                    barCol = float3(0.25, 1.00, 0.35);
-                if (abs(u - targetMot) < 0.015)
-                    barCol = float3(1.00, 0.90, 0.15);
-                result = float4(barCol * OSDBrightness, 0.88);
-            }
-        }
-#endif
     }
 
     return result;
