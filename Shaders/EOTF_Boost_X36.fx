@@ -1853,16 +1853,20 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
 #if ADVANCED_CONTRAST_RECOVERY
     if (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
-        float orig=NitsToPQ(safeInputLumaNits);
-        if(rolledOffPQ<=orig) return safeInputLumaNits;
-        float kneePQ=kneeStart*pqRange+PQ_BLACK;
-        float peakPQ=saturate((kneeStart+compressionSpan)*pqRange+PQ_BLACK);
-        float lo=min(max(orig,kneePQ),rolledOffPQ);
-        float hi=max(max(orig,peakPQ),rolledOffPQ);
-        float2 uv=(float2(pixelCoord)+0.5)/float2(BUFFER_WIDTH,BUFFER_HEIGHT);
-        float d=tex2Dlod(SamplerMGOutput,float4(uv,0.0,0.0)).g;
-        float x=clamp(orig+d,lo,hi);
-        return max(PQToLinearScalar(x)*10000.0,safeInputLumaNits);
+        float rawOrig = NitsToPQ(safeInputLumaNits);
+        if (rolledOffPQ <= rawOrig) return safeInputLumaNits;
+        // Match Normal mode's analytical roll-off sharpening attenuation (de2/de1 = slope)
+        // so compressed highlights are not oversharpened on top of multigrid contrast recovery.
+        float orig = saturate(rawOrig - sharpenDeltaPQ * (1.0 - slope));
+        float kneePQ = kneeStart * pqRange + PQ_BLACK;
+        float peakPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
+        float lo = min(max(orig, kneePQ), rolledOffPQ);
+        float hi = max(max(orig, peakPQ), rolledOffPQ);
+        float2 uv = (float2(pixelCoord) + 0.5) / float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+        float d = tex2Dlod(SamplerMGOutput, float4(uv, 0.0, 0.0)).g;
+        float x = clamp(orig + d, lo, hi);
+        float floorNits = (abs(sharpenDeltaPQ) > 1e-6) ? 0.0 : safeInputLumaNits;
+        return max(PQToLinearScalar(x) * 10000.0, floorNits);
     }
     return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 #else
