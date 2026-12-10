@@ -367,6 +367,13 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
+uniform float ABLLinearization <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "ABL Linearization";
+    UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
+> = 0.0;
+
 // Retain preset compatibility: 0 = Off, non-zero = active mode (Normal when 0, Enhanced when 1).
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
@@ -438,15 +445,6 @@ uniform int APLMeasurementRate <
     ui_label = "APL Measurement Rate (Hz)";
     UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
 > = 0;
-
-uniform float ABLLinearization <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "ABL Linearization";
-    UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
-> = 0.0;
 
 uniform float BoostRollOff <
     ui_category = "Advanced";
