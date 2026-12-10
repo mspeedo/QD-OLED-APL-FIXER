@@ -1671,6 +1671,43 @@ float FindAPLOnsetPercent()
     return onset;
 }
 
+// Precompute (aplStart, invSpan, endStops, freezeBelowOnset) once for linearized ABL queries.
+float4 ComputeABLLinearParams()
+{
+    float aplStart = FindAPLOnsetPercent();
+    float aplMax = COMP_APL_POINTS[COMP_APL_COUNT - 1];
+    if (CompensationFreezeAPLPercent > 0.0 && CompensationFreezeAPLPercent <= aplStart)
+        return float4(aplStart, 0.0, 0.0, 1.0);
+
+    float aplEnd = (CompensationFreezeAPLPercent > aplStart)
+        ? min(CompensationFreezeAPLPercent, aplMax)
+        : aplMax;
+    float invSpan = 1.0 / max(aplEnd - aplStart, 1e-4);
+    float endStops = log2(max(LookupMeasuredComp1D(aplEnd), 1.0));
+    return float4(aplStart, invSpan, endStops, aplEnd);
+}
+
+float ComputeSceneLogGainFromAPLPrecomputed(float currentAPL, float4 linParams)
+{
+    float aplPct = saturate(currentAPL) * 100.0;
+    float measuredComp = max(LookupMeasuredComp1D(aplPct), 1.0);
+    float rawStops = log2(measuredComp);
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin = saturate(ABLLinearization);
+
+    [branch]
+    if (lin <= 1e-6 || rawStops <= 1e-6)
+        return rawStops * strength;
+
+    float effectiveAPL = ApplyCompensationFreezeAPL(aplPct);
+    float t = saturate((effectiveAPL - linParams.x) * linParams.y);
+
+    // Blend residual dimming from measured ABL curve to a straight line (0 stops at onset -> endStops*(1-s) at aplEnd).
+    float linearStops = t * linParams.z;
+    float targetDimStops = lerp(rawStops, linearStops, lin) * (1.0 - strength);
+    return clamp(rawStops - targetDimStops, 0.0, rawStops);
+}
+
 float ComputeSceneLogGainFromAPL(float currentAPL)
 {
     float aplPct = saturate(currentAPL) * 100.0;
@@ -1683,24 +1720,15 @@ float ComputeSceneLogGainFromAPL(float currentAPL)
     if (lin <= 1e-6 || rawStops <= 1e-6)
         return rawStops * strength;
 
-    float aplStart = FindAPLOnsetPercent();
-    float aplMax = COMP_APL_POINTS[COMP_APL_COUNT - 1];
-    float aplEnd = (CompensationFreezeAPLPercent > aplStart)
-        ? min(CompensationFreezeAPLPercent, aplMax)
-        : aplMax;
-
-    float endComp = max(LookupMeasuredComp1D(aplEnd), 1.0);
-    float endStops = log2(endComp);
+    float4 linParams = ComputeABLLinearParams();
     float effectiveAPL = ApplyCompensationFreezeAPL(aplPct);
-    float t = saturate((effectiveAPL - aplStart) / max(aplEnd - aplStart, 1e-4));
-
-    // Blend residual dimming from measured ABL curve to a straight line (0 stops at onset -> endStops*(1-s) at aplEnd).
-    float linearStops = t * endStops;
+    float t = saturate((effectiveAPL - linParams.x) * linParams.y);
+    float linearStops = t * linParams.z;
     float targetDimStops = lerp(rawStops, linearStops, lin) * (1.0 - strength);
     return clamp(rawStops - targetDimStops, 0.0, rawStops);
 }
 
-// Upper bound for the closed-loop gain search (scans interior points when linearized gain peaks around 10-25% APL).
+// Upper bound for the closed-loop gain search (scans interior points directly when linearized gain peaks around 10-25% APL).
 float ComputeCandidateMaxLogGain()
 {
     [branch]
@@ -1710,19 +1738,64 @@ float ComputeCandidateMaxLogGain()
         return max(log2(maxComp) * max(MaxAPLBoostStrength, 0.0), 0.0);
     }
 
-    float maxLogGain = 0.0;
+    float4 linParams = ComputeABLLinearParams();
+    if (linParams.y <= 0.0)
+        return 0.0;
+
+    float aplStart = linParams.x;
+    float invSpan  = linParams.y;
+    float endStops = linParams.z;
+    float aplEnd   = linParams.w;
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin      = saturate(ABLLinearization);
+    float oneMinusS = 1.0 - strength;
+    float rawFactor = 1.0 - (1.0 - lin) * oneMinusS;
+    float linFactor = lin * oneMinusS;
+
+    // At aplEnd, t = 1 and rawStops = endStops -> gain = endStops * strength.
+    float maxLogGain = max(endStops * strength, 0.0);
     [loop]
     for (int i = 0; i < COMP_APL_COUNT; ++i)
     {
-        maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(COMP_APL_POINTS[i] * 0.01));
+        float p0 = COMP_APL_POINTS[i];
+        if (p0 >= aplEnd)
+            break;
+
+        float c0 = COMP_APL_1D[i];
+        if (p0 > aplStart)
+        {
+            float rs0 = log2(max(c0, 1.0));
+            float t0 = (p0 - aplStart) * invSpan;
+            maxLogGain = max(maxLogGain, clamp(rs0 * rawFactor - (t0 * endStops) * linFactor, 0.0, rs0));
+        }
+
         if (i + 1 < COMP_APL_COUNT)
         {
-            float midPct = 0.5 * (COMP_APL_POINTS[i] + COMP_APL_POINTS[i + 1]);
-            maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(midPct * 0.01));
+            float p1 = COMP_APL_POINTS[i + 1];
+            float c1 = COMP_APL_1D[i + 1];
+            if (p1 <= aplEnd && p1 > aplStart)
+            {
+                float midP = 0.5 * (p0 + p1);
+                if (midP > aplStart)
+                {
+                    float rsM = log2(max(0.5 * (c0 + c1), 1.0));
+                    float tM = (midP - aplStart) * invSpan;
+                    maxLogGain = max(maxLogGain, clamp(rsM * rawFactor - (tM * endStops) * linFactor, 0.0, rsM));
+                }
+            }
+            else if (p0 < aplEnd && aplEnd < p1)
+            {
+                float midP = 0.5 * (p0 + aplEnd);
+                if (midP > aplStart)
+                {
+                    float frac = (midP - p0) / max(p1 - p0, 1e-4);
+                    float rsM = log2(max(lerp(c0, c1, frac), 1.0));
+                    float tM = (midP - aplStart) * invSpan;
+                    maxLogGain = max(maxLogGain, clamp(rsM * rawFactor - (tM * endStops) * linFactor, 0.0, rsM));
+                }
+            }
         }
     }
-    if (CompensationFreezeAPLPercent > 0.0)
-        maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(CompensationFreezeAPLPercent * 0.01));
     return max(maxLogGain, 0.0);
 }
 
@@ -2196,18 +2269,23 @@ float SolveClosedLoopDisplayAPLFromResponseNodes(float rawAPL, float3 responseNo
     float4 logA = log2(max(float4(safeRawAPL, responseNodes), 1e-6));
     float gainToNodeScale = 3.0 / gMax;
 
+    float4 linParams = 0.0.xxxx;
+    [branch]
+    if (ABLLinearization > 1e-6)
+        linParams = ComputeABLLinearParams();
+
     float lo = 0.0;
     float hi = gMax;
 
     float aplLo = safeRawAPL;           // A(0)
-    float fLo = clamp(ComputeSceneLogGainFromAPL(aplLo), 0.0, gMax);
+    float fLo = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplLo, linParams), 0.0, gMax);
 
 
     if (fLo <= 1e-6)
         return aplLo;
 
     float aplHi = saturate(responseNodes.z); // A(gMax)
-    float fHi = clamp(ComputeSceneLogGainFromAPL(aplHi), 0.0, gMax) - gMax;
+    float fHi = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplHi, linParams), 0.0, gMax) - gMax;
 
     if (fHi >= -1e-6)
         return aplHi;
@@ -2218,7 +2296,7 @@ float SolveClosedLoopDisplayAPLFromResponseNodes(float rawAPL, float3 responseNo
     {
         float mid = 0.5 * (lo + hi);
         float aplMid = EvaluateDisplayAPLResponseFromLogNodes(logA, mid, gainToNodeScale);
-        float fMid = clamp(ComputeSceneLogGainFromAPL(aplMid), 0.0, gMax) - mid;
+        float fMid = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplMid, linParams), 0.0, gMax) - mid;
 
         if (fMid > 0.0)
             lo = mid;
