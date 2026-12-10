@@ -409,7 +409,14 @@ uniform float NeuralSharpenMotionBoost <
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Motion Boost";
     UI_TOOLTIP("Extra HDR neural sharpening added to moving regions to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
-> = 0.0;
+> = 1.0;
+
+#if APL_DEBUG_GRAPHS
+uniform bool ShowMotionMask <
+    ui_label = "Show Motion Boost Mask (Debug)";
+    UI_TOOLTIP("Overlays the 32x16 regional sharpening motion boost mask as a live heatmap (cyan = low, green = mid, yellow/red = max boost). Zero cost when disabled.")
+> = false;
+#endif
 
 uniform int HDRSaturationPercent <
     ui_spacing = 2;
@@ -542,13 +549,6 @@ uniform bool ShowAPLGraph <
     ui_label = "Show APL EOTF Debug Graph";
     UI_TOOLTIP("Shows identity, measured, remapped, predicted-output, and optional BT.2390 reference curves.")
 > = true;
-
-uniform bool ShowMotionMask <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_label = "Show Motion Boost Mask (Debug)";
-    UI_TOOLTIP("Overlays the 32x16 regional sharpening motion boost mask as a live heatmap (cyan = low, green = mid, yellow/red = max boost). Zero cost when disabled.")
-> = false;
 
 uniform bool GraphShowBT2390Reference <
     ui_category = "Advanced";
