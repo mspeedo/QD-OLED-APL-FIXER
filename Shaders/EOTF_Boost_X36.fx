@@ -3902,15 +3902,18 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
 #define OSD_G_T   29
 #define OSD_G_U   30
 #define OSD_G_W   31
+#define OSD_G_F   32
+#define OSD_G_H   33
 
 // 3x5 bitpacked glyphs (bit = x + y * 3, x=0..2 left-to-right, y=0..4 bottom-to-top).
-// Indices 0..9 match digits '0'..'9'; 10..31 match symbols and letters above.
-static const uint OSD_GLYPHS[32] =
+// Indices 0..9 match digits '0'..'9'; 10..33 match symbols and letters above.
+static const uint OSD_GLYPHS[34] =
 {
     31599u,  9362u, 31183u, 31143u, 23524u, 29671u, 29679u, 31012u, 31727u, 31719u,
         2u,  6284u,     0u,
     11245u, 15083u, 25166u, 15211u, 29391u, 25454u, 29847u, 23277u,  4687u, 24557u,
-    24573u, 31599u, 15049u, 31612u, 15085u, 29671u, 29842u, 23407u, 23421u
+    24573u, 31599u, 15049u, 31612u, 15085u, 29671u, 29842u, 23407u, 23421u, 29385u,
+    23533u
 };
 
 // Fixed 8-column row labels (rows 0..3).
@@ -4009,8 +4012,16 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
     float cellStepX = glyphW * 1.28;
     float cellStepY = glyphH * 1.32;
 
+    bool showMotionBar = false;
+#if HDR_PIPELINE_COMPILED
+    showMotionBar = (inputMode < APL_MODE_SDR) && EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001);
+#endif
+
     float totalW = cellStepX * 15.0 + glyphW;
-    float totalH = cellStepY * 3.0 + glyphH;
+    float baseTextH = cellStepY * 3.0 + glyphH;
+    float barGap = glyphH * 0.35;
+    float barH = glyphH * 0.65;
+    float totalH = showMotionBar ? (cellStepY * 4.0 + glyphH + barGap + barH) : baseTextH;
 
     float right = 1.0 - 0.016;
     float left = right - totalW;
@@ -4033,10 +4044,32 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
             (local.y - float(row) * cellStepY) / glyphH
         );
 
-        if (row >= 0 && row < 4 && col >= 0 && col < 16 &&
+        int maxRows = showMotionBar ? 5 : 4;
+        if (row >= 0 && row < maxRows && col >= 0 && col < 16 &&
             cellUV.x >= 0.0 && cellUV.x < 1.0 && cellUV.y >= 0.0 && cellUV.y < 1.0)
         {
-            int ch = OSD_GetCellChar(row, col, rawInputAPL, outputAPL, maxSceneNits, inputMode);
+            int ch = OSD_G_SP;
+            if (row < 4)
+            {
+                ch = OSD_GetCellChar(row, col, rawInputAPL, outputAPL, maxSceneNits, inputMode);
+            }
+#if HDR_PIPELINE_COMPILED
+            else
+            {
+                static const int shpEffLabel[8] = { OSD_G_S, OSD_G_H, OSD_G_P, OSD_G_SP, OSD_G_E, OSD_G_F, OSD_G_F, OSD_G_SP };
+                if (col < 8)
+                {
+                    ch = shpEffLabel[col];
+                }
+                else if (col >= 9)
+                {
+                    float smoothMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(0, 0)).r);
+                    float effSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * smoothMot;
+                    uint v = uint(clamp(int(floor(clamp(effSharpen, 0.0, 9.9999) * 10000.0 + 0.5)), 0, 99999));
+                    ch = OSD_FormatPercentCell(v, col);
+                }
+            }
+#endif
             int gx = clamp(int(cellUV.x * 3.0), 0, 2);
             int gy = clamp(int((1.0 - cellUV.y) * 5.0), 0, 4);
             float glyphMask = float((OSD_GLYPHS[ch] >> uint(gx + gy * 3)) & 1u);
@@ -4044,11 +4077,30 @@ float4 ComputeStatsOverlayBlend(float2 texcoord, float rawInputAPL, float output
             float3 rowColor = (row == 0) ? float3(0.30, 1.00, 0.30)
                             : ((row == 1) ? float3(1.00, 0.90, 0.18)
                             : ((row == 2) ? float3(0.60, 0.85, 1.00)
-                            : ((inputMode >= APL_MODE_SDR) ? float3(1.00, 0.45, 0.35) : float3(0.85, 0.85, 0.85))));
+                            : ((row == 3) ? ((inputMode >= APL_MODE_SDR) ? float3(1.00, 0.45, 0.35) : float3(0.85, 0.85, 0.85))
+                            : float3(0.95, 0.95, 0.95))));
             rowColor *= OSDBrightness;
 
             result = float4(rowColor * glyphMask, lerp(bgAlpha, 1.0, glyphMask));
         }
+#if HDR_PIPELINE_COMPILED
+        else if (showMotionBar)
+        {
+            float barTop = cellStepY * 4.0 + glyphH + barGap;
+            if (local.y >= barTop && local.y <= barTop + barH && local.x >= 0.0 && local.x <= totalW)
+            {
+                float u = saturate(local.x / max(totalW, 1e-6));
+                float smoothMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(0, 0)).r);
+                float targetMot = saturate(tex2Dfetch(SamplerNeuralMotionState, int2(2, 0)).r);
+                float3 barCol = float3(0.18, 0.18, 0.18);
+                if (u <= smoothMot)
+                    barCol = float3(0.25, 1.00, 0.35);
+                if (abs(u - targetMot) < 0.015)
+                    barCol = float3(1.00, 0.90, 0.15);
+                result = float4(barCol * OSDBrightness, 0.88);
+            }
+        }
+#endif
     }
 
     return result;
