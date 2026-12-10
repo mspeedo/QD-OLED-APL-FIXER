@@ -13,7 +13,7 @@
     contrast recovery restores contrast inside the compressed roll-off shoulder
     using a bilateral filter (Normal) or a temporal multigrid solver (Enhanced).
     Optional fused HDR Fast neural
-    sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
+    sharpening (9->4->4->1 D4 CNN with FrameGen-safe regional motion boost)
     enhances fine detail before boost with built-in perceptual anti-halo
     protection and zero sharpening work when disabled.
 
@@ -401,7 +401,7 @@ uniform float NeuralSharpenIntensity <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Intensity";
-    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
+    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for motion-only sharpening.")
 > = 1.0;
 
 uniform float NeuralSharpenMotionBoost <
@@ -410,11 +410,6 @@ uniform float NeuralSharpenMotionBoost <
     ui_label = "Sharpening Motion Boost";
     UI_TOOLTIP("Extra HDR neural sharpening added to moving regions to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.0;
-
-uniform bool ShowMotionMask <
-    ui_label = "Show Motion Boost Mask (Debug)";
-    UI_TOOLTIP("Overlays the 32x16 regional sharpening motion boost mask as a live heatmap (cyan = low, green = mid, yellow/red = max boost). Zero cost when disabled.")
-> = false;
 
 uniform int HDRSaturationPercent <
     ui_spacing = 2;
@@ -547,6 +542,13 @@ uniform bool ShowAPLGraph <
     ui_label = "Show APL EOTF Debug Graph";
     UI_TOOLTIP("Shows identity, measured, remapped, predicted-output, and optional BT.2390 reference curves.")
 > = true;
+
+uniform bool ShowMotionMask <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Show Motion Boost Mask (Debug)";
+    UI_TOOLTIP("Overlays the 32x16 regional sharpening motion boost mask as a live heatmap (cyan = low, green = mid, yellow/red = max boost). Zero cost when disabled.")
+> = false;
 
 uniform bool GraphShowBT2390Reference <
     ui_category = "Advanced";
@@ -1106,7 +1108,7 @@ storage2D<int> StorageNeuralMotionClock
     Texture = TexNeuralMotionClock;
 };
 
-// 4x1 R32F motion state: [0,0]=peak smoothed mask [0,1], [1,0]=prev mean luma, [2,0]=peak target mask [0,1], [3,0]=est ms/frame.
+// 4x1 R32F motion state: [0,0]=peak smoothed mask [0,1], [1,0]=prev mean luma, [2,0]=unused, [3,0]=est ms/frame.
 texture TexNeuralMotionState
 {
     Width = 4;
@@ -3521,7 +3523,6 @@ void RunNeuralSharpenMotionGroup(uint lane)
                 tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 0);
                 tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
             }
         }
         else
@@ -3534,7 +3535,6 @@ void RunNeuralSharpenMotionGroup(uint lane)
                 tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
                 tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
                 tex2Dstore(StorageNeuralMotionState, int2(3, 0), 8.333333);
                 action = 2;
             }
@@ -3713,7 +3713,7 @@ void RunNeuralSharpenMotionGroup(uint lane)
 
 [shader("compute")]
 // Pass 3: group 0 reduces persistent row histograms, solves APL, and builds the PQ frame LUT;
-// group 1 runs neural sharpen camera-pan motion estimation in parallel on a second SM.
+// group 1 runs neural sharpen regional motion mask estimation in parallel on a second SM.
 void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
 #if HDR_PIPELINE_COMPILED
@@ -4197,7 +4197,7 @@ float3 DrawStatsOverlay(float2 texcoord, float3 sceneColor, float rawInputAPL, f
     return sceneColor * (1.0 - overlay.a) + overlay.rgb;
 }
 
-#if HDR_PIPELINE_COMPILED
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
 float3 DrawMotionMaskOverlay(float3 sceneColor, float localMot, int inputMode)
 {
     float m = saturate(localMot);
@@ -4698,14 +4698,14 @@ void VS_MainPass(
             || (boostActive && aplData.a > 1e-6)
             || (effectiveSharpenIntensity > 0.0001)
             || (HDRSaturationPercent != 100);
-#if HDR_PIPELINE_COMPILED
-        needsMainPass = needsMainPass || ShowMotionMask;
-#endif
 #if PQHDRLUT_ENABLE
         needsMainPass = needsMainPass || EnablePQHDRLUT;
 #endif
 #if APL_DEBUG_GRAPHS
         needsMainPass = needsMainPass || ShowAPLGraph;
+#if HDR_PIPELINE_COMPILED
+        needsMainPass = needsMainPass || ShowMotionMask;
+#endif
 #endif
     }
 
@@ -4744,7 +4744,9 @@ float4 PS_MainPass(
     bool shaderActive = (inputMode < APL_MODE_SDR);
     bool boostActive = EnableEOTFBoost && shaderActive;
     float sharpenDeltaPQ = 0.0;
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
     float localMotionMask = 0.0;
+#endif
     float3 finalColor = color;
 
     if (shaderActive)
@@ -4756,8 +4758,11 @@ float4 PS_MainPass(
             float pixelSharpen = sharpenIntensity;
             if (NeuralSharpenMotionBoost > 0.0001)
             {
-                localMotionMask = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
-                pixelSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * localMotionMask;
+                float localMot = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
+#if APL_DEBUG_GRAPHS
+                localMotionMask = localMot;
+#endif
+                pixelSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * localMot;
             }
             if (pixelSharpen > 0.0001)
                 color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, pixelSharpen, sharpenDeltaPQ);
@@ -4780,7 +4785,7 @@ float4 PS_MainPass(
 #endif
     }
 
-#if HDR_PIPELINE_COMPILED
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
     if (ShowMotionMask && shaderActive)
     {
         float dbgMot = localMotionMask;
@@ -4813,8 +4818,6 @@ float4 PS_MainPass(
     }
 
 #if APL_DEBUG_GRAPHS
-
-
     if (shaderActive && ShowAPLGraph)
         finalColor = DrawAPLGraphOverlay(texcoord, finalColor);
 #endif
