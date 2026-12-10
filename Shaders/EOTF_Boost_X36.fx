@@ -439,6 +439,15 @@ uniform int APLMeasurementRate <
     UI_TOOLTIP("Targets this many histogram phase updates per second. 0 updates every execution. Six updates refresh the full histogram by default.")
 > = 0;
 
+uniform float ABLLinearization <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "ABL Linearization";
+    UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
+> = 0.0;
+
 uniform float BoostRollOff <
     ui_category = "Advanced";
     ui_category_closed = true;
@@ -1623,18 +1632,69 @@ float ComputeTemporalBlendFactor(float smoothingSeconds, float elapsedMs)
     return saturate(1.0 - exp(-dtSeconds / max(smoothingSeconds, 1e-6)));
 }
 
+float FindAPLOnsetPercent()
+{
+    float onset = COMP_APL_POINTS[0];
+    [unroll]
+    for (int i = 0; i < COMP_APL_COUNT; ++i)
+    {
+        if (COMP_APL_1D[i] <= 1.0001)
+            onset = COMP_APL_POINTS[i];
+    }
+    return onset;
+}
+
 float ComputeSceneLogGainFromAPL(float currentAPL)
 {
     float aplPct = saturate(currentAPL) * 100.0;
     float measuredComp = max(LookupMeasuredComp1D(aplPct), 1.0);
-    return log2(measuredComp) * max(MaxAPLBoostStrength, 0.0);
+    float rawStops = log2(measuredComp);
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin = saturate(ABLLinearization);
+
+    if (lin <= 1e-6 || rawStops <= 1e-6)
+        return rawStops * strength;
+
+    float aplStart = FindAPLOnsetPercent();
+    float aplMax = COMP_APL_POINTS[COMP_APL_COUNT - 1];
+    float aplEnd = (CompensationFreezeAPLPercent > aplStart)
+        ? min(CompensationFreezeAPLPercent, aplMax)
+        : aplMax;
+
+    float endComp = max(LookupMeasuredComp1D(aplEnd), 1.0);
+    float endStops = log2(endComp);
+    float effectiveAPL = ApplyCompensationFreezeAPL(aplPct);
+    float t = saturate((effectiveAPL - aplStart) / max(aplEnd - aplStart, 1e-4));
+
+    // Blend residual dimming from measured ABL curve to a straight line (0 stops at onset -> endStops*(1-s) at aplEnd).
+    float linearStops = t * endStops;
+    float targetDimStops = lerp(rawStops, linearStops, lin) * (1.0 - strength);
+    return clamp(rawStops - targetDimStops, 0.0, rawStops);
 }
 
-// Upper bound for the closed-loop gain search.
+// Upper bound for the closed-loop gain search (scans interior points when linearized gain peaks around 10-25% APL).
 float ComputeCandidateMaxLogGain()
 {
-    float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
-    return max(log2(maxComp) * max(MaxAPLBoostStrength, 0.0), 0.0);
+    if (ABLLinearization <= 1e-6)
+    {
+        float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
+        return max(log2(maxComp) * max(MaxAPLBoostStrength, 0.0), 0.0);
+    }
+
+    float maxLogGain = 0.0;
+    [loop]
+    for (int i = 0; i < COMP_APL_COUNT; ++i)
+    {
+        maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(COMP_APL_POINTS[i] * 0.01));
+        if (i + 1 < COMP_APL_COUNT)
+        {
+            float midPct = 0.5 * (COMP_APL_POINTS[i] + COMP_APL_POINTS[i + 1]);
+            maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(midPct * 0.01));
+        }
+    }
+    if (CompensationFreezeAPLPercent > 0.0)
+        maxLogGain = max(maxLogGain, ComputeSceneLogGainFromAPL(CompensationFreezeAPLPercent * 0.01));
+    return max(maxLogGain, 0.0);
 }
 
 
