@@ -409,7 +409,7 @@ uniform float NeuralSharpenMotionBoost <
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Motion Boost";
     UI_TOOLTIP("Extra HDR neural sharpening added to moving regions to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
-> = 1.0;
+> = 0.0;
 
 #if APL_DEBUG_GRAPHS
 uniform bool ShowMotionMask <
