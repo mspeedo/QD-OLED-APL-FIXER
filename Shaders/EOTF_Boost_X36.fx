@@ -72,7 +72,6 @@
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
 #define TexNeuralMotionMask X36_TEXTURE_JOIN(X36_TexNeuralMotionMask_, __FILE_NAME_HASH__)
-#define TexNeuralMotionTarget X36_TEXTURE_JOIN(X36_TexNeuralMotionTarget_, __FILE_NAME_HASH__)
 #define TexGraphParams X36_TEXTURE_JOIN(X36_TexGraphParams_, __FILE_NAME_HASH__)
 #define TexGraphProjection X36_TEXTURE_JOIN(X36_TexGraphProjection_, __FILE_NAME_HASH__)
 #define TexGraphCurves X36_TEXTURE_JOIN(X36_TexGraphCurves_, __FILE_NAME_HASH__)
@@ -1130,12 +1129,12 @@ storage2D<float> StorageNeuralMotionState
     Texture = TexNeuralMotionState;
 };
 
-// 32x16 R16F coarse regional smoothed motion mask [0,1] (1 KB VRAM, L1-resident, full-rate TMU bilinear).
+// 32x16 RGBA16F coarse regional motion mask (.r=smoothed [0,1], .g=target [0,1]; 4 KB VRAM, L1-resident).
 texture TexNeuralMotionMask
 {
     Width = 32;
     Height = 16;
-    Format = R16F;
+    Format = RGBA16F;
 };
 sampler SamplerNeuralMotionMask
 {
@@ -1146,21 +1145,9 @@ sampler SamplerNeuralMotionMask
     MagFilter = LINEAR;
     MipFilter = POINT;
 };
-storage2D<float> StorageNeuralMotionMask
+storage2D<float4> StorageNeuralMotionMask
 {
     Texture = TexNeuralMotionMask;
-};
-
-// 32x16 R16F latest measured regional motion target [0,1] for FrameGen intermediate smoothing (1 KB VRAM, compute-only).
-texture TexNeuralMotionTarget
-{
-    Width = 32;
-    Height = 16;
-    Format = R16F;
-};
-storage2D<float> StorageNeuralMotionTarget
-{
-    Texture = TexNeuralMotionTarget;
 };
 #endif
 
@@ -3593,18 +3580,16 @@ void RunNeuralSharpenMotionGroup(uint lane)
     // FrameGen / sub-12ms intermediate frame: advance per-cell temporal smoothing smoothly toward stored targets.
     if (gs_NSMotionAction == 1)
     {
-        float p0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0));
-        float p1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1));
-        float t0 = tex2Dfetch(StorageNeuralMotionTarget, int2(gx0, gy0));
-        float t1 = tex2Dfetch(StorageNeuralMotionTarget, int2(gx1, gy1));
+        float4 m0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0));
+        float4 m1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1));
 
-        float tau0 = (t0 > p0) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-        float tau1 = (t1 > p1) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-        float s0 = lerp(p0, t0, 1.0 - exp(-gs_NSMotionStepMs / tau0));
-        float s1 = lerp(p1, t1, 1.0 - exp(-gs_NSMotionStepMs / tau1));
+        float tau0 = (m0.g > m0.r) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float tau1 = (m1.g > m1.r) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float s0 = lerp(m0.r, m0.g, 1.0 - exp(-gs_NSMotionStepMs / tau0));
+        float s1 = lerp(m1.r, m1.g, 1.0 - exp(-gs_NSMotionStepMs / tau1));
 
-        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), s0);
-        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), s1);
+        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), float4(s0, m0.g, 0.0, 0.0));
+        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, m1.g, 0.0, 0.0));
 
         gs_NSMotionRedA[lane] = max(s0, s1);
         barrier();
@@ -3671,10 +3656,8 @@ void RunNeuralSharpenMotionGroup(uint lane)
 
     if (gs_NSMotionAction == 2)
     {
-        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), 0.0);
-        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), 0.0);
-        tex2Dstore(StorageNeuralMotionTarget, int2(gx0, gy0), 0.0);
-        tex2Dstore(StorageNeuralMotionTarget, int2(gx1, gy1), 0.0);
+        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), 0.0.xxxx);
+        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), 0.0.xxxx);
         return;
     }
 
@@ -3693,17 +3676,15 @@ void RunNeuralSharpenMotionGroup(uint lane)
     float t0 = NSMotionSpatialFilter(gx0, gy0);
     float t1 = NSMotionSpatialFilter(gx1, gy1);
 
-    float p0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0));
-    float p1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1));
+    float p0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0)).r;
+    float p1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1)).r;
     float tau0 = (t0 > p0) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
     float tau1 = (t1 > p1) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
     float s0 = lerp(p0, t0, 1.0 - exp(-gs_NSMotionStepMs / tau0));
     float s1 = lerp(p1, t1, 1.0 - exp(-gs_NSMotionStepMs / tau1));
 
-    tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), s0);
-    tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), s1);
-    tex2Dstore(StorageNeuralMotionTarget, int2(gx0, gy0), t0);
-    tex2Dstore(StorageNeuralMotionTarget, int2(gx1, gy1), t1);
+    tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), float4(s0, t0, 0.0, 0.0));
+    tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, t1, 0.0, 0.0));
 
     gs_NSMotionRedA[lane] = max(s0, s1);
     barrier();
@@ -4775,8 +4756,6 @@ float4 PS_MainPass(
         if (sharpenIntensity > 0.0001)
         {
             float pixelSharpen = sharpenIntensity;
-            bool skipStatic = false;
-            [branch]
             if (NeuralSharpenMotionBoost > 0.0001)
             {
                 float localMot = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
@@ -4784,12 +4763,8 @@ float4 PS_MainPass(
                 localMotionMask = localMot;
 #endif
                 pixelSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * localMot;
-                [branch]
-                if (NeuralSharpenIntensity <= 0.0001)
-                    skipStatic = (localMot <= 0.0001);
             }
-            [branch]
-            if (!skipStatic)
+            if (pixelSharpen > 0.0001)
                 color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, pixelSharpen, sharpenDeltaPQ);
         }
 #endif
