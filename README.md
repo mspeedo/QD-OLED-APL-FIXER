@@ -1,44 +1,118 @@
-# EOTF Boost for QD-OLED — X36
+# EOTF Boost v10.0 for the MSI MPG 341CQR QD-OLED X36
 
 Based on the original [QD-OLED-APL-FIXER](https://github.com/DespairArdor/QD-OLED-APL-FIXER) by **DespairArdor**.
 
-This HDR ReShade shader compensates for brightness limiting in **Peak 1000 / High Brightness mode**. The X36 shader is calibrated to measured behavior of the **MSI MPG 341CQR QD-OLED X36**.
+This ReShade shader compensates for the X36’s HDR brightness dimming, improving brightness accuracy while preserving highlight detail. It also offers optional HDR neural sharpening with built-in anti-halo protection, saturation adjustment and support for a custom HDR calibration LUT.
 
 ## Getting started
 
-Use ReShade 6.0 or newer. Copy [EOTF_Boost_X36.fx](Shaders/EOTF_Boost_X36.fx) into the ReShade shader search path, enable its technique, and use your display's Peak 1000 HDR mode. Leave APL Input Mode on Auto unless manual PQ or scRGB selection is necessary.
+Use ReShade 6.0 or newer.
+
+[Download the X36 shader](Shaders/EOTF_Boost_X36.fx), place it in your ReShade shader folder and enable `EOTF_Boost_1D_APL_LUT` in ReShade.
+
+Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrated for the X36’s Peak 1300 nits mode.
 
 ## Main controls
 
-| Control | Default | Purpose |
+| ReShade option | Default | What it does |
 | --- | --- | --- |
-| Enable EOTF Boost | On | Compensates for APL-dependent brightness loss. |
-| APL Freeze (%) | 50 | Holds compensation constant above the selected APL. |
-| Boost Strength | 0.5 | Adjusts brightness compensation. |
-| ABL Linearization | 0.0 | Straightens the steep low-APL OLED ABL drop for more linear compensation vs. APL. |
-| Contrast Recovery | Basic (fast) | Restores contrast lost during highlight compression. |
-| Enable HDR Neural Sharpening | Off | Enhances fine HDR detail. |
-| Sharpening Intensity | 1.0 | Controls sharpening strength when enabled. |
-| Sharpening Motion Boost | 0.0 | Adds sharpening to moving regions during camera pans. |
-| HDR Saturation (%) | 100 | Adjusts color intensity. |
+| Enable EOTF Boost | On | Compensates for HDR brightness dimming. Other features remain available when boost is disabled. |
+| APL Freeze (%) | 50% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
+| Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
+| ABL Linearization | 0.0 | Straightens the steep low-APL (3–10%) OLED ABL drop so remaining dimming decreases more linearly with APL up to APL Freeze. |
+| Contrast Recovery | Basic (fast) | Off: disables recovery. Basic (fast): single-scale edge-aware bilateral recovery. Advanced (slow): optional temporal multigrid recovery for larger-scale HDR depth and highlight separation (requires `ADVANCED_CONTRAST_RECOVERY=1`). |
+| Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
+| Sharpening Intensity | 1.0 | Adjusts base stationary sharpening strength from 0.0 to 2.0. |
+| Sharpening Motion Boost | 0.0 | Adds extra sharpening to moving regions during camera pans to counteract motion blur. Set to 0.0 to disable motion tracking completely. |
+| HDR Saturation (%) | 100% | Adjusts color saturation from 50% to 150%. 100% keeps the original saturation. |
 
-**Contrast Recovery** offers Off and Basic (fast) by default. Advanced (slow) is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
+## Advanced
 
-Advanced controls include input mode, APL reference white, measurement rate, boost roll-off and smoothing, Color Protection and optional APL stats. The default X36 reference white and roll-off target are both 1300 nits. Color Protection is disabled by default.
+The Advanced category is collapsed by default.
 
-## Optional features
+| ReShade option | Default | What it does |
+| --- | --- | --- |
+| APL Input Mode | Auto | Automatically detects HDR10 or scRGB. Select PQ Decoded Normalized or scRGB Normalized to override detection. |
+| APL Reference White (nits) | 1300 | Sets the reference brightness for average picture level (APL). |
+| APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
+| Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
+| Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
+| Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
+| Boost Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
+| Color Protection | Disabled | Disabled leaves color protection off. Preserve Color by Reducing Boost reduces boost when necessary to preserve saturated highlight colors. |
+| scRGB Signal Reference (nits) | 80 | Sets the reference brightness for scRGB input. |
+| Show APL Stats | Off | Displays input and estimated output APL, peak input brightness and the active input mode. |
+| OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
 
-Advanced recovery is compiled out by default. To enable it, set `ADVANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
+## Optional Advanced Contrast Recovery
+
+Advanced recovery is compiled out by default. Set `ADVANCED_CONTRAST_RECOVERY=1` in ReShade’s preprocessor definitions to compile **Advanced (slow)** instead of **Basic (fast)** (the unused recovery pipeline is compiled out to keep runtime overhead minimal).
 
 | Preprocessor value | Available modes | Recovery default |
 | --- | --- | --- |
-| 0 (default) | Off, Basic (fast) | Basic (fast) |
-| 1 | Off, Advanced (slow) | Advanced (slow) |
+| `0` (default) | Off, Basic (fast) | Basic (fast) |
+| `1` | Off, Advanced (slow) | Advanced (slow) |
 
-Only the selected recovery pipeline is compiled: enabling Advanced removes the Basic bilateral passes and textures. Off remains available in either configuration. Existing presets retain Off or an enabled recovery selection; nonzero legacy selections use the compiled recovery mode.
+## Optional calibration LUT
 
-Optional PQ HDR calibration LUT support, APL graphs and UI tooltips can be enabled through the corresponding preprocessor definitions.
+Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the controls under **Advanced**. Place your Rec.2020 PQ calibration file, `PQHDRLUT.cube`, in a ReShade texture search path.
 
-## Display compatibility
+| ReShade option | Default | What it does |
+| --- | --- | --- |
+| Enable PQ HDR LUT | On | Applies your HDR calibration LUT. |
+| LUT Input Color Space | Auto | Automatically detects the HDR input format. Select HDR10 PQ / Rec.2020 or scRGB / linear Rec.709 to override it. |
 
-The compensation curve is specific to the measured monitor. Other displays may need different calibration data; this is not a universal HDR preset. The monitor calibration section at the top of the shader contains the measured APL compensation table for adapting it to another display.
+## Optional EOTF debug graph & motion mask
+
+Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advanced** (plus **Show Motion Mask** under Main controls for visualizing regional Motion Boost). These settings do not affect image processing unless enabled.
+
+| ReShade option | Default | What it does |
+| --- | --- | --- |
+| Show Motion Mask | Off | Overlays the regional motion boost mask on screen for tuning Motion Boost. |
+| Show APL EOTF Debug Graph | On | Displays the HDR brightness response graph. |
+| Graph Show BT.2390-Style Reference | Off | Shows an additional reference curve for comparison. |
+| Graph Use Window Projection | On | Shows the predicted response for the selected test window size. Turn off to use a fixed APL. |
+| Graph Projection Window Size | 100% Window | Selects the test window size (100%, 50%, 25%, 15% or 10%). |
+| Graph APL (%) | 50% | Selects the APL when window projection is disabled. |
+| Graph Input Signal Limit (nits) | 0 | Limits the input brightness shown in the graph. Set to 0 for no limit. |
+| Graph Axis Max (nits) | 1300 | Sets the upper brightness limit of the graph axes. |
+| Graph Opacity | 0.5 | Adjusts graph opacity. |
+| Graph PQ-Encoded Axes | On | Gives darker brightness levels more room on the graph. |
+
+## ReShade preprocessor definitions
+
+| Definition | Default | What it does |
+| --- | --- | --- |
+| `ADVANCED_CONTRAST_RECOVERY` | 0 | Compiles Advanced (slow) multigrid contrast recovery instead of Basic (fast). |
+| `PQHDRLUT_ENABLE` | 0 | Enables optional HDR calibration LUT support. |
+| `PQHDRLUT_SIZE` | 65 | Match to the calibration LUT's `LUT_3D_SIZE`. |
+| `PQHDRLUT_FILE` | `"PQHDRLUT.cube"` | Sets the calibration LUT filename. |
+| `APL_DEBUG_GRAPHS` | 0 | Enables the optional EOTF debug graph and Motion Boost mask overlay. |
+| `UI_TOOLTIPS_ENABLE` | 0 | Enables descriptions when hovering over controls. |
+| `SDR_MANUAL_OVERRIDE` | 0 | Allows manual HDR input selection even if ReShade reports SDR. |
+| `APL_FULLFRAME_ROLLING_PHASES` | 6 | Adjusts the balance between brightness measurement responsiveness and performance. Set to 0 for full-frame measurements. |
+
+## Performance
+
+Measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 183 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
+
+| Feature | Added GPU time | Added FPS cost (vs. 183 FPS) |
+| --- | :---: | :---: |
+| ReShade + shader base overhead (bypass) | ~0.07 ms | ~1.6% (~3.0 FPS) |
+| Enable EOTF Boost | +0.08 ms | ~1.0% (~1.8 FPS) |
+| Contrast Recovery: Basic (fast) | +0.04 ms | ~0.7% (~1.3 FPS) |
+| Contrast Recovery: Advanced (slow) | +0.16 ms | ~3.1% (~5.7 FPS) |
+| Enable HDR Neural Sharpening | +0.05 ms | ~1.1% (~2.0 FPS) |
+| Sharpening Motion Boost (> 0) | +0.005 ms | <0.3% (<0.5 FPS) |
+| HDR Saturation (≠ 100%, with Boost On) | +0.02 ms | ~0.5% (~1.0 FPS) |
+| HDR Saturation (≠ 100%, with Boost Off) | +0.05 ms | ~0.9% (~1.7 FPS) |
+| **Default settings total (Boost On + Basic recovery)** | **~0.18 ms** | **~3.3% (~6.1 FPS)** |
+| **Worst-case total (Boost + Advanced + Sharpening + Saturation)** | **~0.38 ms** | **~6.7% (~12.2 FPS)** |
+
+*Note: Enabling ReShade **Performance Mode** further reduces runtime overhead slightly once your settings are finalized.*
+
+## Measured PQ EOTF
+
+X36 in Peak 1300 nits mode with default shader settings and a 100% window.
+
+<img width="914" height="739" alt="Measured PQ EOTF tracking on the X36 with a 100% window" src="https://github.com/user-attachments/assets/250e1214-2ff3-4aea-88d1-1a9f51f97249" />
