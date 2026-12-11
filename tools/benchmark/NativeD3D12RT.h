@@ -183,6 +183,95 @@ class RayTracingEngine {
         return blas;
     }
 
+    template<class TreeVertT>
+    ComPtr<ID3D12Resource> buildTreeBlas(ID3D12GraphicsCommandList4* cl4,
+                                         ID3D12Resource* vb, const std::vector<TreeVertT>& verts, UINT vStride,
+                                         const std::vector<uint32_t>& allIndices,
+                                         std::vector<ComPtr<ID3D12Resource>>& scratchKeep,
+                                         ComPtr<ID3D12Resource>& woodIbOut, ComPtr<ID3D12Resource>& leafIbOut) {
+        std::vector<uint32_t> woodIdx, leafIdx;
+        woodIdx.reserve(allIndices.size() / 4);
+        leafIdx.reserve(allIndices.size());
+        for (size_t i = 0; i + 2 < allIndices.size(); i += 3) {
+            uint32_t i0 = allIndices[i], i1 = allIndices[i + 1], i2 = allIndices[i + 2];
+            if (verts[i0].part[0] >= 0.5f) {
+                leafIdx.push_back(i0); leafIdx.push_back(i1); leafIdx.push_back(i2);
+            } else {
+                woodIdx.push_back(i0); woodIdx.push_back(i1); woodIdx.push_back(i2);
+            }
+        }
+
+        auto uploadIdx = [&](const std::vector<uint32_t>& idx) -> ComPtr<ID3D12Resource> {
+            UINT64 bytes = UINT64(idx.size()) * sizeof(uint32_t);
+            auto buf = core_->resource(D3D12_HEAP_TYPE_DEFAULT, bufferDesc(align(std::max<UINT64>(bytes, 16), 256)), D3D12_RESOURCE_STATE_COPY_DEST);
+            auto up = core_->allocate(bytes);
+            std::memcpy(up.page->cpu + up.offset, idx.data(), size_t(bytes));
+            cl4->CopyBufferRegion(buf.Get(), 0, up.page->resource.Get(), up.offset, bytes);
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = { buf.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+            cl4->ResourceBarrier(1, &b);
+            return buf;
+        };
+
+        std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geoms;
+        if (!woodIdx.empty()) {
+            woodIbOut = uploadIdx(woodIdx);
+            D3D12_RAYTRACING_GEOMETRY_DESC g = {};
+            g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+            g.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+            g.Triangles.VertexBuffer.StartAddress = vb->GetGPUVirtualAddress();
+            g.Triangles.VertexBuffer.StrideInBytes = vStride;
+            g.Triangles.VertexCount = static_cast<UINT>(verts.size());
+            g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+            g.Triangles.IndexBuffer = woodIbOut->GetGPUVirtualAddress();
+            g.Triangles.IndexCount = static_cast<UINT>(woodIdx.size());
+            g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+            geoms.push_back(g);
+        }
+        if (!leafIdx.empty()) {
+            leafIbOut = uploadIdx(leafIdx);
+            D3D12_RAYTRACING_GEOMETRY_DESC g = {};
+            g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+            g.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE; // non-opaque 3D leaves -> alpha cutout in RayQuery
+            g.Triangles.VertexBuffer.StartAddress = vb->GetGPUVirtualAddress();
+            g.Triangles.VertexBuffer.StrideInBytes = vStride;
+            g.Triangles.VertexCount = static_cast<UINT>(verts.size());
+            g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+            g.Triangles.IndexBuffer = leafIbOut->GetGPUVirtualAddress();
+            g.Triangles.IndexCount = static_cast<UINT>(leafIdx.size());
+            g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+            geoms.push_back(g);
+        }
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+        inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+        inputs.NumDescs = static_cast<UINT>(geoms.size());
+        inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        inputs.pGeometryDescs = geoms.data();
+
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+        dev5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+
+        auto scratch = createUavBuffer(std::max<UINT64>(info.ScratchDataSizeInBytes, 256), D3D12_RESOURCE_STATE_COMMON);
+        auto blas = createUavBuffer(std::max<UINT64>(info.ResultDataMaxSizeInBytes, 256), D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        scratchKeep.push_back(scratch);
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {};
+        build.Inputs = inputs;
+        build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
+        build.DestAccelerationStructureData = blas->GetGPUVirtualAddress();
+        cl4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+
+        D3D12_RESOURCE_BARRIER uav = {};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav.UAV.pResource = blas.Get();
+        cl4->ResourceBarrier(1, &uav);
+        return blas;
+    }
+
 public:
     RayTracingEngine() = default;
     ~RayTracingEngine() { shutdown(); }
@@ -368,13 +457,13 @@ public:
 #endif
     }
 
-    template<class BldInstT, class TreeInstT>
+    template<class BldInstT, class TreeVertT, class TreeInstT>
     void buildSceneAS(Buffer* vbTer, UINT terVCount, UINT terVStride, Buffer* ibTer, UINT terICount,
                       Buffer* vbBld, UINT bldVCount, UINT bldVStride, Buffer* ibBld, UINT bldICount,
                       const std::vector<BldInstT>& boulders,
-                      Buffer* vbBH, UINT bhVCount, UINT bhVStride, Buffer* ibBH, UINT bhICount,
+                      Buffer* vbBH, const std::vector<TreeVertT>& bhV, UINT bhVStride, const std::vector<uint32_t>& bhI,
                       const std::vector<TreeInstT>& broadHero,
-                      Buffer* vbBF, UINT bfVCount, UINT bfVStride, Buffer* ibBF, UINT bfICount,
+                      Buffer* vbBF, const std::vector<TreeVertT>& bfV, UINT bfVStride, const std::vector<uint32_t>& bfI,
                       const std::vector<TreeInstT>& broadFar) {
         if (!supported_ || !initialized_) return;
         // Finish all pending immutable vertex/index buffer uploads first
@@ -385,10 +474,13 @@ public:
         check(core_->list.As(&cl4), "DXR command list 4");
 
         std::vector<ComPtr<ID3D12Resource>> scratchKeep;
+        ComPtr<ID3D12Resource> heroWoodIb, heroLeafIb, farWoodIb, farLeafIb;
         blasTerrain_  = buildBlas(cl4.Get(), vbTer->native.Get(), terVCount, terVStride, ibTer->native.Get(), terICount, scratchKeep);
         blasBoulder_  = buildBlas(cl4.Get(), vbBld->native.Get(), bldVCount, bldVStride, ibBld->native.Get(), bldICount, scratchKeep);
-        blasHeroTree_ = buildBlas(cl4.Get(), vbBH->native.Get(),  bhVCount,  bhVStride,  ibBH->native.Get(),  bhICount,  scratchKeep);
-        blasFarTree_  = buildBlas(cl4.Get(), vbBF->native.Get(),  bfVCount,  bfVStride,  ibBF->native.Get(),  bfICount,  scratchKeep);
+        blasHeroTree_ = buildTreeBlas(cl4.Get(), vbBH->native.Get(), bhV, bhVStride, bhI, scratchKeep, heroWoodIb, heroLeafIb);
+        blasFarTree_  = buildTreeBlas(cl4.Get(), vbBF->native.Get(), bfV, bfVStride, bfI, scratchKeep, farWoodIb,  farLeafIb);
+        scratchKeep.push_back(heroWoodIb); scratchKeep.push_back(heroLeafIb);
+        scratchKeep.push_back(farWoodIb);  scratchKeep.push_back(farLeafIb);
 
         // Build TLAS instances matching exact raster world transforms
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
@@ -482,8 +574,8 @@ public:
 
         UINT64 totalInstTris = UINT64(terICount / 3)
             + UINT64(bldICount / 3) * boulders.size()
-            + UINT64(bhICount / 3) * broadHero.size()
-            + UINT64(bfICount / 3) * broadFar.size();
+            + UINT64(bhI.size() / 3) * broadHero.size()
+            + UINT64(bfI.size() / 3) * broadFar.size();
         std::printf("[DXR] Built 4 BLAS + TLAS (%u instances, %.2fM virtual raytraced triangles).\n",
                     tlasInstanceCount_, double(totalInstTris) / 1e6);
     }

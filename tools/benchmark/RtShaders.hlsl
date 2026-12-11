@@ -115,7 +115,20 @@ float3 SampleConeDirection(float3 axis, float maxAngleRad, float u1, float u2)
     return normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + axis * cosTheta);
 }
 
-bool TraceShadowRay(float3 origin, float3 dir, float tMin, float tMax)
+bool LeafCutoutHit(float2 b, uint primIdx)
+{
+    // Exact leaf quad UV from AppendSingle3DLeaf:
+    // Even tri (0,2,1): u = b.y, v = 1 - b.x
+    // Odd  tri (1,2,3): u = 1 - b.x, v = 1 - b.x - b.y
+    bool odd = (primIdx & 1u) != 0u;
+    float2 luv = odd ? float2(1.0 - b.x, 1.0 - b.x - b.y) : float2(b.y, 1.0 - b.x);
+    float lx = abs(luv.x - 0.5) * 2.0;
+    float ly = luv.y;
+    float widthAtY = sin(saturate(ly) * RT_PI) * (0.74 - 0.16 * ly);
+    return (lx < widthAtY) && (ly > 0.08) && (ly < 0.92);
+}
+
+bool TraceShadowRay(float3 origin, float3 dir, float tMin, float tMax, inout uint rng, bool dappledFoliage)
 {
     RayDesc ray;
     ray.Origin    = origin;
@@ -123,9 +136,20 @@ bool TraceShadowRay(float3 origin, float3 dir, float tMin, float tMax)
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
-    q.Proceed();
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            if (LeafCutoutHit(q.CandidateTriangleBarycentrics(), q.CandidatePrimitiveIndex()))
+            {
+                // Subtle backlit leaf translucency keeps dappled tree shadows natural instead of heavy black slabs
+                if (!dappledFoliage || Rand01(rng) < 0.68)
+                    q.CommitNonOpaqueTriangleHit();
+            }
+        }
+    }
     return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
 
@@ -158,7 +182,7 @@ float3 EvaluateSceneAmbientIrradiance(float3 N)
     return lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, up);
 }
 
-float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay)
+float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos);
     float3 approxN = normalize(float3(-rayDir.x * 0.45, 0.85, -rayDir.z * 0.45));
@@ -166,7 +190,7 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool
     float sunVis = 1.0;
     if (doShadowRay && ndl > 0.01)
     {
-        sunVis = TraceShadowRay(hitPos + approxN * 0.08, g_SunDir.xyz, 0.05, 260.0) ? 1.0 : 0.0;
+        sunVis = TraceShadowRay(hitPos + approxN * 0.08, g_SunDir.xyz, 0.05, 260.0, rng, true) ? 1.0 : 0.0;
     }
     else if (!doShadowRay)
     {
@@ -174,14 +198,14 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool
     }
 
     // Matches PSTerrainMain / PSBoulderMain HDR nit calibration so lake reflections match the scene contrast
-    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.15);
+    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.25);
     float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(approxN);
     return direct + skyAmb;
 }
 
 // Dimensionless colored bounce irradiance (modulated by receiving surface albedo/ambient in PSComposite).
 // Zero on shadowed surfaces and sky misses -> preserves true OLED black floor and HDR contrast.
-float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay)
+float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos);
     float3 approxN = normalize(float3(-rayDir.x * 0.45, 0.85, -rayDir.z * 0.45));
@@ -189,7 +213,7 @@ float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doS
     float sunVis = 1.0;
     if (doShadowRay && ndl > 0.01)
     {
-        sunVis = TraceShadowRay(hitPos + approxN * 0.08, g_SunDir.xyz, 0.05, 260.0) ? 1.0 : 0.0;
+        sunVis = TraceShadowRay(hitPos + approxN * 0.08, g_SunDir.xyz, 0.05, 260.0, rng, true) ? 1.0 : 0.0;
     }
     else if (!doShadowRay)
     {
@@ -197,7 +221,7 @@ float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doS
     }
 
     float isNight = (g_SunDir.w > 1.5) ? 0.15 : 1.0;
-    return alb * (ndl * sunVis * 1.35 * isNight + 0.05 * isNight);
+    return alb * (ndl * sunVis * 1.45 * isNight + 0.05 * isNight);
 }
 
 // ----------------------------------------------------------------------------
@@ -224,40 +248,36 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     float3 wp0 = ReconstructWorldPosRT(uv, d0);
     float  z0  = LinearizeDepthRT(d0);
     float3 N   = ReconstructNormalRT(px, uv, d0, wp0);
-    float3 V   = normalize(g_CamPos.xyz - wp0);
 
     uint rtMode = g_RtParams.x;
     uint frameIdx = g_RtParams.y;
     uint rng = WangHash((tid.x * 1973u) ^ (tid.y * 9277u) ^ (frameIdx * 26699u) ^ 0x9E3779B9u);
 
-    // Push origin slightly toward camera and upward so thin grass blades & swaying 3D leaves
-    // never self-intersect the static terrain/tree BLAS.
-    float bias = clamp(0.035 + z0 * 0.0025, 0.035, 0.50);
-    float3 safeN = normalize(N + float3(0.0, 0.25, 0.0));
-    float3 origin = wp0 + safeN * bias + V * clamp(0.04 + z0 * 0.002, 0.04, 0.40);
+    float bias = clamp(0.025 + z0 * 0.0022, 0.025, 0.45);
+    float3 origin = wp0 + N * bias;
 
-    // 1. Hardware RT Soft Sun Shadows
-    // Do NOT backface-cull via depth-reconstructed normal (thin grass & double-sided leaves have
-    // noisy depth derivatives and already compute exact vertex/normal-mapped NdotL + CSM).
+    // 1. Hardware RT Soft Sun Shadows (solid wood/rock/terrain + dappled alpha-tested 3D leaves)
     uint sunRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
-    float sunTMin = clamp(0.18 + z0 * 0.004, 0.18, 0.75);
     float sunVisSum = 0.0;
-    [loop]
-    for (uint s = 0u; s < sunRayCount; ++s)
+    float ndlSun = dot(N, g_SunDir.xyz);
+    if (ndlSun > -0.18)
     {
-        float u1 = (float(s) + Rand01(rng)) / float(sunRayCount);
-        float u2 = Rand01(rng);
-        float3 sDir = SampleConeDirection(g_SunDir.xyz, 0.015, u1, u2);
-        sunVisSum += TraceShadowRay(origin, sDir, sunTMin, 300.0) ? 1.0 : 0.0;
+        [loop]
+        for (uint s = 0u; s < sunRayCount; ++s)
+        {
+            float u1 = (float(s) + Rand01(rng)) / float(sunRayCount);
+            float u2 = Rand01(rng);
+            float3 sDir = SampleConeDirection(g_SunDir.xyz, 0.018, u1, u2);
+            sunVisSum += TraceShadowRay(origin + sDir * (bias * 0.5), sDir, 0.04, 300.0, rng, true) ? 1.0 : 0.0;
+        }
+        sunVisSum /= float(sunRayCount);
     }
-    sunVisSum /= float(sunRayCount);
+    else
+    {
+        sunVisSum = 0.0;
+    }
 
     // 2. Hardware RTAO + 1-Bounce (or 2-Bounce in pathtraced) Colored Diffuse GI
-    // Bias downward/grazing depth normals upward so thin vertical grass blades sample the sky/canopy
-    // rather than shooting straight into the terrain 5cm underneath them.
-    float3 hemiN = normalize(lerp(N, float3(0.0, 1.0, 0.0), saturate(0.45 - N.y)));
-    float  giTMin = clamp(0.16 + z0 * 0.003, 0.16, 0.55);
-
     uint giRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
     bool doSecondaryShadow = (rtMode >= 2u);
     bool doSecondBounce = (rtMode >= 3u);
@@ -270,17 +290,24 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     {
         float u1 = (float(g) + Rand01(rng)) / float(giRayCount);
         float u2 = Rand01(rng);
-        float3 giDir = SampleCosineHemisphere(hemiN, u1, u2);
+        float3 giDir = SampleCosineHemisphere(N, u1, u2);
 
         RayDesc ray;
         ray.Origin    = origin;
         ray.Direction = giDir;
-        ray.TMin      = giTMin;
+        ray.TMin      = 0.04;
         ray.TMax      = 90.0;
 
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        RayQuery<RAY_FLAG_NONE> q;
         q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
-        q.Proceed();
+        while (q.Proceed())
+        {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+            {
+                if (LeafCutoutHit(q.CandidateTriangleBarycentrics(), q.CandidatePrimitiveIndex()))
+                    q.CommitNonOpaqueTriangleHit();
+            }
+        }
 
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
@@ -288,29 +315,36 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
             uint instId = q.CommittedInstanceID();
             float3 hitPos = origin + giDir * hitT;
             float distAtten = saturate(1.0 - hitT * (1.0 / 32.0));
-            float3 bounce = ShadeBounceFactor(instId, hitPos, giDir, doSecondaryShadow) * distAtten;
+            float3 bounce = ShadeBounceFactor(instId, hitPos, giDir, doSecondaryShadow, rng) * distAtten;
 
             if (doSecondBounce && hitT < 35.0)
             {
                 float3 hitN = normalize(float3(-giDir.x * 0.4, 0.88, -giDir.z * 0.4));
                 float3 b2Dir = SampleCosineHemisphere(hitN, Rand01(rng), Rand01(rng));
                 RayDesc ray2;
-                ray2.Origin    = hitPos + hitN * 0.10;
+                ray2.Origin    = hitPos + hitN * 0.08;
                 ray2.Direction = b2Dir;
-                ray2.TMin      = 0.10;
+                ray2.TMin      = 0.06;
                 ray2.TMax      = 45.0;
-                RayQuery<RAY_FLAG_FORCE_OPAQUE> q2;
+                RayQuery<RAY_FLAG_NONE> q2;
                 q2.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray2);
-                q2.Proceed();
+                while (q2.Proceed())
+                {
+                    if (q2.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                    {
+                        if (LeafCutoutHit(q2.CandidateTriangleBarycentrics(), q2.CandidatePrimitiveIndex()))
+                            q2.CommitNonOpaqueTriangleHit();
+                    }
+                }
                 if (q2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                 {
                     float3 hitPos2 = ray2.Origin + b2Dir * q2.CommittedRayT();
-                    bounce += EstimateHitAlbedo(instId, hitPos) * ShadeBounceFactor(q2.CommittedInstanceID(), hitPos2, b2Dir, false) * (0.40 * distAtten);
+                    bounce += EstimateHitAlbedo(instId, hitPos) * ShadeBounceFactor(q2.CommittedInstanceID(), hitPos2, b2Dir, false, rng) * (0.40 * distAtten);
                 }
             }
 
             giSum += bounce;
-            aoSum += smoothstep(0.16, 3.2, hitT);
+            aoSum += smoothstep(0.15, 6.5, hitT);
         }
         else
         {
@@ -408,15 +442,22 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         ray.TMin      = 0.05;
         ray.TMax      = 320.0;
 
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        RayQuery<RAY_FLAG_NONE> q;
         q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
-        q.Proceed();
+        while (q.Proceed())
+        {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+            {
+                if (LeafCutoutHit(q.CandidateTriangleBarycentrics(), q.CandidatePrimitiveIndex()))
+                    q.CommitNonOpaqueTriangleHit();
+            }
+        }
 
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
             float hitT = q.CommittedRayT();
             float3 hitPos = ray.Origin + rDir * hitT;
-            float3 hitRad = ShadeWaterHitRadiance(q.CommittedInstanceID(), hitPos, rDir, rtMode >= 2u);
+            float3 hitRad = ShadeWaterHitRadiance(q.CommittedInstanceID(), hitPos, rDir, rtMode >= 2u, rng);
             reflAccum += hitRad;
             hitAccum += 1.0;
         }

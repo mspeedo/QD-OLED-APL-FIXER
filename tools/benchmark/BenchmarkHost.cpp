@@ -2260,10 +2260,10 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     {
         float4 rtLight = g_RtLightTex.SampleLevel(g_LinearClamp, i.uv, 0);
         float  rtAoRaw = saturate(g_RtMetaTex.SampleLevel(g_LinearClamp, i.uv, 0).a);
-        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.40) : lerp(0.16, 1.0, pow(rtAoRaw, 1.05));
+        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.45) : lerp(0.08, 1.0, pow(rtAoRaw, 1.25));
         float  rtSun   = saturate(rtLight.a);
-        float3 bounceTint = ambient * (rtLight.rgb * 1.15);
-        colNits = direct * rtSun + ambient * rtAo + bounceTint;
+        float3 bounceTint = ambient * (rtLight.rgb * 1.10);
+        colNits = direct * (rtSun * 1.25) + ambient * (rtAo * 1.08) + bounceTint;
     }
     else
     {
@@ -5003,8 +5003,8 @@ static int RunBenchmark(int argc, char **argv)
         rtEngine.buildSceneAS(
             vbTer.Get(), static_cast<UINT>(terV.size()), sizeof(TerrainVertex), ibTer.Get(), static_cast<UINT>(terI.size()),
             vbBld.Get(), static_cast<UINT>(bldV.size()), sizeof(BoulderVertex), ibBld.Get(), static_cast<UINT>(bldI.size()), inst.boulders,
-            vbBH.Get(),  static_cast<UINT>(bhV.size()),  sizeof(TreeVertex),    ibBH.Get(),  static_cast<UINT>(bhI.size()),  inst.broadHero,
-            vbBF.Get(),  static_cast<UINT>(bfV.size()),  sizeof(TreeVertex),    ibBF.Get(),  static_cast<UINT>(bfI.size()),  inst.broadFar);
+            vbBH.Get(),  bhV, sizeof(TreeVertex), bhI, inst.broadHero,
+            vbBF.Get(),  bfV, sizeof(TreeVertex), bfI, inst.broadFar);
         winState.rtSupported = true;
     }
     else if (winState.rtMode > 0)
