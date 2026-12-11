@@ -182,10 +182,10 @@ float3 EvaluateSceneAmbientIrradiance(float3 N)
     return lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, up);
 }
 
-float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay, inout uint rng)
+float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, float hitT, bool doShadowRay, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos);
-    float3 approxN = normalize(float3(-rayDir.x * 0.45, 0.85, -rayDir.z * 0.45));
+    float3 approxN = normalize(float3(-rayDir.x * 0.35, 0.90, -rayDir.z * 0.35));
     float ndl = saturate(dot(approxN, g_SunDir.xyz));
     float sunVis = 1.0;
     if (doShadowRay && ndl > 0.01)
@@ -194,17 +194,23 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool
     }
     else if (!doShadowRay)
     {
-        sunVis = 0.65;
+        sunVis = 0.72;
     }
 
-    // Matches PSTerrainMain / PSBoulderMain HDR nit calibration so lake reflections match the scene contrast
-    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.25);
-    float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(approxN);
-    return direct + skyAmb;
+    // Match PSTerrainMain / PSBoulderMain HDR sunlight + bright sky fill so reflected peaks & trees stay luminous
+    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.65);
+    float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(approxN) * 1.60;
+    float3 shadowFill = alb * g_HorizonNits.rgb * (0.045 * (1.0 - ndl * sunVis));
+    float3 hitCol = direct + skyAmb + shadowFill;
+
+    // Subtle aerial perspective toward horizon sky for distant ridges so reflections match sky luminance cleanly
+    float aerial = 1.0 - exp(-hitT * 0.0042);
+    float3 horizonTint = lerp(g_HorizonNits.rgb * 0.55, g_ZenithNits.rgb * 0.65, saturate(rayDir.y * 2.0));
+    return lerp(hitCol, horizonTint, aerial * 0.45);
 }
 
 // Dimensionless colored bounce irradiance (modulated by receiving surface albedo/ambient in PSComposite).
-// Zero on shadowed surfaces and sky misses -> preserves true OLED black floor and HDR contrast.
+// Zero on shadowed surfaces -> preserves true OLED black floor and HDR contrast.
 float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos);
@@ -221,11 +227,11 @@ float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doS
     }
 
     float isNight = (g_SunDir.w > 1.5) ? 0.15 : 1.0;
-    return alb * (ndl * sunVis * 1.45 * isNight + 0.05 * isNight);
+    return alb * (ndl * sunVis * 1.55 * isNight + 0.06 * isNight);
 }
 
 // ----------------------------------------------------------------------------
-// Kernel 1: Hardware DXR 1.1 Soft Sun Shadows + RTAO + 1-2 Bounce Diffuse GI
+// Kernel 1: Hardware DXR 1.1 Soft Sun Shadows + RTAO + Sky-Dome & 1-2 Bounce GI
 // ----------------------------------------------------------------------------
 [numthreads(8, 8, 1)]
 void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
@@ -277,10 +283,15 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         sunVisSum = 0.0;
     }
 
-    // 2. Hardware RTAO + 1-Bounce (or 2-Bounce in pathtraced) Colored Diffuse GI
+    // 2. Hardware RTAO + Directional Sky-Dome Emission + 1-2 Bounce Colored Diffuse GI
     uint giRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
     bool doSecondaryShadow = (rtMode >= 2u);
     bool doSecondBounce = (rtMode >= 3u);
+
+    float skyLumNorm = 1.0 / max(dot(g_ZenithNits.rgb, float3(0.2126, 0.7152, 0.0722)), 1.0);
+    float sunLumNorm = 1.0 / max(dot(g_SunColorNits.rgb, float3(0.2126, 0.7152, 0.0722)), 1.0);
+    float3 sunTintNorm = g_SunColorNits.rgb * sunLumNorm;
+    float isNightSky = (g_SunDir.w > 1.5) ? 0.18 : 1.0;
 
     float3 giSum = 0.0.xxx;
     float  aoSum = 0.0;
@@ -348,7 +359,12 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         }
         else
         {
-            // Sky miss: sky illumination is already handled by scene ambient * rtAo (no additive washout).
+            // Sky-dome emission: open sky & solar scattering illuminate exposed meadow/terrain/canopies
+            // while occluded crevices (which hit geometry) receive zero -> no black-level lift.
+            float skyUp = saturate(giDir.y);
+            float sunScatter = pow(saturate(dot(giDir, g_SunDir.xyz)), 5.0);
+            float3 skyColNorm = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(skyUp, 0.55)) * skyLumNorm;
+            giSum += (skyColNorm * 0.24 + sunTintNorm * (sunScatter * 0.34)) * isNightSky;
             aoSum += 1.0;
         }
     }
@@ -413,34 +429,37 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // Subtle deterministic surface ripple normal matching lake animation clock
+    // Multi-frequency deterministic water ripples matching PSWaterMain macro wave scale
     float t = g_CamPos.w;
-    float rx = sin(wp.x * 1.45 + t * 1.35) * cos(wp.z * 1.15 - t * 0.95) * 0.042;
-    float rz = cos(wp.x * 1.10 - t * 1.05) * sin(wp.z * 1.55 + t * 1.25) * 0.042;
+    float rx = sin(wp.x * 1.45 + t * 1.35) * cos(wp.z * 1.15 - t * 0.95) * 0.075
+             + sin(wp.x * 3.10 - t * 2.10) * cos(wp.z * 2.60 + t * 1.70) * 0.030;
+    float rz = cos(wp.x * 1.10 - t * 1.05) * sin(wp.z * 1.55 + t * 1.25) * 0.075
+             + cos(wp.x * 2.75 + t * 1.85) * sin(wp.z * 3.30 - t * 2.25) * 0.030;
     float3 wn = normalize(float3(rx, 1.0, rz));
     float3 baseRefl = reflect(rayDir, wn);
-    baseRefl.y = max(baseRefl.y, 0.004);
+    baseRefl.y = abs(baseRefl.y) + 0.008;
+    baseRefl = normalize(baseRefl);
 
     uint rtMode = g_RtParams.x;
     uint reflRays = (rtMode >= 2u) ? 2u : 1u;
     uint rng = WangHash((tid.x * 48611u) ^ (tid.y * 9721u) ^ (g_RtParams.y * 7919u) ^ 0x517CC1B7u);
 
     float3 reflAccum = 0.0.xxx;
-    float  hitAccum  = 0.0;
+    float  hitWeight = 0.0;
 
     [loop]
     for (uint r = 0u; r < reflRays; ++r)
     {
         float3 rDir = (reflRays > 1u)
-            ? SampleConeDirection(baseRefl, 0.022, (float(r) + Rand01(rng)) / float(reflRays), Rand01(rng))
+            ? SampleConeDirection(baseRefl, 0.028, (float(r) + Rand01(rng)) / float(reflRays), Rand01(rng))
             : baseRefl;
-        rDir.y = max(rDir.y, 0.002);
+        rDir.y = max(rDir.y, 0.006);
 
         RayDesc ray;
-        ray.Origin    = wp + float3(0.0, 0.08, 0.0);
+        ray.Origin    = wp + float3(0.0, 0.14, 0.0);
         ray.Direction = rDir;
-        ray.TMin      = 0.05;
-        ray.TMax      = 320.0;
+        ray.TMin      = 0.25;
+        ray.TMax      = 260.0;
 
         RayQuery<RAY_FLAG_NONE> q;
         q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
@@ -457,14 +476,16 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         {
             float hitT = q.CommittedRayT();
             float3 hitPos = ray.Origin + rDir * hitT;
-            float3 hitRad = ShadeWaterHitRadiance(q.CommittedInstanceID(), hitPos, rDir, rtMode >= 2u, rng);
-            reflAccum += hitRad;
-            hitAccum += 1.0;
+            float3 hitRad = ShadeWaterHitRadiance(q.CommittedInstanceID(), hitPos, rDir, hitT, rtMode >= 2u, rng);
+            float distFade = smoothstep(250.0, 35.0, hitT);
+            reflAccum += hitRad * distFade;
+            hitWeight += distFade;
         }
     }
 
-    float cov = hitAccum / float(reflRays);
-    float3 finalRefl = (hitAccum > 0.0) ? (reflAccum / hitAccum) : 0.0.xxx;
+    // Preserve consistent sky/cloud sheen on rippled facets while clearly reflecting mountains, snow & trees
+    float cov = saturate((hitWeight / float(reflRays)) * 0.78);
+    float3 finalRefl = (hitWeight > 1e-4) ? (reflAccum / hitWeight) : 0.0.xxx;
     g_RtWaterOut[px] = float4(max(finalRefl, 0.0.xxx), cov);
 }
 
