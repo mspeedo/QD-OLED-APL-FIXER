@@ -2263,7 +2263,7 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
         float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.45) : lerp(0.08, 1.0, pow(rtAoRaw, 1.20));
         float  rtSun   = saturate(rtLight.a);
         float3 rtIndirect = ambient * (rtLight.rgb * 1.15);
-        colNits = direct * (rtSun * 1.32) + ambient * (rtAo * 1.08) + rtIndirect;
+        colNits = direct * (rtSun * 2.0) + ambient * (rtAo * 1.08) + rtIndirect;
     }
     else
     {
