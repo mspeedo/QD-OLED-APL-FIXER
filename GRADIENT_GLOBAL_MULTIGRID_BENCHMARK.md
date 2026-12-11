@@ -1,3 +1,0 @@
-# Standalone multigrid timing build
-
-Same global optimized implementation as visual revision 3ba5cf61ac2fb3fff7c57a3ce9a2956b3f157529, original reference passes/resources removed only for profiling. Mode 1 maps to Gradient Optimized, preserving bridge's bool recovery setting. This is not a visual comparison build. Scheduled passes: 45 (including conditionally compiled passes). Compiled pass count must stay below 64. No GPU validation performed yet.

@@ -1,5 +1,0 @@
-# Fused V-cycle and constraint update
-
-Base 7e68bd5856efbb91deabd3abf6dcd3819e5e89e3. Preserve all 16 ADMM iterations and exact equations. Global RHS/presmooth remains factored. Each tile computes the post-smoothed 17x17 patch for its 16x16 output core and positive edge neighbors, then performs ADMM constraint update directly from shared memory. Existing input halo 16 covers dependency interval -15..30 for patch indices 0..16; real-grid boundary clamping unchanged. Reuse MGFR only after restriction/prolongation; final residual reads own RHS and unchanged MGFX neighbors, one barrier before neighbor post-smoothed values are consumed. Remove global R32F linear texture and 16 update dispatches. 45 scheduled passes. FP32, no convergence/quality changes intended. Both conditional output UAVs are selected by compile-time literal useB argument; actual compiler/resource behavior and GPU parity must be verified.
-
-Previous standalone baseline job1 20.6844 ms; factored presmooth job2 6.02375 ms. This revision not yet timed. No production changes.

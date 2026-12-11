@@ -1,3 +1,0 @@
-# Coarse8 GPU feasibility prototype
-
-Benchmark-only revision, recovery value 1 selects an eighth-resolution constrained offset solver. Four stratified samples per 8x8 block approximate the offline exact block mean. Eight nearest-neighbor primal-dual iterations, coarse weight 5/64, step .34, anchor .08. Each 24x24 shared-memory tile writes its 8x8 core; the 8-cell halo accounts for the dependency radius. Full-resolution output uses bilinear upsampled PQ offset and original luminance bounds. This is NOT a visual match to PD160; offline coarse approximations have substantial residual error and gradient violations. Test performance and compilation only, then decide whether this architecture merits further quality work. Original visual reference untouched.
