@@ -97,7 +97,7 @@
     #define USE_FP16_CNN 0
 #endif
 
-// 1 = Enable FrameGen-safe wall-clock camera-pan motion adaptation (ReShade 6.0+, D3D11+/Vulkan/GL4.3+).
+// 1 = Enable FrameGen-safe wall-clock regional motion adaptation (ReShade 6.0+, D3D11+/Vulkan/GL4.3+).
 //     Automatically stripped on older ReShade versions or unsupported renderers.
 // 0 = Strip motion compute pass and textures completely at compile time
 #ifndef ENABLE_MOTION_ADAPTATION
@@ -119,6 +119,8 @@
     #define TexMotionPrev NSHDR_TEXTURE_JOIN(NSHDR_TexMotionPrev_, __FILE_NAME_HASH__)
     #define TexMotionClock NSHDR_TEXTURE_JOIN(NSHDR_TexMotionClock_, __FILE_NAME_HASH__)
     #define TexMotionState NSHDR_TEXTURE_JOIN(NSHDR_TexMotionState_, __FILE_NAME_HASH__)
+    #define TexMotionMask NSHDR_TEXTURE_JOIN(NSHDR_TexMotionMask_, __FILE_NAME_HASH__)
+    #define TexMotionTarget NSHDR_TEXTURE_JOIN(NSHDR_TexMotionTarget_, __FILE_NAME_HASH__)
 #endif
 
 // 0 = Strip diagnostic motion OSD completely at compile time (default)
@@ -183,7 +185,7 @@ uniform float Intensity <
     ui_max = 2.0;
     ui_step = 0.05;
     ui_label = "Intensity";
-    NSHDR_TOOLTIP("Base neural sharpening strength when stationary. Set to 0.0 with Motion Boost > 0 for pan-only sharpening (vertex-culled when still).")
+    NSHDR_TOOLTIP("Base neural sharpening strength when stationary. Set to 0.0 with Motion Boost > 0 for motion-only sharpening (vertex-culled when still).")
 > = 1.0;
 
 uniform float EdgeResponse <
@@ -217,7 +219,7 @@ uniform float MotionBoost <
     ui_max = 2.0;
     ui_step = 0.05;
     ui_label = "Motion Boost";
-    NSHDR_TOOLTIP("Extra sharpening intensity added during camera pans to counteract TAA / FrameGen motion blur. 0.0 = disabled.")
+    NSHDR_TOOLTIP("Extra sharpening intensity added to moving regions to counteract TAA / FrameGen motion blur while keeping static HUD/background clean. 0.0 = disabled.")
 > = 0.50;
 
 uniform float MotionSensitivity <
@@ -227,7 +229,7 @@ uniform float MotionSensitivity <
     ui_max = 3.0;
     ui_step = 0.05;
     ui_label = "Motion Sensitivity";
-    NSHDR_TOOLTIP("How easily camera pans reach full Motion Boost. Higher = triggers on slower pans; lower = requires faster pans.")
+    NSHDR_TOOLTIP("How easily moving regions reach full Motion Boost. Higher = triggers on slower motion; lower = requires faster motion.")
 > = 1.0;
 
 uniform float MotionDecayMs <
@@ -237,14 +239,14 @@ uniform float MotionDecayMs <
     ui_max = 400.0;
     ui_step = 10.0;
     ui_label = "Motion Decay (ms)";
-    NSHDR_TOOLTIP("Wall-clock decay time after stopping a camera pan. Higher values fade back more gradually without sharpness pop.")
+    NSHDR_TOOLTIP("Wall-clock decay time after motion stops. Higher values fade back more gradually without sharpness pop.")
 > = 140.0;
 
 #if NSHDR_OSD_COMPILED
 uniform bool ShowMotionOSD <
     ui_category = "Motion Adaptive";
     ui_label = "Show Motion OSD";
-    NSHDR_TOOLTIP("Displays a compact top-right overlay with live total intensity, added motion boost, and a real-time pan meter.")
+    NSHDR_TOOLTIP("Displays a compact top-right overlay with live peak total intensity, added motion boost, and a real-time peak motion meter.")
 > = true;
 #endif
 
@@ -255,9 +257,14 @@ uniform uint MotionClockMs < source = "timer"; >;
 #if ENABLE_DEBUG_VIEWS
 uniform int ViewMode <
     ui_type = "combo";
+#if NSHDR_MOTION_COMPILED
+    ui_items = "Normal\0Sharpening Map\0Residual Magnitude\0Anti-Halo Mask\0Motion Mask\0";
+    NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response. Anti-Halo Mask: Final spatial and perceptual protection weight. Motion Mask: Live 32x16 regional motion boost heatmap (cyan = low, green = mid, yellow/red = max).")
+#else
     ui_items = "Normal\0Sharpening Map\0Residual Magnitude\0Anti-Halo Mask\0";
-    ui_label = "Debug View";
     NSHDR_TOOLTIP("Normal: Final sharpened output. Sharpening Map: Signed delta around mid-gray. Residual Magnitude: Raw neural response. Anti-Halo Mask: Final spatial and perceptual protection weight; black = none, white = full. Debug white is ~203 nits in HDR.")
+#endif
+    ui_label = "Debug View";
 > = 0;
 #endif
 
@@ -276,16 +283,16 @@ uniform int _PreprocessorHelp <
         "  0 = All 4 models compiled with live UI switcher\n"
         "\n"
         "ENABLE_MOTION_ADAPTATION (default: 1)\n"
-        "  1 = FrameGen-safe wall-clock camera-pan boost (ReShade 6.0+, D3D11+/Vulkan/GL4.3+; otherwise stripped)\n"
+        "  1 = FrameGen-safe 64x32 regional motion boost (ReShade 6.0+, D3D11+/Vulkan/GL4.3+; otherwise stripped)\n"
         "  0 = Strip motion compute pass and textures completely\n"
         "\n"
         "ENABLE_MOTION_OSD (default: 0)\n"
         "  0 = Stripped at compile time (zero overhead)\n"
-        "  1 = Compact top-right diagnostic OSD showing live motion boost\n"
+        "  1 = Compact top-right diagnostic OSD showing live peak motion boost\n"
         "\n"
         "ENABLE_DEBUG_VIEWS (default: 0)\n"
         "  0 = Stripped at compile time (fastest)\n"
-        "  1 = Enables Sharpening Map, Residual Magnitude & Anti-Halo Mask debug views\n"
+        "  1 = Enables Sharpening Map, Residual Magnitude, Anti-Halo Mask & Motion Mask debug views\n"
         "\n"
         "ALLOW_MANUAL_COLOR_SPACE (default: 0)\n"
         "  0 = Compile-time specialized to detected BUFFER_COLOR_SPACE\n"
@@ -314,11 +321,11 @@ sampler sBackBufferPoint
 };
 
 #if NSHDR_MOTION_COMPILED
-// 16x16 R32F previous-frame coarse luma snapshot (1 KB VRAM; single-channel R32F supports D3D11 typed UAV load).
+// 64x32 R32F previous-frame 4-quadrant luma snapshot (8 KB VRAM; single-channel R32F guarantees D3D11 typed UAV load).
 texture TexMotionPrev
 {
-    Width = 16;
-    Height = 16;
+    Width = 64;
+    Height = 32;
     Format = R32F;
 };
 storage2D<float> StorageMotionPrev
@@ -339,8 +346,8 @@ storage2D<int> StorageMotionClock
 };
 
 // 4x1 R32F motion state:
-// [0,0]=smoothed motion [0,1] (stepped on every frame including generated frames),
-// [1,0]=prev mean luma, [2,0]=latest panTarget, [3,0]=estimated ms per presented execution.
+// [0,0]=peak smoothed regional motion [0,1] (stepped on every frame including generated frames),
+// [1,0]=prev mean luma, [2,0]=unused, [3,0]=estimated ms per presented execution.
 texture TexMotionState
 {
     Width = 4;
@@ -359,6 +366,39 @@ sampler sMotionState
 storage2D<float> StorageMotionState
 {
     Texture = TexMotionState;
+};
+
+// 32x16 R32F smoothed regional motion mask [0,1] (2 KB VRAM, L1-resident, hardware LINEAR filter).
+texture TexMotionMask
+{
+    Width = 32;
+    Height = 16;
+    Format = R32F;
+};
+sampler sMotionMask
+{
+    Texture = TexMotionMask;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    MipFilter = POINT;
+};
+storage2D<float> StorageMotionMask
+{
+    Texture = TexMotionMask;
+};
+
+// 32x16 R32F latest measured regional motion target [0,1] for FrameGen intermediate smoothing (2 KB VRAM).
+texture TexMotionTarget
+{
+    Width = 32;
+    Height = 16;
+    Format = R32F;
+};
+storage2D<float> StorageMotionTarget
+{
+    Texture = TexMotionTarget;
 };
 #endif
 
@@ -431,6 +471,39 @@ float3 EncodeDebugGray(float gray, int mode)
 
     return result;
 }
+
+#if NSHDR_MOTION_COMPILED
+float3 DrawMotionMaskHeatmap(float3 sceneColor, float localMot, int mode)
+{
+    float m = saturate(localMot);
+    if (m <= 0.008)
+        return sceneColor;
+
+    // 4-stop heatmap: cyan (low) -> green (mid) -> yellow -> red (max boost).
+    float3 c0 = float3(0.00, 0.72, 1.00);
+    float3 c1 = float3(0.15, 1.00, 0.25);
+    float3 c2 = float3(1.00, 0.90, 0.10);
+    float3 c3 = float3(1.00, 0.18, 0.08);
+
+    float3 heat = (m < 0.333) ? lerp(c0, c1, m * 3.0)
+                : ((m < 0.667) ? lerp(c1, c2, (m - 0.333) * 3.0)
+                : lerp(c2, c3, (m - 0.667) * 3.0));
+
+    float3 encoded = heat;
+    if (mode == MODE_PQ)
+    {
+        float3 lin = heat * heat * (180.0 / 10000.0);
+        encoded = float3(FastLinearToPQ(lin.r), FastLinearToPQ(lin.g), FastLinearToPQ(lin.b));
+    }
+    else if (mode == MODE_SCRGB)
+    {
+        encoded = (heat * heat) * (180.0 / 80.0);
+    }
+
+    float alpha = saturate(m * 1.35) * 0.55;
+    return lerp(sceneColor, encoded, alpha);
+}
+#endif
 #endif
 
 float ExtractLuma(float3 c, int mode)
@@ -711,27 +784,121 @@ NS_F1 RunModel_SDR_HQ(
 // ============================================================================
 
 #if NSHDR_MOTION_COMPILED
-groupshared int   gs_MotionAction; // 0 = smooth-only (generated/sub-12ms frame), 2 = init snapshot, 3 = measure + smooth
+groupshared int   gs_MotionAction; // 0 = disabled, 1 = generated/sub-12ms smooth, 2 = init snapshot, 3 = measure + smooth
 groupshared int   gs_MotionMode;
 groupshared float gs_MotionDtMs;
 groupshared float gs_MotionStepMs;
 groupshared float gs_MotionPrevMean;
 groupshared float gs_MotionCurrMean;
-groupshared float gs_MotionCurr[256];
-groupshared float gs_MotionDiff[256];
-groupshared float gs_MotionMove[256];
-groupshared float gs_MotionColSum[16];
-groupshared float gs_MotionColDiff[16];
-groupshared float gs_MotionColMove[16];
+groupshared float gs_MotionBuf[512];
+groupshared float gs_MotionRedA[256];
+groupshared float gs_MotionColA[16];
 
-// Single 1x1x1 threadgroup (256 threads) measuring camera-pan motion across a 16x16 inner-80% grid.
-// Measurement is gated by wall-clock timer (source="timer", >=12 ms) so FrameGen generated frames
-// (deltaMs == 0) never trigger false zero-motion drops or extra BackBuffer reads, while auto-tracking
-// wall-clock ms per presented execution so smoothedMotion glides smoothly on EVERY frame (real + generated).
+float4 MotionSampleCellLuma4(int gx, int gy, int mode)
+{
+    float2 cellOrigin = float2(float(gx) * (1.0 / 32.0), float(gy) * (1.0 / 16.0));
+    float2 q0 = cellOrigin + float2(0.25 / 32.0, 0.25 / 16.0);
+    float2 q1 = cellOrigin + float2(0.75 / 32.0, 0.25 / 16.0);
+    float2 q2 = cellOrigin + float2(0.25 / 32.0, 0.75 / 16.0);
+    float2 q3 = cellOrigin + float2(0.75 / 32.0, 0.75 / 16.0);
+
+    float3 c0 = tex2Dlod(ReShade::BackBuffer, float4(q0, 0.0, 0.0)).rgb;
+    float3 c1 = tex2Dlod(ReShade::BackBuffer, float4(q1, 0.0, 0.0)).rgb;
+    float3 c2 = tex2Dlod(ReShade::BackBuffer, float4(q2, 0.0, 0.0)).rgb;
+    float3 c3 = tex2Dlod(ReShade::BackBuffer, float4(q3, 0.0, 0.0)).rgb;
+
+    return float4(
+        ExtractLuma(c0, mode),
+        ExtractLuma(c1, mode),
+        ExtractLuma(c2, mode),
+        ExtractLuma(c3, mode));
+}
+
+float4 MotionSwapPrevCell4(int gx, int gy, float4 currQ)
+{
+    int bx = gx * 2;
+    int by = gy * 2;
+    float4 prevQ = float4(
+        tex2Dfetch(StorageMotionPrev, int2(bx,     by)),
+        tex2Dfetch(StorageMotionPrev, int2(bx + 1, by)),
+        tex2Dfetch(StorageMotionPrev, int2(bx,     by + 1)),
+        tex2Dfetch(StorageMotionPrev, int2(bx + 1, by + 1)));
+
+    tex2Dstore(StorageMotionPrev, int2(bx,     by),     currQ.x);
+    tex2Dstore(StorageMotionPrev, int2(bx + 1, by),     currQ.y);
+    tex2Dstore(StorageMotionPrev, int2(bx,     by + 1), currQ.z);
+    tex2Dstore(StorageMotionPrev, int2(bx + 1, by + 1), currQ.w);
+    return prevQ;
+}
+
+float MotionComputeCellRaw(float4 currQ, float4 prevQ, int gx, int gy, float meanCurr, float prevMean, float rateScale)
+{
+    if (gs_MotionDtMs > 200.0)
+        return 0.0;
+
+    float4 dRaw = abs(currQ - prevQ);
+    float4 dZm  = abs((currQ - meanCurr) - (prevQ - prevMean));
+    float4 d4   = min(dRaw, dZm) * rateScale;
+
+    // Trimmed mean of the 2 middle quadrants: eliminates intra-cell cancellation while rejecting 1-tap aliasing spikes.
+    float dMin = min(min(d4.x, d4.y), min(d4.z, d4.w));
+    float dMax = max(max(d4.x, d4.y), max(d4.z, d4.w));
+    float dMidMean = 0.5 * (d4.x + d4.y + d4.z + d4.w - dMin - dMax);
+
+    // Local contrast from both intra-cell 4-quadrant span (curr & prev) and orthogonal cell neighbors.
+    float cSpan = max(max(currQ.x, currQ.y), max(currQ.z, currQ.w)) - min(min(currQ.x, currQ.y), min(currQ.z, currQ.w));
+    float pSpan = max(max(prevQ.x, prevQ.y), max(prevQ.z, prevQ.w)) - min(min(prevQ.x, prevQ.y), min(prevQ.z, prevQ.w));
+    float mL = gs_MotionBuf[gy * 32 + max(gx - 1, 0)];
+    float mR = gs_MotionBuf[gy * 32 + min(gx + 1, 31)];
+    float mU = gs_MotionBuf[max(gy - 1, 0) * 32 + gx];
+    float mD = gs_MotionBuf[min(gy + 1, 15) * 32 + gx];
+    float nbrContrast = 0.5 * (abs(mR - mL) + abs(mD - mU));
+    float localContrast = max(max(cSpan, pSpan), nbrContrast);
+
+    // Gentle contrast normalization with an absolute luma noise floor so flat dark regions stay clean.
+    float dEff = max(dMidMean - 0.0035, 0.0);
+    float normSpd = (dEff * MotionSensitivity) / (0.045 + 0.55 * localContrast);
+    return saturate(normSpd * 5.0);
+}
+
+float MotionSpatialFilter(int gx, int gy)
+{
+    float rawCenter = gs_MotionBuf[gy * 32 + gx];
+    float sum = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        int ny = clamp(gy + dy, 0, 15);
+        float wy = (dy == 0) ? 2.0 : 1.0;
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int nx = clamp(gx + dx, 0, 31);
+            float wx = (dx == 0) ? 2.0 : 1.0;
+            sum += gs_MotionBuf[ny * 32 + nx] * (wx * wy);
+        }
+    }
+    float blurMot = sum * (1.0 / 16.0);
+    // Keep static HUD / viewmodels clean even beside moving regions while
+    // smoothly feathering moving regions and damping isolated 1-cell noise.
+    float localGate = saturate(rawCenter * 2.5 + 0.15);
+    return saturate(blurMot * 1.20 * localGate);
+}
+
+// Single 1x1x1 threadgroup (256 threads, 2 cells/thread) building a 32x16 coarse regional motion mask
+// from 64x32 sub-quadrant samples. Measurement is gated by wall-clock timer (source="timer", >=12 ms)
+// so FrameGen generated frames never trigger false zero-motion drops or extra BackBuffer reads, while
+// per-cell smoothing steps smoothly on EVERY frame (real + generated).
 // All barriers sit unconditionally at top level (zero returns before any barrier -> 100% FXC X3663-safe).
 void CS_UpdateMotion(uint3 gtid : SV_GroupThreadID)
 {
     uint lane = gtid.y * 16u + gtid.x;
+    int idx0 = int(lane);
+    int idx1 = int(lane + 256u);
+    int gx0 = idx0 & 31;
+    int gy0 = idx0 >> 5;
+    int gx1 = idx1 & 31;
+    int gy1 = idx1 >> 5;
 
     if (lane == 0u)
     {
@@ -757,7 +924,6 @@ void CS_UpdateMotion(uint3 gtid : SV_GroupThreadID)
                 tex2Dstore(StorageMotionClock, int2(0, 0), 0);
                 tex2Dstore(StorageMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageMotionState, int2(2, 0), 0.0);
             }
         }
         else
@@ -770,7 +936,6 @@ void CS_UpdateMotion(uint3 gtid : SV_GroupThreadID)
                 tex2Dstore(StorageMotionClock, int2(1, 0), int(nowMs));
                 tex2Dstore(StorageMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageMotionState, int2(2, 0), 0.0);
                 tex2Dstore(StorageMotionState, int2(3, 0), 8.333333);
                 action = 2;
             }
@@ -796,15 +961,9 @@ void CS_UpdateMotion(uint3 gtid : SV_GroupThreadID)
                 }
                 else
                 {
-                    // Generated frame or sub-12 ms frame: skip 16x16 grid reads, but smoothly step
-                    // smoothedMotion toward latest panTarget using auto-tracked ms per presented frame.
                     tex2Dstore(StorageMotionClock, int2(2, 0), min(execs, 64));
-                    float prevSmooth = tex2Dfetch(StorageMotionState, int2(0, 0));
-                    float target     = tex2Dfetch(StorageMotionState, int2(2, 0));
-                    float estStep    = clamp(tex2Dfetch(StorageMotionState, int2(3, 0)), 1.0, 50.0);
-                    float tauMs      = (target > prevSmooth) ? 30.0 : max(MotionDecayMs, 20.0);
-                    float alpha      = 1.0 - exp(-estStep / tauMs);
-                    tex2Dstore(StorageMotionState, int2(0, 0), lerp(prevSmooth, target, alpha));
+                    stepMs = clamp(tex2Dfetch(StorageMotionState, int2(3, 0)), 1.0, 50.0);
+                    action = 1;
                 }
             }
         }
@@ -816,118 +975,142 @@ void CS_UpdateMotion(uint3 gtid : SV_GroupThreadID)
     }
     barrier();
 
-    // Stage 1: Sample 16x16 grid across inner 80% of screen (avoids HUD edges) and swap with previous snapshot.
-    float curr = 0.0;
-    float prev = 0.0;
-    if (gs_MotionAction != 0)
+    // Stage 1: Action 2 (init) or 3 (measure) samples 64x32 sub-quadrant lumas and swaps with previous snapshot.
+    float4 curr0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 curr1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 prev0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 prev1 = float4(0.0, 0.0, 0.0, 0.0);
+    float laneMeanSum = 0.0;
+    if (gs_MotionAction >= 2)
     {
-        float2 gridUV = float2(0.10, 0.10) + (float2(gtid.xy) + 0.5) * (0.80 / 16.0);
-        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
-        curr = ExtractLuma(sampleRGB, gs_MotionMode);
-        prev = tex2Dfetch(StorageMotionPrev, int2(gtid.xy));
-        tex2Dstore(StorageMotionPrev, int2(gtid.xy), curr);
+        curr0 = MotionSampleCellLuma4(gx0, gy0, gs_MotionMode);
+        curr1 = MotionSampleCellLuma4(gx1, gy1, gs_MotionMode);
+        prev0 = MotionSwapPrevCell4(gx0, gy0, curr0);
+        prev1 = MotionSwapPrevCell4(gx1, gy1, curr1);
+
+        float cellMean0 = 0.25 * (curr0.x + curr0.y + curr0.z + curr0.w);
+        float cellMean1 = 0.25 * (curr1.x + curr1.y + curr1.z + curr1.w);
+        gs_MotionBuf[idx0] = cellMean0;
+        gs_MotionBuf[idx1] = cellMean1;
+        laneMeanSum = cellMean0 + cellMean1;
     }
-    gs_MotionCurr[lane] = curr;
+    gs_MotionRedA[lane] = laneMeanSum;
     barrier();
 
-    // Stage 2: Compute current frame mean luma (16 lanes sum 16 entries each, then lane 0 sums 16).
+    // Stage 2: Reduce current frame mean luma across all 512 cells.
     if (lane < 16u)
     {
         float s = 0.0;
-        if (gs_MotionAction != 0)
+        if (gs_MotionAction >= 2)
         {
             uint baseIdx = lane * 16u;
             [unroll]
             for (uint k = 0u; k < 16u; ++k)
-                s += gs_MotionCurr[baseIdx + k];
+                s += gs_MotionRedA[baseIdx + k];
         }
-        gs_MotionColSum[lane] = s;
+        gs_MotionColA[lane] = s;
     }
     barrier();
 
-    if (lane == 0u)
+    if ((lane == 0u) && (gs_MotionAction >= 2))
     {
-        float meanCurr = 0.0;
-        if (gs_MotionAction != 0)
-        {
-            float total = 0.0;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-                total += gs_MotionColSum[k];
-            meanCurr = total * (1.0 / 256.0);
-            if (gs_MotionAction == 2)
-                tex2Dstore(StorageMotionState, int2(1, 0), meanCurr);
-        }
+        float total = 0.0;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+            total += gs_MotionColA[k];
+        float meanCurr = total * (1.0 / 512.0);
         gs_MotionCurrMean = meanCurr;
+        tex2Dstore(StorageMotionState, int2(1, 0), meanCurr);
     }
     barrier();
 
-    // Stage 3: min(rawDiff, zeroMeanDiff) normalized to 60 Hz wall-clock rate:
-    // - zmDiff == 0 rejects global flashes / exposure shifts.
-    // - rawDiff == 0 on static background rejects localized bright NPCs / spells shifting the frame mean.
-    float diffVal = 0.0;
-    float moveVal = 0.0;
+    // Stage 3: Action 3 computes per-cell trimmed-mean quadrant diff with local contrast normalization.
+    float raw0 = 0.0;
+    float raw1 = 0.0;
     if (gs_MotionAction == 3)
     {
         float rateScale = 16.666667 / clamp(gs_MotionDtMs, 12.0, 100.0);
-        float rawDiff = abs(curr - prev);
-        float zmDiff  = abs((curr - gs_MotionCurrMean) - (prev - gs_MotionPrevMean));
-        float d = min(rawDiff, zmDiff) * rateScale;
-        diffVal = min(d, 0.25);
-        moveVal = (d > 0.008) ? 1.0 : 0.0;
+        raw0 = MotionComputeCellRaw(curr0, prev0, gx0, gy0, gs_MotionCurrMean, gs_MotionPrevMean, rateScale);
+        raw1 = MotionComputeCellRaw(curr1, prev1, gx1, gy1, gs_MotionCurrMean, gs_MotionPrevMean, rateScale);
     }
-    gs_MotionDiff[lane] = diffVal;
-    gs_MotionMove[lane] = moveVal;
     barrier();
 
-    // Stage 4: Reduce diff magnitude & screen coverage fraction.
+    if (gs_MotionAction == 3)
+    {
+        gs_MotionBuf[idx0] = raw0;
+        gs_MotionBuf[idx1] = raw1;
+    }
+    barrier();
+
+    // Stage 4: Spatial 3x3 HUD-preserving filter + FrameGen-smooth per-cell temporal smoothing.
+    float decayMs = max(MotionDecayMs, 20.0);
+    float peakLane = 0.0;
+    if (gs_MotionAction == 1)
+    {
+        float p0 = tex2Dfetch(StorageMotionMask, int2(gx0, gy0));
+        float p1 = tex2Dfetch(StorageMotionMask, int2(gx1, gy1));
+        float t0 = tex2Dfetch(StorageMotionTarget, int2(gx0, gy0));
+        float t1 = tex2Dfetch(StorageMotionTarget, int2(gx1, gy1));
+
+        float tau0 = (t0 > p0) ? 30.0 : decayMs;
+        float tau1 = (t1 > p1) ? 30.0 : decayMs;
+        float s0 = lerp(p0, t0, 1.0 - exp(-gs_MotionStepMs / tau0));
+        float s1 = lerp(p1, t1, 1.0 - exp(-gs_MotionStepMs / tau1));
+
+        tex2Dstore(StorageMotionMask, int2(gx0, gy0), s0);
+        tex2Dstore(StorageMotionMask, int2(gx1, gy1), s1);
+        peakLane = max(s0, s1);
+    }
+    else if (gs_MotionAction == 2)
+    {
+        tex2Dstore(StorageMotionMask, int2(gx0, gy0), 0.0);
+        tex2Dstore(StorageMotionMask, int2(gx1, gy1), 0.0);
+        tex2Dstore(StorageMotionTarget, int2(gx0, gy0), 0.0);
+        tex2Dstore(StorageMotionTarget, int2(gx1, gy1), 0.0);
+    }
+    else if (gs_MotionAction == 3)
+    {
+        float t0 = MotionSpatialFilter(gx0, gy0);
+        float t1 = MotionSpatialFilter(gx1, gy1);
+
+        float p0 = tex2Dfetch(StorageMotionMask, int2(gx0, gy0));
+        float p1 = tex2Dfetch(StorageMotionMask, int2(gx1, gy1));
+        float tau0 = (t0 > p0) ? 30.0 : decayMs;
+        float tau1 = (t1 > p1) ? 30.0 : decayMs;
+        float s0 = lerp(p0, t0, 1.0 - exp(-gs_MotionStepMs / tau0));
+        float s1 = lerp(p1, t1, 1.0 - exp(-gs_MotionStepMs / tau1));
+
+        tex2Dstore(StorageMotionMask, int2(gx0, gy0), s0);
+        tex2Dstore(StorageMotionMask, int2(gx1, gy1), s1);
+        tex2Dstore(StorageMotionTarget, int2(gx0, gy0), t0);
+        tex2Dstore(StorageMotionTarget, int2(gx1, gy1), t1);
+        peakLane = max(s0, s1);
+    }
+    gs_MotionRedA[lane] = peakLane;
+    barrier();
+
+    // Stage 5: Reduce peak active smoothed motion across all 512 cells for VS_Apply culling & MotionOSD.
     if (lane < 16u)
     {
-        float sd = 0.0;
-        float sm = 0.0;
-        if (gs_MotionAction == 3)
+        float maxA = 0.0;
+        if ((gs_MotionAction == 1) || (gs_MotionAction == 3))
         {
             uint baseIdx = lane * 16u;
             [unroll]
             for (uint k = 0u; k < 16u; ++k)
-            {
-                sd += gs_MotionDiff[baseIdx + k];
-                sm += gs_MotionMove[baseIdx + k];
-            }
+                maxA = max(maxA, gs_MotionRedA[baseIdx + k]);
         }
-        gs_MotionColDiff[lane] = sd;
-        gs_MotionColMove[lane] = sm;
+        gs_MotionColA[lane] = maxA;
     }
     barrier();
 
-    // Stage 5: Coverage-gated camera-pan score + asymmetric per-presentation-frame smoothing.
-    if ((lane == 0u) && (gs_MotionAction == 3))
+    if ((lane == 0u) && ((gs_MotionAction == 1) || (gs_MotionAction == 3)))
     {
-        float sumDiff = 0.0;
-        float sumMove = 0.0;
+        float peakS = 0.0;
         [unroll]
         for (uint k = 0u; k < 16u; ++k)
-        {
-            sumDiff += gs_MotionColDiff[k];
-            sumMove += gs_MotionColMove[k];
-        }
-
-        float meanDiff = sumDiff * (1.0 / 256.0);
-        float coverage = sumMove * (1.0 / 256.0);
-
-        // Require broad screen shift (>25% moving -> full at 60%) to ignore local NPCs, grass, and HUD.
-        float coverageGate = saturate((coverage - 0.25) * (1.0 / 0.35));
-        float magSignal    = saturate((meanDiff * MotionSensitivity - 0.006) * (1.0 / 0.030));
-        float panTarget    = (gs_MotionDtMs > 200.0) ? 0.0 : (coverageGate * magSignal);
-
-        float prevSmooth = tex2Dfetch(StorageMotionState, int2(0, 0));
-        float tauMs      = (panTarget > prevSmooth) ? 30.0 : max(MotionDecayMs, 20.0);
-        float alpha      = 1.0 - exp(-gs_MotionStepMs / tauMs);
-        float newSmooth  = lerp(prevSmooth, panTarget, alpha);
-
-        tex2Dstore(StorageMotionState, int2(0, 0), newSmooth);
-        tex2Dstore(StorageMotionState, int2(1, 0), gs_MotionCurrMean);
-        tex2Dstore(StorageMotionState, int2(2, 0), panTarget);
+            peakS = max(peakS, gs_MotionColA[k]);
+        tex2Dstore(StorageMotionState, int2(0, 0), peakS);
     }
 }
 #endif
@@ -1083,6 +1266,46 @@ void PS_Apply(
     float yB = uv.y + py;
 
     float3 origColor = tex2Dlod(sBackBufferPoint, float4(uv, 0.0, 0.0)).rgb;
+#if NSHDR_MOTION_COMPILED
+    float pixelIntensity = effectiveIntensity;
+    [branch]
+    if (MotionBoost > 0.0001)
+    {
+        float localMot = saturate(tex2Dlod(sMotionMask, float4(uv, 0.0, 0.0)).r);
+#if ENABLE_DEBUG_VIEWS
+        [branch]
+        if (ViewMode == 4)
+        {
+            outColor = float4(DrawMotionMaskHeatmap(origColor, localMot, mode), 1.0);
+            return;
+        }
+#endif
+        pixelIntensity = Intensity + MotionBoost * localMot;
+        [branch]
+        if ((Intensity <= 0.0001) && (localMot <= 0.0001)
+#if ENABLE_DEBUG_VIEWS
+            && (ViewMode == 0)
+#endif
+        )
+        {
+            outColor = float4(origColor, 1.0);
+            return;
+        }
+    }
+#if ENABLE_DEBUG_VIEWS
+    else
+    {
+        [branch]
+        if (ViewMode == 4)
+        {
+            outColor = float4(origColor, 1.0);
+            return;
+        }
+    }
+#endif
+#else
+    const float pixelIntensity = effectiveIntensity;
+#endif
     float p0, p1, p2, p3, p4, p5, p6, p7, p8;
 #if !NSHDR_DYNAMIC_CSPACE
     p4 = ExtractLuma(origColor, mode);
@@ -1227,7 +1450,7 @@ void PS_Apply(
     float residual = clamp(rawResidual, -0.5, 0.5) * 0.22;
     residual *= (1.0 + EdgeResponse * normalizedResidual);
 
-    float delta = residual * flatMask * suppressionMask * effectiveIntensity;
+    float delta = residual * flatMask * suppressionMask * pixelIntensity;
 
 #if ENABLE_DEBUG_VIEWS
     // Visualize the final spatial mask even when the CNN residual is zero.
