@@ -224,36 +224,40 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     float3 wp0 = ReconstructWorldPosRT(uv, d0);
     float  z0  = LinearizeDepthRT(d0);
     float3 N   = ReconstructNormalRT(px, uv, d0, wp0);
+    float3 V   = normalize(g_CamPos.xyz - wp0);
 
     uint rtMode = g_RtParams.x;
     uint frameIdx = g_RtParams.y;
     uint rng = WangHash((tid.x * 1973u) ^ (tid.y * 9277u) ^ (frameIdx * 26699u) ^ 0x9E3779B9u);
 
-    float bias = clamp(0.025 + z0 * 0.0022, 0.025, 0.45);
-    float3 origin = wp0 + N * bias;
+    // Push origin slightly toward camera and upward so thin grass blades & swaying 3D leaves
+    // never self-intersect the static terrain/tree BLAS.
+    float bias = clamp(0.035 + z0 * 0.0025, 0.035, 0.50);
+    float3 safeN = normalize(N + float3(0.0, 0.25, 0.0));
+    float3 origin = wp0 + safeN * bias + V * clamp(0.04 + z0 * 0.002, 0.04, 0.40);
 
     // 1. Hardware RT Soft Sun Shadows
+    // Do NOT backface-cull via depth-reconstructed normal (thin grass & double-sided leaves have
+    // noisy depth derivatives and already compute exact vertex/normal-mapped NdotL + CSM).
     uint sunRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
+    float sunTMin = clamp(0.18 + z0 * 0.004, 0.18, 0.75);
     float sunVisSum = 0.0;
-    float ndlSun = dot(N, g_SunDir.xyz);
-    if (ndlSun > -0.05)
+    [loop]
+    for (uint s = 0u; s < sunRayCount; ++s)
     {
-        [loop]
-        for (uint s = 0u; s < sunRayCount; ++s)
-        {
-            float u1 = (float(s) + Rand01(rng)) / float(sunRayCount);
-            float u2 = Rand01(rng);
-            float3 sDir = SampleConeDirection(g_SunDir.xyz, 0.015, u1, u2);
-            sunVisSum += TraceShadowRay(origin + sDir * (bias * 0.5), sDir, 0.02, 300.0) ? 1.0 : 0.0;
-        }
-        sunVisSum /= float(sunRayCount);
+        float u1 = (float(s) + Rand01(rng)) / float(sunRayCount);
+        float u2 = Rand01(rng);
+        float3 sDir = SampleConeDirection(g_SunDir.xyz, 0.015, u1, u2);
+        sunVisSum += TraceShadowRay(origin, sDir, sunTMin, 300.0) ? 1.0 : 0.0;
     }
-    else
-    {
-        sunVisSum = 0.0;
-    }
+    sunVisSum /= float(sunRayCount);
 
     // 2. Hardware RTAO + 1-Bounce (or 2-Bounce in pathtraced) Colored Diffuse GI
+    // Bias downward/grazing depth normals upward so thin vertical grass blades sample the sky/canopy
+    // rather than shooting straight into the terrain 5cm underneath them.
+    float3 hemiN = normalize(lerp(N, float3(0.0, 1.0, 0.0), saturate(0.45 - N.y)));
+    float  giTMin = clamp(0.16 + z0 * 0.003, 0.16, 0.55);
+
     uint giRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
     bool doSecondaryShadow = (rtMode >= 2u);
     bool doSecondBounce = (rtMode >= 3u);
@@ -266,12 +270,12 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     {
         float u1 = (float(g) + Rand01(rng)) / float(giRayCount);
         float u2 = Rand01(rng);
-        float3 giDir = SampleCosineHemisphere(N, u1, u2);
+        float3 giDir = SampleCosineHemisphere(hemiN, u1, u2);
 
         RayDesc ray;
         ray.Origin    = origin;
         ray.Direction = giDir;
-        ray.TMin      = 0.02;
+        ray.TMin      = giTMin;
         ray.TMax      = 90.0;
 
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
@@ -291,9 +295,9 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
                 float3 hitN = normalize(float3(-giDir.x * 0.4, 0.88, -giDir.z * 0.4));
                 float3 b2Dir = SampleCosineHemisphere(hitN, Rand01(rng), Rand01(rng));
                 RayDesc ray2;
-                ray2.Origin    = hitPos + hitN * 0.08;
+                ray2.Origin    = hitPos + hitN * 0.10;
                 ray2.Direction = b2Dir;
-                ray2.TMin      = 0.05;
+                ray2.TMin      = 0.10;
                 ray2.TMax      = 45.0;
                 RayQuery<RAY_FLAG_FORCE_OPAQUE> q2;
                 q2.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray2);
@@ -306,7 +310,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
             }
 
             giSum += bounce;
-            aoSum += smoothstep(0.15, 6.5, hitT);
+            aoSum += smoothstep(0.16, 3.2, hitT);
         }
         else
         {

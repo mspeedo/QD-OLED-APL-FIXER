@@ -2260,9 +2260,9 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     {
         float4 rtLight = g_RtLightTex.SampleLevel(g_LinearClamp, i.uv, 0);
         float  rtAoRaw = saturate(g_RtMetaTex.SampleLevel(g_LinearClamp, i.uv, 0).a);
-        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.45) : lerp(0.08, 1.0, pow(rtAoRaw, 1.25));
+        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.40) : lerp(0.16, 1.0, pow(rtAoRaw, 1.05));
         float  rtSun   = saturate(rtLight.a);
-        float3 bounceTint = ambient * (rtLight.rgb * 0.85);
+        float3 bounceTint = ambient * (rtLight.rgb * 1.15);
         colNits = direct * rtSun + ambient * rtAo + bounceTint;
     }
     else
