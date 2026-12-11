@@ -7,6 +7,7 @@ on:
       - test/shader-benchmark-reference
       - test/shader-benchmark-artifact-stress
       - test/shader-benchmark-native-reshade
+      - test/shader-benchmark-dxr
   workflow_dispatch:
 
 jobs:
@@ -37,11 +38,20 @@ jobs:
           mkdir dist\Shaders
           mkdir dist\Textures
 
+          dxc.exe -T cs_6_5 -O3 -WX -E CS_RtTraceScene   -Vn g_CS_RtTraceScene   -Fh tools\benchmark\RtTraceSceneDXIL.h   tools\benchmark\RtShaders.hlsl
+          if errorlevel 1 exit /b 1
+          dxc.exe -T cs_6_5 -O3 -WX -E CS_RtWaterRefl    -Vn g_CS_RtWaterRefl    -Fh tools\benchmark\RtWaterReflDXIL.h    tools\benchmark\RtShaders.hlsl
+          if errorlevel 1 exit /b 1
+          dxc.exe -T cs_6_5 -O3 -WX -E CS_RtDenoise      -Vn g_CS_RtDenoise      -Fh tools\benchmark\RtDenoiseDXIL.h      tools\benchmark\RtShaders.hlsl
+          if errorlevel 1 exit /b 1
+          dxc.exe -T cs_6_5 -O3 -WX -E CS_RtAsyncOverlap -Vn g_CS_RtAsyncOverlap -Fh tools\benchmark\RtAsyncOverlapDXIL.h tools\benchmark\RtShaders.hlsl
+          if errorlevel 1 exit /b 1
+
           cl /nologo /O2 /EHsc /W3 /std:c++17 /Fe:dist\BenchmarkHost.exe tools\benchmark\BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
 
           copy /Y dist\BenchmarkHost.exe dist\BenchmarkHost11.exe
-          cl /nologo /O2 /EHsc /W3 /std:c++17 /DBENCH_NATIVE_D3D12 /DBENCH_STREAMLINE /I _deps\streamline\include /I _deps\reshade\include /Fe:dist\BenchmarkHost12.exe tools\benchmark\BenchmarkHost.cpp d3d12.lib d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
+          cl /nologo /O2 /EHsc /W3 /std:c++17 /DBENCH_NATIVE_D3D12 /DBENCH_DXR /DBENCH_STREAMLINE /I _deps\streamline\include /I _deps\reshade\include /Fe:dist\BenchmarkHost12.exe tools\benchmark\BenchmarkHost.cpp d3d12.lib d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
           dist\BenchmarkHost12.exe --check-native12
           if errorlevel 1 exit /b 1
@@ -95,6 +105,7 @@ jobs:
           Copy-Item tools\benchmark\capture_cloud_comparison.bat dist\
           Copy-Item tools\benchmark\run_dlss.bat dist\
           Copy-Item tools\benchmark\run_dlss_fg.bat dist\
+          Copy-Item tools\benchmark\run_dlss_fg_rt.bat dist\
           Copy-Item tools\benchmark\install_streamline.bat dist\
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\

@@ -48,12 +48,12 @@ struct Page{
 };
 struct Slice{std::shared_ptr<Page> page;UINT64 offset=0;};
 struct Frame{
-    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12CommandAllocator> allocator,midAllocator,finalAllocator;
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
     UINT cursor=0;UINT64 fence=0;
     std::vector<ComPtr<ID3D12Resource>> keep;
     std::vector<std::shared_ptr<Page>> pages,readPages;
-    std::map<std::array<UINT64,15>,UINT> tables;
+    std::map<std::array<UINT64,16>,UINT> tables;
 };
 struct CpuHeap {
     ComPtr<ID3D12DescriptorHeap> heap;UINT stride=0,capacity=0,next=0;std::vector<UINT> free;
@@ -121,6 +121,8 @@ struct Core{
         check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"fence");event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)throw std::runtime_error("fence event");
         for(auto& f:frames){
             check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&f.allocator)),"allocator");
+            check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&f.midAllocator)),"mid allocator");
+            check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&f.finalAllocator)),"final allocator");
             D3D12_DESCRIPTOR_HEAP_DESC h={};h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.NumDescriptors=DescriptorCount;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             check(device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&f.shaderHeap)),"shader heap");
         }
@@ -134,7 +136,7 @@ struct Core{
         roots();
     }
     void roots(){
-        D3D12_DESCRIPTOR_RANGE range={};range.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;range.NumDescriptors=15;range.OffsetInDescriptorsFromTableStart=0;
+        D3D12_DESCRIPTOR_RANGE range={};range.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;range.NumDescriptors=16;range.OffsetInDescriptorsFromTableStart=0;
         D3D12_ROOT_PARAMETER p[3]={};for(UINT i=0;i<2;++i){p[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;p[i].ShaderVisibility=i?D3D12_SHADER_VISIBILITY_PIXEL:D3D12_SHADER_VISIBILITY_VERTEX;}
         p[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;p[2].DescriptorTable={1,&range};p[2].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC s[3]={};
@@ -156,8 +158,23 @@ struct Core{
         if(open)return;auto& f=current();wait(f.fence);f.keep.clear();f.readPages.clear();f.tables.clear();f.cursor=0;
         f.pages.erase(std::remove_if(f.pages.begin(),f.pages.end(),[](auto& p){return p.use_count()>1;}),f.pages.end());
         for(auto& p:f.pages)p->used=0;
-        check(f.allocator->Reset(),"allocator reset");check(list->Reset(f.allocator.Get(),nullptr),"list reset");
+        check(f.allocator->Reset(),"allocator reset");
+        check(f.midAllocator->Reset(),"mid allocator reset");
+        check(f.finalAllocator->Reset(),"final allocator reset");
+        check(list->Reset(f.allocator.Get(),nullptr),"list reset");
         ID3D12DescriptorHeap* h[]={f.shaderHeap.Get()};list->SetDescriptorHeaps(1,h);open=true;
+    }
+    void splitCommandList(int nextPhase,ID3D12Fence* sigFence=nullptr,UINT64 sigVal=0,ID3D12Fence* waitFence=nullptr,UINT64 waitVal=0){
+        ensure();
+        check(list->Close(),"mid list close");
+        ID3D12CommandList* c[]={list.Get()};queue->ExecuteCommandLists(1,c);
+        for(auto& s:bufferStates)*s=D3D12_RESOURCE_STATE_COMMON;bufferStates.clear();
+        if(sigFence&&sigVal)check(queue->Signal(sigFence,sigVal),"mid signal");
+        if(waitFence&&waitVal)check(queue->Wait(waitFence,waitVal),"mid wait");
+        auto& f=current();
+        ID3D12CommandAllocator* nextAlloc=(nextPhase==1)?f.midAllocator.Get():f.finalAllocator.Get();
+        check(list->Reset(nextAlloc,nullptr),"mid list reset");
+        ID3D12DescriptorHeap* h[]={f.shaderHeap.Get()};list->SetDescriptorHeaps(1,h);
     }
     void retain(ID3D12Resource* r){if(r)current().keep.emplace_back(r);}
     void retain(const Slice& s){if(s.page)current().readPages.push_back(s.page);}
@@ -279,7 +296,7 @@ struct Device:Ref{
 struct Context:Ref{
     std::shared_ptr<Core> core;
     ComPtr<Shader> vs,ps,cs;ComPtr<Layout> layout;ComPtr<Raster> raster;ComPtr<Depth> depth;ComPtr<Blend> blend;
-    std::array<ComPtr<View>,15> srvs;std::array<ComPtr<View>,8> rtvs;ComPtr<View> dsv,uav;
+    std::array<ComPtr<View>,16> srvs;std::array<ComPtr<View>,8> rtvs;ComPtr<View> dsv,uav;
     std::array<ComPtr<Buffer>,2> vb;std::array<UINT,2> stride{},offset{};ComPtr<Buffer> ib,vcb,pcb;
     UINT ibOffset=0,rtCount=0,mask=~0u;DXGI_FORMAT ibFormat=DXGI_FORMAT_R32_UINT;
     D3D12_VIEWPORT viewport={};D3D_PRIMITIVE_TOPOLOGY topology=D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -288,7 +305,7 @@ struct Context:Ref{
     explicit Context(std::shared_ptr<Core> c):core(std::move(c)){}
     void clearBindings(){for(auto& v:rtvs)v.Reset();for(auto& v:srvs)v.Reset();dsv.Reset();uav.Reset();rtCount=0;}
     void OMSetRenderTargets(UINT n,View* const* r,View* d){rtCount=n;for(UINT i=0;i<8;++i)rtvs[i]=i<n?r[i]:nullptr;dsv=d;}
-    void PSSetShaderResources(UINT first,UINT n,View* const* v){for(UINT i=0;i<n&&first+i<15;++i)srvs[first+i]=v[i];}
+    void PSSetShaderResources(UINT first,UINT n,View* const* v){for(UINT i=0;i<n&&first+i<16;++i)srvs[first+i]=v[i];}
     void RSSetViewports(UINT n,const D3D11_VIEWPORT* v){if(n)viewport={v->TopLeftX,v->TopLeftY,v->Width,v->Height,v->MinDepth,v->MaxDepth};}
     void OMSetBlendState(Blend* b,const float*,UINT m){blend=b;mask=m;}
     void OMSetDepthStencilState(Depth* d,UINT){depth=d;}
@@ -367,10 +384,10 @@ struct Context:Ref{
         check(hr,"graphics PSO");auto result=obj.Get();graphics.emplace(k,std::move(obj));return result;
     }
     void prepare(bool indexed){
-        core->ensure();auto* cl=core->list.Get();std::array<UINT64,15> handles={},keys={};
+        core->ensure();auto* cl=core->list.Get();std::array<UINT64,16> handles={},keys={};
         for(UINT i=0;i<rtCount;++i)rtvs[i]->resource->barrier(D3D12_RESOURCE_STATE_RENDER_TARGET);
         if(dsv)dsv->resource->barrier(dsv->readOnly?D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_DEPTH_READ|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE):D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        for(UINT i=0;i<15;++i){
+        for(UINT i=0;i<16;++i){
             auto* v=srvs[i].Get();if(v){
                 for(UINT j=0;v&&j<rtCount;++j)if(rtvs[j]->resource.Get()==v->resource.Get())v=nullptr;
                 if(v&&dsv&&dsv->resource.Get()==v->resource.Get()&&!dsv->readOnly)v=nullptr;
@@ -379,7 +396,7 @@ struct Context:Ref{
             handles[i]=v?v->handle().ptr:core->srv.at(core->nullSRV).ptr;keys[i]=v?v->id:0;
         }
         auto& f=core->current();auto it=f.tables.find(keys);UINT start;
-        if(it==f.tables.end()){start=core->descriptors(15);for(UINT i=0;i<15;++i)core->device->CopyDescriptorsSimple(1,core->cpu(start+i),{SIZE_T(handles[i])},D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);f.tables.emplace(keys,start);}else start=it->second;
+        if(it==f.tables.end()){start=core->descriptors(16);for(UINT i=0;i<16;++i)core->device->CopyDescriptorsSimple(1,core->cpu(start+i),{SIZE_T(handles[i])},D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);f.tables.emplace(keys,start);}else start=it->second;
         cl->SetGraphicsRootSignature(core->graphicsRoot.Get());cl->SetPipelineState(pipeline());cl->SetGraphicsRootDescriptorTable(2,core->gpu(start));
         if(vcb){core->retain(vcb->dynamic);core->retain(vcb->gpuResource());cl->SetGraphicsRootConstantBufferView(0,vcb->address());}
         if(pcb){core->retain(pcb->dynamic);core->retain(pcb->gpuResource());cl->SetGraphicsRootConstantBufferView(1,pcb->address());}

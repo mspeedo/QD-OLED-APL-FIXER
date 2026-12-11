@@ -55,6 +55,7 @@ using Microsoft::WRL::ComPtr;
 
 #ifdef BENCH_NATIVE_D3D12
 #include "NativeD3D12.h"
+#include "NativeD3D12RT.h"
 #include "SceneGpuProfiler12.h"
 // The original scene description is shared; native objects and command
 // submission are implemented exclusively by the D3D12 backend.
@@ -395,6 +396,7 @@ struct HostConfig
     bool fixedSceneStep = false;
     bool fullscreen = false;
     bool nativeReShade = false;
+    int rtMode = 0; // 0=off, 1=medium, 2=high, 3=pathtraced
 };
 
 struct WindowState
@@ -415,6 +417,8 @@ struct WindowState
     bool enableTaa = true;
     bool enableBloom = true;
     bool enableAo = true;
+    int rtMode = 0;
+    bool rtSupported = false;
     bool enableBalloons = true;
     bool enableArtifactStress = false;
     int cameraMode = 1;
@@ -502,6 +506,7 @@ Texture2D<float4> g_TexGrassCardNrm  : register(t11);
 Texture2D<float>  g_TexShadowNear    : register(t12);
 Texture2D<float>  g_TexShadowFar     : register(t13);
 Texture2D<float>  g_TexSceneDepth    : register(t14);
+Texture2D<float4> g_TexWaterRtRefl   : register(t15);
 
 SamplerState           g_AnisoWrap   : register(s0);
 SamplerState           g_LinearClamp : register(s1);
@@ -1937,6 +1942,11 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     const int reflClouds = 20;
     const int reflLightSteps = 4;
     float3 reflSky = EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps);
+    [branch] if (g_ExtraParams.x > 1.5)
+    {
+        float4 rtRefl = g_TexWaterRtRefl.SampleLevel(g_LinearClamp, screenUV, 0);
+        reflSky = lerp(reflSky, rtRefl.rgb, saturate(rtRefl.a));
+    }
 
     float3 H = normalize(g_SunDir.xyz + V);
     float nh = saturate(dot(wn,H));
@@ -2075,8 +2085,10 @@ cbuffer FrameCB : register(b0)
 
 Texture2D<float4> g_PostTex0 : register(t0);
 Texture2D<float4> g_PostTex1 : register(t1);
-Texture2D<float>  g_DepthTex : register(t2);
-Texture2D<float4> g_PostTex2 : register(t3);
+Texture2D<float>  g_DepthTex   : register(t2);
+Texture2D<float4> g_PostTex2   : register(t3);
+Texture2D<float4> g_RtLightTex : register(t4);
+Texture2D<float4> g_RtMetaTex  : register(t5);
 
 SamplerState g_LinearClamp : register(s1);
 
@@ -2235,19 +2247,35 @@ float2 PSAoBlur(FullscreenPSIn i) : SV_Target
 float4 PSComposite(FullscreenPSIn i) : SV_Target
 {
     float d0 = g_DepthTex.SampleLevel(g_LinearClamp, i.uv, 0).r;
-    if (d0 >= 0.99995) return float4(0.0, 0.0, 0.0, 1.0);
+    if (d0 >= 0.99995)
+    {
+        if (g_ExtraParams.x > 1.5) discard;
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
 
     float3 direct  = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
     float3 ambient = g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-    float2 aoSh = 1.0.xx;
-    [branch] if(g_ExtraParams.x>0.5) aoSh=g_PostTex2.SampleLevel(g_LinearClamp,i.uv,0).rg;
+    float3 colNits;
+    [branch] if (g_ExtraParams.x > 1.5)
+    {
+        float4 rtLight = g_RtLightTex.SampleLevel(g_LinearClamp, i.uv, 0);
+        float  rtAoRaw = saturate(g_RtMetaTex.SampleLevel(g_LinearClamp, i.uv, 0).a);
+        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.35) : lerp(0.12, 1.0, pow(rtAoRaw, 1.15));
+        float  rtSun   = lerp(0.35, 1.0, saturate(rtLight.a));
+        colNits = direct * rtSun + ambient * rtAo + rtLight.rgb * 0.45;
+    }
+    else
+    {
+        float2 aoSh = 1.0.xx;
+        [branch] if(g_ExtraParams.x>0.5) aoSh=g_PostTex2.SampleLevel(g_LinearClamp,i.uv,0).rg;
 
-    float aoRaw = saturate(aoSh.x);
-    // Keep tight crevices and contact shadows, but avoid multiplying an already
-    // occluded indirect-light term by a second overly aggressive AO response.
-    float gtao = g_SunDir.w > 1.5 ? pow(aoRaw, 1.45) : lerp(0.08, 1.0, pow(aoRaw, 1.20));
-    float contactSh = saturate(aoSh.y);
-    float3 colNits  = direct * contactSh + ambient * gtao;
+        float aoRaw = saturate(aoSh.x);
+        // Keep tight crevices and contact shadows, but avoid multiplying an already
+        // occluded indirect-light term by a second overly aggressive AO response.
+        float gtao = g_SunDir.w > 1.5 ? pow(aoRaw, 1.45) : lerp(0.08, 1.0, pow(aoRaw, 1.20));
+        float contactSh = saturate(aoSh.y);
+        colNits  = direct * contactSh + ambient * gtao;
+    }
 
     // Clear air: no distance-dependent color overlay on opaque geometry.
     return float4(max(colNits, 0.0.xxx), 1.0);
@@ -3793,6 +3821,7 @@ static void EnableNativeDpiAwareness()
 
 static const wchar_t *CameraLabel(int m)   { return m == 1 ? L"Static" : L"Figure-eight"; }
 static const wchar_t *LightingLabel(int m) { return (m == 1) ? L"Daylight" : ((m == 2) ? L"Night" : L"Sunset"); }
+static const wchar_t *RtModeLabel(int m) { return (m == 1) ? L"Med" : ((m == 2) ? L"High" : ((m == 3) ? L"PT" : L"OFF")); }
 
 static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
 {
@@ -3808,18 +3837,20 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
         return;
     }
     if(st.streamline){
-        wchar_t title[384];
-        std::swprintf(title,384,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:Fullscreen | Wheel:Zoom Drag:Pan Z:Reset",
+        wchar_t title[416];
+        std::swprintf(title,416,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | X:RT %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:FS",
             st.dlss?L"DLSS (T locked)":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),CameraLabel(st.cameraMode),LightingLabel(st.lightingMode),
+            st.rtSupported?RtModeLabel(st.rtMode):L"N/A",
             st.enableAo?L"ON":L"OFF",st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF",st.enableArtifactStress?L"ON":L"OFF",st.patterns?L"ON":L"OFF",st.hdrStats?L"ON":L"OFF",st.gpuProfile?L"ON":L"OFF",st.paused?L"Frozen":L"Live");
         SetWindowTextW(hwnd,title);return;
     }
-    wchar_t buf[384];
+    wchar_t buf[416];
     std::swprintf(
-        buf, 384,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | A:AO %s | B:Bloom %s | I:Balloons %s | J:Artifact stress %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:Image %s | F11:Fullscreen | Wheel:Zoom Drag:Pan Z:Reset",
+        buf, 416,
+        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | X:RT %s | A:AO %s | B:Bloom %s | I:Balloons %s | J:Stress %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:%s | F11:FS",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
-        st.enableTaa ? L"ON" : L"OFF", st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
+        st.enableTaa ? L"ON" : L"OFF", st.rtSupported ? RtModeLabel(st.rtMode) : L"N/A",
+        st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
         st.enableBalloons ? L"ON" : L"OFF", st.enableArtifactStress ? L"ON" : L"OFF", st.patterns ? L"ON" : L"OFF",
         st.hdrStats ? L"ON" : L"OFF", st.gpuProfile ? L"ON" : L"OFF", st.paused ? L"Frozen" : L"Live");
     SetWindowTextW(hwnd, buf);
@@ -3983,6 +4014,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 st->enableTaa = !st->enableTaa; st->freezeDirty = true; st->titleDirty = true; return 0;
             }
             if (wParam == 'A' && !(lParam & (1L << 30)))      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if (wParam == 'X' && !(lParam & (1L << 30))) {
+                if (st->rtSupported) { st->rtMode = (st->rtMode + 1) % 4; st->freezeDirty = true; st->titleDirty = true; }
+                else std::printf("[DXR] Hardware DXR 1.1 raytracing is unavailable on this backend/GPU.\n");
+                return 0;
+            }
             if (wParam == 'B' && !(lParam & (1L << 30)))      { st->enableBloom = !st->enableBloom; st->freezeDirty = true; st->titleDirty = true; return 0; }
         }
         break;
@@ -4040,6 +4076,22 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
         else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
         else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
+        else if (std::strcmp(argv[i], "--rt") == 0 || std::strcmp(argv[i], "--rt-mode") == 0)
+        {
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+            {
+                std::string m = argv[++i];
+                if (m == "off" || m == "0") cfg.rtMode = 0;
+                else if (m == "medium" || m == "med" || m == "1") cfg.rtMode = 1;
+                else if (m == "high" || m == "2") cfg.rtMode = 2;
+                else if (m == "pathtraced" || m == "pt" || m == "ultra" || m == "3") cfg.rtMode = 3;
+                else throw std::runtime_error("Invalid --rt mode (expected off/medium/high/pathtraced)");
+            }
+            else
+            {
+                cfg.rtMode = 2; // default --rt -> high
+            }
+        }
         else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
         else if (std::strcmp(argv[i], "--fixed-scene-step") == 0) cfg.fixedSceneStep = true;
         else if (std::strcmp(argv[i], "--reshade-native") == 0) cfg.nativeReShade = true;
@@ -4556,6 +4608,7 @@ static int RunBenchmark(int argc, char **argv)
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
+    winState.rtMode       = cfg.rtMode;
     winState.enableBalloons = cfg.enableBalloons;
     winState.enableArtifactStress = cfg.enableArtifactStress;
     winState.paused = cfg.freezeAnimation;
@@ -4942,6 +4995,25 @@ static int RunBenchmark(int argc, char **argv)
     auto vbWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, watV);
     auto ibWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  watI);
 
+#ifdef BENCH_NATIVE_D3D12
+    bench12::RayTracingEngine rtEngine;
+    if (rtEngine.init(device->core))
+    {
+        rtEngine.buildSceneAS(
+            vbTer.Get(), static_cast<UINT>(terV.size()), sizeof(TerrainVertex), ibTer.Get(), static_cast<UINT>(terI.size()),
+            vbBld.Get(), static_cast<UINT>(bldV.size()), sizeof(BoulderVertex), ibBld.Get(), static_cast<UINT>(bldI.size()), inst.boulders,
+            vbBH.Get(),  static_cast<UINT>(bhV.size()),  sizeof(TreeVertex),    ibBH.Get(),  static_cast<UINT>(bhI.size()),  inst.broadHero,
+            vbBF.Get(),  static_cast<UINT>(bfV.size()),  sizeof(TreeVertex),    ibBF.Get(),  static_cast<UINT>(bfI.size()),  inst.broadFar);
+        winState.rtSupported = true;
+    }
+    else if (winState.rtMode > 0)
+    {
+        std::fprintf(stderr, "[DXR] --rt requested but DXR 1.1 is unavailable on this adapter; falling back to raster.\n");
+        winState.rtMode = 0;
+    }
+    if (hwnd) UpdateInteractiveTitle(hwnd, winState);
+#endif
+
     // --- 2-Cascade Directional Shadow Maps ---
     const UINT kShadowNear = 4096;
     UINT kShadowFar = 8192;
@@ -5081,6 +5153,12 @@ static int RunBenchmark(int argc, char **argv)
         if (FAILED(device->CreateShaderResourceView(depthTex.Get(), &srvd, &depthSrv))) return false;
 
         curW = w; curH = h;
+#ifdef BENCH_NATIVE_D3D12
+        if (rtEngine.supported())
+        {
+            if (!rtEngine.resize(device.Get(), w, h)) return false;
+        }
+#endif
         resetTaaHistory = true;
         return true;
     };
@@ -5451,8 +5529,8 @@ static int RunBenchmark(int argc, char **argv)
                 if(useSL){streamline.enableFG(false);context->core->idle();}
 #endif
                 context->OMSetRenderTargets(0, nullptr, nullptr);
-                ID3D11ShaderResourceView *nullSrvs[15] = {};
-                context->PSSetShaderResources(0, 15, nullSrvs);
+                ID3D11ShaderResourceView *nullSrvs[16] = {};
+                context->PSSetShaderResources(0, 16, nullSrvs);
                 bbRtv.Reset();
                 HRESULT hr = swapChain1->ResizeBuffers(0, winState.pendingWidth, winState.pendingHeight, DXGI_FORMAT_UNKNOWN, scFlags);
                 if (SUCCEEDED(hr))
@@ -5677,7 +5755,13 @@ static int RunBenchmark(int argc, char **argv)
         fcb.jitterParams[2] = winState.enableArtifactStress ? 1.0f : 0.0f; // pre-TAA artifact stress rig
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
-        fcb.extraParams[0] = winState.enableAo ? 1.0f : 0.0f;
+#ifdef BENCH_NATIVE_D3D12
+        const bool rtActive = (winState.rtMode > 0) && rtEngine.ready() && !refAccumulating && !winState.patterns;
+        gpuProfiler.SetRtActive(rtActive);
+#else
+        const bool rtActive = false;
+#endif
+        fcb.extraParams[0] = rtActive ? 2.0f : (winState.enableAo ? 1.0f : 0.0f);
         fcb.extraParams[1] = winState.enableTaa ? static_cast<float>((cfg.referenceTest ? refTaaCount : frameCount) & 63u) : 0.0f;
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
@@ -5714,7 +5798,7 @@ static int RunBenchmark(int argc, char **argv)
 
         ID3D11Buffer *cbs[1] = { cb.Get() };
         ID3D11SamplerState *samps[3] = { sampAniso.Get(), sampLinear.Get(), sampShadow.Get() };
-        ID3D11ShaderResourceView *nullSrvs[15] = {};
+        ID3D11ShaderResourceView *nullSrvs[16] = {};
         context->VSSetConstantBuffers(0, 1, cbs);
         context->PSSetConstantBuffers(0, 1, cbs);
         context->PSSetSamplers(0, 3, samps);
@@ -5954,56 +6038,118 @@ static int RunBenchmark(int argc, char **argv)
         drawFlowers(false,cameraPlanes);
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
 
-        // --- PASS 2.5a-c: Screen-Space Ray-Traced GTAO + Contact Shadows -> Bilateral Blur -> Composite ---
+        // --- PASS 2.5a-e: Either DXR 1.1 Async Compute RT (overlapped with Sky) OR Screen-Space GTAO -> Composite -> Sky ---
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
         context->IASetInputLayout(nullptr);
-        context->PSSetShaderResources(0, 15, nullSrvs);
+        context->PSSetShaderResources(0, 16, nullSrvs);
         context->VSSetShader(vsFs.Get(), nullptr, 0);
 
-        if(winState.enableAo)
+#ifdef BENCH_NATIVE_D3D12
+        if (rtActive)
         {
-            ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
-            context->OMSetRenderTargets(1, aoOut0, nullptr);
-            ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
-            context->PSSetShaderResources(0, 3, aoIn0);
-            context->PSSetShader(psAo.Get(), nullptr, 0);
+            bench12::RtCBData rtCb = {};
+            std::memcpy(rtCb.invViewProj, &fcb.invViewProj, sizeof(rtCb.invViewProj));
+            std::memcpy(rtCb.prevViewProjNoJit, &fcb.prevViewProjNoJit, sizeof(rtCb.prevViewProjNoJit));
+            std::memcpy(rtCb.camPos, fcb.camPos, sizeof(rtCb.camPos));
+            std::memcpy(rtCb.sunDir, fcb.sunDir, sizeof(rtCb.sunDir));
+            rtCb.sunColorNits[0] = fcb.sunColorNits[0]; rtCb.sunColorNits[1] = fcb.sunColorNits[1];
+            rtCb.sunColorNits[2] = fcb.sunColorNits[2]; rtCb.sunColorNits[3] = 0.0f; // waterY
+            rtCb.zenithNits[0]   = fcb.zenithNits[0];   rtCb.zenithNits[1]   = fcb.zenithNits[1];
+            rtCb.zenithNits[2]   = fcb.zenithNits[2];   rtCb.zenithNits[3]   = zn;
+            rtCb.horizonNits[0]  = fcb.horizonNits[0];  rtCb.horizonNits[1]  = fcb.horizonNits[1];
+            rtCb.horizonNits[2]  = fcb.horizonNits[2];  rtCb.horizonNits[3]  = zf;
+
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+            gpuProfiler.CloseMarkerBeforeSplit();
+            rtEngine.kickAsyncRayTracing(context.Get(), depthTex.Get(), rtCb, winState.rtMode, resetTaaHistory);
+
+            // Render Sky Dome + Volumetric Clouds on Direct Queue CONCURRENTLY with Async Compute DXR!
+            ID3D11RenderTargetView *skyOut[3] = { sceneRtv.Get(), motionRtv.Get(), slDepthRtv.Get() };
+            context->OMSetRenderTargets(useSL ? 3 : 1, skyOut, depthDsvRO.Get());
+            context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
+            context->VSSetShader(vsSky.Get(), nullptr, 0);
+            context->PSSetShader(psSky.Get(), nullptr, 0);
             context->Draw(3, 0);
-            context->PSSetShaderResources(0, 3, nullSrvs);
-    
-            ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
-            context->OMSetRenderTargets(1, aoOut1, nullptr);
-            ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
-            context->PSSetShaderResources(0, 3, aoIn1);
-            context->PSSetShader(psAoBlur.Get(), nullptr, 0);
+
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+            context->OMSetDepthStencilState(dsDisabled.Get(), 0);
+            rtEngine.syncBeforeComposite();
+            gpuProfiler.EndPass(context.Get(), SceneGpuProfiler::AO);
+
+            // Composite opaque pixels with denoised hardware RT shadows, RTAO, and 1-2 bounce GI (clips sky)
+            context->VSSetShader(vsFs.Get(), nullptr, 0);
+            ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
+            context->OMSetRenderTargets(1, scOut, nullptr);
+            ID3D11ShaderResourceView *compIn[6] = {
+                directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), nullptr,
+                rtEngine.currentLightSrv(), rtEngine.currentMetaSrv()
+            };
+            context->PSSetShaderResources(0, 6, compIn);
+            context->PSSetShader(psComp.Get(), nullptr, 0);
             context->Draw(3, 0);
-            context->PSSetShaderResources(0, 3, nullSrvs);
+            context->PSSetShaderResources(0, 6, nullSrvs);
+            gpuProfiler.EndPass(context.Get(), SceneGpuProfiler::Composite);
+            gpuProfiler.EndPass(context.Get(), SceneGpuProfiler::Sky);
+
+            // Re-bind read-only depth state expected by alpine lake water pass
+            context->OMSetRenderTargets(useSL ? 3 : 1, skyOut, depthDsvRO.Get());
+            context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
         }
+        else
+#endif
+        {
+            if(winState.enableAo)
+            {
+                ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
+                context->OMSetRenderTargets(1, aoOut0, nullptr);
+                ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
+                context->PSSetShaderResources(0, 3, aoIn0);
+                context->PSSetShader(psAo.Get(), nullptr, 0);
+                context->Draw(3, 0);
+                context->PSSetShaderResources(0, 3, nullSrvs);
 
-        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
-        ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
-        context->OMSetRenderTargets(1, scOut, nullptr);
-        ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), winState.enableAo ? aoSrv[1].Get() : nullptr };
-        context->PSSetShaderResources(0, 4, compIn);
-        context->PSSetShader(psComp.Get(), nullptr, 0);
-        context->Draw(3, 0);
-        context->PSSetShaderResources(0, 4, nullSrvs);
+                ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
+                context->OMSetRenderTargets(1, aoOut1, nullptr);
+                ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
+                context->PSSetShaderResources(0, 3, aoIn1);
+                context->PSSetShader(psAoBlur.Get(), nullptr, 0);
+                context->Draw(3, 0);
+                context->PSSetShaderResources(0, 3, nullSrvs);
+            }
 
-        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
-        // --- PASS 2e: Sky Dome + Volumetric Clouds ---
-        ID3D11RenderTargetView *skyOut[3]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
-        context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
-        context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
-        context->VSSetShader(vsSky.Get(), nullptr, 0);
-        context->PSSetShader(psSky.Get(), nullptr, 0);
-        context->Draw(3, 0);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
+            ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
+            context->OMSetRenderTargets(1, scOut, nullptr);
+            ID3D11ShaderResourceView *compIn[4] = { directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), winState.enableAo ? aoSrv[1].Get() : nullptr };
+            context->PSSetShaderResources(0, 4, compIn);
+            context->PSSetShader(psComp.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            context->PSSetShaderResources(0, 4, nullSrvs);
 
-        gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
+            // --- PASS 2e: Sky Dome + Volumetric Clouds ---
+            ID3D11RenderTargetView *skyOut[3]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+            context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
+            context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
+            context->VSSetShader(vsSky.Get(), nullptr, 0);
+            context->PSSetShader(psSky.Get(), nullptr, 0);
+            context->Draw(3, 0);
+
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
+        }
         // --- PASS 2f: Depth-Aware Alpine Lake Water ---
         context->OMSetBlendState(bsAlpha.Get(), nullptr, 0xFFFFFFFF);
         {
             context->PSSetShaderResources(0, 14, sceneSrvs);
             ID3D11ShaderResourceView *dSrv[1] = { depthSrv.Get() };
             context->PSSetShaderResources(14, 1, dSrv);
+#ifdef BENCH_NATIVE_D3D12
+            if (rtActive)
+            {
+                ID3D11ShaderResourceView *wRt[1] = { rtEngine.currentWaterSrv() };
+                context->PSSetShaderResources(15, 1, wRt);
+            }
+#endif
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
             context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibWat.Get(), DXGI_FORMAT_R32_UINT, 0);
@@ -6016,7 +6162,7 @@ static int RunBenchmark(int argc, char **argv)
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);
         context->IASetInputLayout(nullptr);
-        context->PSSetShaderResources(0, 15, nullSrvs);
+        context->PSSetShaderResources(0, 16, nullSrvs);
         // All remaining raster passes use the fullscreen triangle. DLSS
         // bypasses the TAA draw, so its vertex shader binding must not be
         // conditional on that draw (the previous VS belongs to lake water).
@@ -6361,6 +6507,9 @@ static int RunBenchmark(int argc, char **argv)
         inspectionWasActive=inspectionActive;
         resetTaaHistory = false;
         taaWriteIdx = 1 - taaWriteIdx;
+#ifdef BENCH_NATIVE_D3D12
+        if (rtActive) rtEngine.endFrame();
+#endif
         ++frameCount;
 
         if (cfg.fpsLimit > 0 && qpcFreq.QuadPart > 0)
@@ -6385,6 +6534,7 @@ static int RunBenchmark(int argc, char **argv)
     // destroying the window. Keep the existing SDK shutdown order.
     if(useSL)streamline.enableFG(false);
 #endif
+    rtEngine.shutdown();
     context->core->idle();
     swapChain1->nativeReShade.reset();
 #ifdef BENCH_STREAMLINE

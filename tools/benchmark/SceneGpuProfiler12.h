@@ -11,10 +11,15 @@ private:
     ComPtr<ID3D12Resource> readback;
     std::shared_ptr<Core> core;
     UINT64 frequency=0;unsigned generation=0,active=UINT_MAX,next=0;
-    bool enabled=false,failed=false,markers=false,rangeOpen=false;
+    bool enabled=false,failed=false,markers=false,rangeOpen=false,rtActive=false;
     std::array<double,Count> sums{};double total=0;unsigned samples=0,frames=0,drops=0;
     ULONGLONG last=0;
     static constexpr const char* names[Count]={"Near shadow","Far shadow","Terrain + rock","Trees","Grass","Flowers","GTAO + blur","Composite","Sky + clouds","Water","TAA / copy","Bloom","HDR output","L2 flush"};
+    const char* displayName(UINT i)const{
+        if(rtActive&&i==AO)return "DXR RT + Sky";
+        if(rtActive&&i==Sky)return "Sky (overlapped)";
+        return names[i];
+    }
     void clear(){sums.fill(0);total=0;samples=frames=drops=0;}
     void collect(){
         const UINT64 done=core->fence->GetCompletedValue();if(done==UINT64_MAX){failed=true;return;}
@@ -32,6 +37,8 @@ private:
     }
     void marker(const char* label){core->ensure();core->list->BeginEvent(1,label,UINT(std::strlen(label)));rangeOpen=true;}
 public:
+    void SetRtActive(bool on){rtActive=on;}
+    void CloseMarkerBeforeSplit(){if(markers&&rangeOpen){core->list->EndEvent();rangeOpen=false;}}
     void SetEnabled(bool on,Device* device){
         if(!core){core=device->core;wchar_t v[8]={};markers=GetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",v,8)>0&&v[0]==L'1';}
         if(on==enabled)return;enabled=on;++generation;clear();last=GetTickCount64();
@@ -42,14 +49,14 @@ public:
         }
     }
     void Begin(Context*){
-        if(markers)marker(names[0]);
+        if(markers)marker(displayName(0));
         if(!enabled||failed||!queries)return;
         ++frames;collect();active=UINT_MAX;for(UINT i=0;i<slots.size();++i)if(!slots[i].fence){active=i;break;}
         if(active==UINT_MAX){++drops;return;}core->ensure();slots[active].generation=generation;next=0;
         core->list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,active*(Count+1));
     }
     void EndPass(Context*,Pass pass){
-        if(markers&&rangeOpen){core->list->EndEvent();rangeOpen=false;if(UINT(pass)+1<Count)marker(names[UINT(pass)+1]);}
+        if(markers&&rangeOpen){core->list->EndEvent();rangeOpen=false;if(UINT(pass)+1<Count)marker(displayName(UINT(pass)+1));}
         if(active==UINT_MAX)return;if(next!=UINT(pass)){failed=true;return;}++next;
         core->list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,active*(Count+1)+next);
     }
@@ -64,7 +71,7 @@ public:
         ULONGLONG now=GetTickCount64(),dt=now-last;if(dt<500)return false;
         int n=samples?swprintf_s(out,cap,L"D3D12 scene GPU: %.2f ms (%.0f FPS equivalent)\r\nHost FPS %.1f | %u samples | %u skipped\r\nPre-ReShade only\r\n\r\n",total/samples,total>0?1000.0*samples/total:0.0,1000.0*frames/double(dt),samples,drops):swprintf_s(out,cap,L"Waiting for D3D12 timestamps...");
         if(n<0)return false;size_t used=size_t(n);
-        if(samples)for(UINT i=0;i<Count&&used<cap;++i){n=swprintf_s(out+used,cap-used,L"%-20hs %7.3f ms\r\n",names[i],sums[i]/samples);if(n<0)break;used+=size_t(n);}
+        if(samples)for(UINT i=0;i<Count&&used<cap;++i){n=swprintf_s(out+used,cap-used,L"%-20hs %7.3f ms\r\n",displayName(i),sums[i]/samples);if(n<0)break;used+=size_t(n);}
         clear();last=now;return true;
     }
     ~SceneProfiler(){if(core)try{core->idle();}catch(...){}}
