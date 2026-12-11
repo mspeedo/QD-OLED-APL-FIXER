@@ -11,7 +11,7 @@
     in log-gain (stops) space produces the final gain. PQ highlight roll-off
     removes added boost near the configured target, optional edge-aware
     contrast recovery restores contrast inside the compressed roll-off shoulder
-    using a bilateral filter (Normal) or a temporal multigrid solver (Enhanced).
+    using a bilateral filter (Basic) or a temporal multigrid solver (Advanced).
     Optional fused HDR Fast neural
     sharpening (9->4->4->1 D4 CNN with FrameGen-safe regional motion boost)
     enhances fine detail before boost with built-in perceptual anti-halo
@@ -26,8 +26,8 @@
       6. Optional Debug Graph Simulation & Rendering
       7. Live APL Measurement & Solver Passes (Passes 0 - 4)
       8. OSD Rendering
-      9. Normal Contrast Recovery
-     10. HDR Neural Sharpening, Main Output, Graphs, Enhanced Recovery & Technique
+      9. Basic Contrast Recovery
+     10. HDR Neural Sharpening, Main Output, Graphs, Advanced Recovery & Technique
 
     Max Raw Nits is tracked only while the OSD is visible.
     Each scheduled measurement advances one rolling phase. Rendering continues every execution.
@@ -99,9 +99,9 @@
     #endif
 #endif
 
-// 0: compile only the Normal/Off recovery pipeline (default: Normal); no Enhanced dispatches,
-// textures, or main-pass sampling. 1: compile Enhanced-only recovery (Off / Enhanced,
-// default: Enhanced); compiles out Normal bilateral passes and textures for lower overhead.
+// 0: compile only the Basic/Off recovery pipeline (default: Basic); no Advanced dispatches,
+// textures, or main-pass sampling. 1: compile Advanced-only recovery (Off / Advanced,
+// default: Advanced); compiles out Basic bilateral passes and textures for lower overhead.
 #ifndef ADVANCED_CONTRAST_RECOVERY
     #define ADVANCED_CONTRAST_RECOVERY 0
 #endif
@@ -375,19 +375,19 @@ uniform float ABLLinearization <
     UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
 > = 0.0;
 
-// Retain preset compatibility: 0 = Off, non-zero = active mode (Normal when 0, Enhanced when 1).
+// Retain preset compatibility: 0 = Off, non-zero = active mode (Basic when 0, Advanced when 1).
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
 #if ADVANCED_CONTRAST_RECOVERY
-    ui_items = "Off\0Enhanced (slow)\0";
+    ui_items = "Off\0Advanced (slow)\0";
 #else
-    ui_items = "Off\0Normal (fast)\0";
+    ui_items = "Off\0Basic (fast)\0";
 #endif
     ui_label = "Contrast Recovery";
 #if ADVANCED_CONTRAST_RECOVERY
     UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting using the temporal multigrid solver for natural HDR depth and highlight separation.")
 #else
-    UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Enhanced recovery is disabled at compile time.")
+    UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Advanced recovery is disabled at compile time.")
 #endif
 > = 1;
 
@@ -624,7 +624,7 @@ static const int HIGHLIGHT_MODE_NONE = 0;
 #if !ADVANCED_CONTRAST_RECOVERY
     #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
 
-// Normal contrast recovery tuning constants.
+// Basic contrast recovery tuning constants.
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Bilateral recovery strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
@@ -981,7 +981,7 @@ storage2D<int> StorageAPLRowMeta
 #endif
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
-// Normal contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
+// Basic contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
 #if !ADVANCED_CONTRAST_RECOVERY
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
@@ -1959,7 +1959,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     {
         float rawOrig = NitsToPQ(safeInputLumaNits);
         if (rolledOffPQ <= rawOrig) return safeInputLumaNits;
-        // Match Normal mode's analytical roll-off sharpening attenuation (de2/de1 = slope)
+        // Match Basic mode's analytical roll-off sharpening attenuation (de2/de1 = slope)
         // so compressed highlights are not oversharpened on top of multigrid contrast recovery.
         float orig = saturate(rawOrig - sharpenDeltaPQ * (1.0 - slope));
         float kneePQ = kneeStart * pqRange + PQ_BLACK;
@@ -1981,7 +1981,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
-    // Normal mode restores local contrast using the bilateral base layer.
+    // Basic mode restores local contrast using the bilateral base layer.
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
     {

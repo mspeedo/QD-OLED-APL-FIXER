@@ -15,10 +15,11 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 | Enable EOTF Boost | On | Compensates for HDR brightness dimming. Other features remain available when boost is disabled. |
 | APL Freeze (%) | 50% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
 | Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
-| Highlight Detail Recovery | Standard | Off: disables recovery. Standard: original single-scale recovery. Enhanced: multiscale recovery with bright-edge halo protection. |
+| ABL Linearization | 0.0 | Straightens the steep low-APL (3–10%) OLED ABL drop so remaining dimming decreases more linearly with APL up to APL Freeze. |
+| Contrast Recovery | Basic (fast) | Off: disables recovery. Basic (fast): single-scale edge-aware bilateral recovery. Advanced (slow): optional temporal multigrid recovery for larger-scale HDR depth and highlight separation (requires `ADVANCED_CONTRAST_RECOVERY=1`). |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
-| Sharpening Intensity | 1.0 | Adjusts normal sharpening strength from 0.0 to 2.0. |
-| Sharpening Motion Boost | 0.0 | Adds extra sharpening during camera pans to reduce perceived motion blur. Set to 0.0 to disable motion tracking. |
+| Sharpening Intensity | 1.0 | Adjusts base stationary sharpening strength from 0.0 to 2.0. |
+| Sharpening Motion Boost | 0.0 | Adds extra sharpening to moving regions during camera pans to counteract motion blur. Set to 0.0 to disable motion tracking completely. |
 | HDR Saturation (%) | 100% | Adjusts color saturation from 50% to 150%. 100% keeps the original saturation. |
 
 ## Advanced
@@ -39,6 +40,15 @@ The Advanced category is collapsed by default.
 | Show APL Stats | Off | Displays input and estimated output APL, peak input brightness and the active input mode. |
 | OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
 
+## Optional Advanced Contrast Recovery
+
+Advanced recovery is compiled out by default. Set `ADVANCED_CONTRAST_RECOVERY=1` in ReShade’s preprocessor definitions to compile **Advanced (slow)** instead of **Basic (fast)** (the unused recovery pipeline is compiled out to keep runtime overhead minimal).
+
+| Preprocessor value | Available modes | Recovery default |
+| --- | --- | --- |
+| `0` (default) | Off, Basic (fast) | Basic (fast) |
+| `1` | Off, Advanced (slow) | Advanced (slow) |
+
 ## Optional calibration LUT
 
 Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the controls under **Advanced**. Place your Rec.2020 PQ calibration file, `PQHDRLUT.cube`, in a ReShade texture search path.
@@ -48,24 +58,13 @@ Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the co
 | Enable PQ HDR LUT | On | Applies your HDR calibration LUT. |
 | LUT Input Color Space | Auto | Automatically detects the HDR input format. Select HDR10 PQ / Rec.2020 or scRGB / linear Rec.709 to override it. |
 
-## Optional per-APL boost strength
+## Optional EOTF debug graph & motion mask
 
-Set `PER_APL_BOOST_STRENGTH_ENABLE=1` to expose individual boost strength sliders under **Advanced** for different scene brightness levels. **Enable Per-APL Boost Strength** defaults to **On**. Turn it off to use the global boost strength instead.
-
-| ReShade option | Default | ReShade option | Default |
-| --- | --- | --- | --- |
-| APL 3% Boost Strength | 0.40 | APL 18% Boost Strength | 0.54 |
-| APL 5% Boost Strength | 0.80 | APL 22% Boost Strength | 0.50 |
-| APL 7% Boost Strength | 0.90 | APL 25% Boost Strength | 0.50 |
-| APL 10% Boost Strength | 0.80 | APL 35% Boost Strength | 0.50 |
-| APL 14% Boost Strength | 0.65 | APL 50% Boost Strength | 0.50 |
-
-## Optional EOTF debug graph
-
-Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls under **Advanced**. These settings do not affect the image processing.
+Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advanced** (plus **Show Motion Mask** under Main controls for visualizing regional Motion Boost). These settings do not affect image processing unless enabled.
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
+| Show Motion Mask | Off | Overlays the regional motion boost mask on screen for tuning Motion Boost. |
 | Show APL EOTF Debug Graph | On | Displays the HDR brightness response graph. |
 | Graph Show BT.2390-Style Reference | Off | Shows an additional reference curve for comparison. |
 | Graph Use Window Projection | On | Shows the predicted response for the selected test window size. Turn off to use a fixed APL. |
@@ -80,14 +79,33 @@ Set `ENABLE_APL_GRAPH=1` to expose the diagnostic graph controls under **Advance
 
 | Definition | Default | What it does |
 | --- | --- | --- |
+| `ADVANCED_CONTRAST_RECOVERY` | 0 | Compiles Advanced (slow) multigrid contrast recovery instead of Basic (fast). |
 | `PQHDRLUT_ENABLE` | 0 | Enables optional HDR calibration LUT support. |
 | `PQHDRLUT_SIZE` | 65 | Match to the calibration LUT's `LUT_3D_SIZE`. |
 | `PQHDRLUT_FILE` | `"PQHDRLUT.cube"` | Sets the calibration LUT filename. |
-| `PER_APL_BOOST_STRENGTH_ENABLE` | 0 | Enables individual APL boost strength sliders. |
-| `ENABLE_APL_GRAPH` | 0 | Enables the optional debug graph. |
-| `ENABLE_UI_TOOLTIPS` | 0 | Enables descriptions when hovering over controls. |
-| `ALLOW_SDR_MANUAL_OVERRIDE` | 0 | Allows manual HDR input selection even if ReShade reports SDR. |
+| `APL_DEBUG_GRAPHS` | 0 | Enables the optional EOTF debug graph and Motion Boost mask overlay. |
+| `UI_TOOLTIPS_ENABLE` | 0 | Enables descriptions when hovering over controls. |
+| `SDR_MANUAL_OVERRIDE` | 0 | Allows manual HDR input selection even if ReShade reports SDR. |
 | `APL_FULLFRAME_ROLLING_PHASES` | 6 | Adjusts the balance between brightness measurement responsiveness and performance. Set to 0 for full-frame measurements. |
+
+## Performance
+
+Measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 183 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
+
+| Feature | Added GPU time | Added FPS cost (vs. 183 FPS) |
+| --- | :---: | :---: |
+| ReShade + shader base overhead (bypass) | ~0.07 ms | ~1.6% (~3.0 FPS) |
+| Enable EOTF Boost | +0.08 ms | ~1.0% (~1.8 FPS) |
+| Contrast Recovery: Basic (fast) | +0.04 ms | ~0.7% (~1.3 FPS) |
+| Contrast Recovery: Advanced (slow) | +0.16 ms | ~3.1% (~5.7 FPS) |
+| Enable HDR Neural Sharpening | +0.05 ms | ~1.1% (~2.0 FPS) |
+| Sharpening Motion Boost (> 0) | +0.005 ms | <0.3% (<0.5 FPS) |
+| HDR Saturation (≠ 100%, with Boost On) | +0.02 ms | ~0.5% (~1.0 FPS) |
+| HDR Saturation (≠ 100%, with Boost Off) | +0.05 ms | ~0.9% (~1.7 FPS) |
+| **Default settings total (Boost On + Basic recovery)** | **~0.18 ms** | **~3.3% (~6.1 FPS)** |
+| **Worst-case total (Boost + Advanced + Sharpening + Saturation)** | **~0.38 ms** | **~6.7% (~12.2 FPS)** |
+
+*Note: Enabling ReShade **Performance Mode** further reduces runtime overhead slightly once your settings are finalized.*
 
 ## Measured PQ EOTF
 

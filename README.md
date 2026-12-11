@@ -15,26 +15,27 @@ Use ReShade 6.0 or newer. Copy [EOTF_Boost_X36.fx](Shaders/EOTF_Boost_X36.fx) in
 | Enable EOTF Boost | On | Compensates for APL-dependent brightness loss. |
 | APL Freeze (%) | 50 | Holds compensation constant above the selected APL. |
 | Boost Strength | 0.5 | Adjusts brightness compensation. |
-| Contrast Recovery | Normal (fast) | Restores contrast lost during highlight compression. |
+| ABL Linearization | 0.0 | Straightens the steep low-APL OLED ABL drop for more linear compensation vs. APL. |
+| Contrast Recovery | Basic (fast) | Restores contrast lost during highlight compression. |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail. |
 | Sharpening Intensity | 1.0 | Controls sharpening strength when enabled. |
-| Sharpening Motion Boost | 0.0 | Adds sharpening during camera pans. |
+| Sharpening Motion Boost | 0.0 | Adds sharpening to moving regions during camera pans. |
 | HDR Saturation (%) | 100 | Adjusts color intensity. |
 
-**Contrast Recovery** offers Off and Normal (fast) by default. Enhanced (slow) is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
+**Contrast Recovery** offers Off and Basic (fast) by default. Advanced (slow) is an optional mode that preserves contrast across larger regions for natural HDR depth and highlight separation, at a higher GPU cost.
 
 Advanced controls include input mode, APL reference white, measurement rate, boost roll-off and smoothing, Color Protection and optional APL stats. The default X36 reference white and roll-off target are both 1300 nits. Color Protection is disabled by default.
 
 ## Optional features
 
-Enhanced recovery is compiled out by default. To enable it, set `ADVANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
+Advanced recovery is compiled out by default. To enable it, set `ADVANCED_CONTRAST_RECOVERY=1` in the shader's ReShade preprocessor definitions.
 
 | Preprocessor value | Available modes | Recovery default |
 | --- | --- | --- |
-| 0 (default) | Off, Normal (fast) | Normal (fast) |
-| 1 | Off, Enhanced (slow) | Enhanced (slow) |
+| 0 (default) | Off, Basic (fast) | Basic (fast) |
+| 1 | Off, Advanced (slow) | Advanced (slow) |
 
-Only the selected recovery pipeline is compiled: enabling Enhanced removes the Normal bilateral passes and textures. Off remains available in either configuration. Existing presets retain Off or an enabled recovery selection; nonzero legacy selections use the compiled recovery mode.
+Only the selected recovery pipeline is compiled: enabling Advanced removes the Basic bilateral passes and textures. Off remains available in either configuration. Existing presets retain Off or an enabled recovery selection; nonzero legacy selections use the compiled recovery mode.
 
 Optional PQ HDR calibration LUT support, APL graphs and UI tooltips can be enabled through the corresponding preprocessor definitions.
 
