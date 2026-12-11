@@ -3536,8 +3536,12 @@ float NSMotionComputeCellRaw(float4 currQ, float4 prevQ, int gx, int gy, float m
     float dMidMean = 0.5 * (d4.x + d4.y + d4.z + d4.w - dMin - dMax);
 
     // Local contrast from both intra-cell 4-quadrant span (curr & prev) and orthogonal cell neighbors.
-    float cSpan = max(max(currQ.x, currQ.y), max(currQ.z, currQ.w)) - min(min(currQ.x, currQ.y), min(currQ.z, currQ.w));
-    float pSpan = max(max(prevQ.x, prevQ.y), max(prevQ.z, prevQ.w)) - min(min(prevQ.x, prevQ.y), min(prevQ.z, prevQ.w));
+    float cMax = max(max(currQ.x, currQ.y), max(currQ.z, currQ.w));
+    float cMin = min(min(currQ.x, currQ.y), min(currQ.z, currQ.w));
+    float pMax = max(max(prevQ.x, prevQ.y), max(prevQ.z, prevQ.w));
+    float pMin = min(min(prevQ.x, prevQ.y), min(prevQ.z, prevQ.w));
+    float cSpan = cMax - cMin;
+    float pSpan = pMax - pMin;
     float mL = gs_NSMotionBuf[gy * 32 + max(gx - 1, 0)];
     float mR = gs_NSMotionBuf[gy * 32 + min(gx + 1, 31)];
     float mU = gs_NSMotionBuf[max(gy - 1, 0) * 32 + gx];
@@ -3545,10 +3549,12 @@ float NSMotionComputeCellRaw(float4 currQ, float4 prevQ, int gx, int gy, float m
     float nbrContrast = 0.5 * (abs(mR - mL) + abs(mD - mU));
     float localContrast = max(max(cSpan, pSpan), nbrContrast);
 
-    // Gentle contrast normalization with an absolute PQ noise floor so flat dark regions stay clean.
+    // Gentle contrast normalization + post-saturate near-black gate (suppresses RT/PQ shadow boiling near black).
     float dEff = max(dMidMean - 0.0035, 0.0);
     float normSpd = (dEff * NEURAL_SHARPEN_MOTION_SENSITIVITY) / (0.045 + 0.55 * localContrast);
-    return saturate(normSpd * 5.0);
+    float cellPeak = max(cMax, pMax);
+    float darkGate = smoothstep(0.04, 0.14, cellPeak);
+    return saturate(normSpd * 5.0) * darkGate;
 }
 
 float NSMotionSpatialFilter(int gx, int gy)
