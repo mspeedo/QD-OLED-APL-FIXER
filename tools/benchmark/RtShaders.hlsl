@@ -152,16 +152,15 @@ float3 EstimateHitAlbedo(uint instanceId, float3 hitPos)
     return lerp(lerp(meadow, granite, rock), snowCol, snow);
 }
 
-float3 EvaluateSkyBounce(float3 dir)
+float3 EvaluateSceneAmbientIrradiance(float3 N)
 {
-    float up = saturate(dir.y * 0.5 + 0.5);
-    return lerp(g_HorizonNits.rgb * 0.22, g_ZenithNits.rgb * 0.34, up);
+    float up = saturate(N.y * 0.5 + 0.5);
+    return lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, up);
 }
 
-float3 ShadeHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay)
+float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos);
-    // Approximate outward upward-biased surface normal for secondary bounce
     float3 approxN = normalize(float3(-rayDir.x * 0.45, 0.85, -rayDir.z * 0.45));
     float ndl = saturate(dot(approxN, g_SunDir.xyz));
     float sunVis = 1.0;
@@ -174,9 +173,31 @@ float3 ShadeHitRadiance(uint instanceId, float3 hitPos, float3 rayDir, bool doSh
         sunVis = 0.65;
     }
 
-    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 0.62);
-    float3 skyAmb = alb * EvaluateSkyBounce(approxN) * 0.55;
+    // Matches PSTerrainMain / PSBoulderMain HDR nit calibration so lake reflections match the scene contrast
+    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.15);
+    float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(approxN);
     return direct + skyAmb;
+}
+
+// Dimensionless colored bounce irradiance (modulated by receiving surface albedo/ambient in PSComposite).
+// Zero on shadowed surfaces and sky misses -> preserves true OLED black floor and HDR contrast.
+float3 ShadeBounceFactor(uint instanceId, float3 hitPos, float3 rayDir, bool doShadowRay)
+{
+    float3 alb = EstimateHitAlbedo(instanceId, hitPos);
+    float3 approxN = normalize(float3(-rayDir.x * 0.45, 0.85, -rayDir.z * 0.45));
+    float ndl = saturate(dot(approxN, g_SunDir.xyz));
+    float sunVis = 1.0;
+    if (doShadowRay && ndl > 0.01)
+    {
+        sunVis = TraceShadowRay(hitPos + approxN * 0.08, g_SunDir.xyz, 0.05, 260.0) ? 1.0 : 0.0;
+    }
+    else if (!doShadowRay)
+    {
+        sunVis = 0.60;
+    }
+
+    float isNight = (g_SunDir.w > 1.5) ? 0.15 : 1.0;
+    return alb * (ndl * sunVis * 1.35 * isNight + 0.05 * isNight);
 }
 
 // ----------------------------------------------------------------------------
@@ -262,7 +283,8 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
             float hitT = q.CommittedRayT();
             uint instId = q.CommittedInstanceID();
             float3 hitPos = origin + giDir * hitT;
-            float3 bounce = ShadeHitRadiance(instId, hitPos, giDir, doSecondaryShadow);
+            float distAtten = saturate(1.0 - hitT * (1.0 / 32.0));
+            float3 bounce = ShadeBounceFactor(instId, hitPos, giDir, doSecondaryShadow) * distAtten;
 
             if (doSecondBounce && hitT < 35.0)
             {
@@ -279,11 +301,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
                 if (q2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                 {
                     float3 hitPos2 = ray2.Origin + b2Dir * q2.CommittedRayT();
-                    bounce += EstimateHitAlbedo(instId, hitPos) * ShadeHitRadiance(q2.CommittedInstanceID(), hitPos2, b2Dir, false) * 0.45;
-                }
-                else
-                {
-                    bounce += EstimateHitAlbedo(instId, hitPos) * EvaluateSkyBounce(b2Dir) * 0.35;
+                    bounce += EstimateHitAlbedo(instId, hitPos) * ShadeBounceFactor(q2.CommittedInstanceID(), hitPos2, b2Dir, false) * (0.40 * distAtten);
                 }
             }
 
@@ -292,7 +310,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         }
         else
         {
-            giSum += EvaluateSkyBounce(giDir) * 0.20;
+            // Sky miss: sky illumination is already handled by scene ambient * rtAo (no additive washout).
             aoSum += 1.0;
         }
     }
@@ -394,7 +412,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         {
             float hitT = q.CommittedRayT();
             float3 hitPos = ray.Origin + rDir * hitT;
-            float3 hitRad = ShadeHitRadiance(q.CommittedInstanceID(), hitPos, rDir, rtMode >= 2u) * 1.55;
+            float3 hitRad = ShadeWaterHitRadiance(q.CommittedInstanceID(), hitPos, rDir, rtMode >= 2u);
             reflAccum += hitRad;
             hitAccum += 1.0;
         }
