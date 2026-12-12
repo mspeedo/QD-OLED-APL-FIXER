@@ -365,6 +365,7 @@ struct HostConfig
     std::string mode = "pq";
     std::string dlss="off";
     uint32_t framegen=1;
+    bool mfgUnlocker=false;
     std::string camera = "static";
     std::string lighting = "daylight";
     int width = 0;
@@ -4741,6 +4742,7 @@ static HostConfig ParseArgs(int argc, char **argv)
             cfg.dlss=argv[++i];
             if(cfg.dlss!="off"&&cfg.dlss!="dlaa"&&cfg.dlss!="quality"&&cfg.dlss!="balanced"&&cfg.dlss!="performance"&&cfg.dlss!="ultraperformance")throw std::runtime_error("Invalid DLSS mode");
         }
+        else if (std::strcmp(argv[i], "--mfg-unlocker") == 0) cfg.mfgUnlocker=true;
         else if (std::strcmp(argv[i], "--framegen") == 0) {
             if(i+1>=argc)throw std::runtime_error("--framegen requires 1 (off), 2, 3, 4, 5 or 6");
             std::string n=argv[++i];if(n.size()!=1||n[0]<'1'||n[0]>'6')throw std::runtime_error("Invalid FG multiplier");
@@ -5174,6 +5176,7 @@ static int RunBenchmark(int argc, char **argv)
     const bool safeClouds=false;
 #endif
     const bool useSR=cfg.dlss!="off",useFG=cfg.framegen>1,useSL=useSR||useFG;
+    if(cfg.mfgUnlocker&&cfg.framegen<3)throw std::runtime_error("--mfg-unlocker requires --framegen 3 or higher");
     std::printf("[BenchmarkHost] Output size: %dx%d (camera: %s).\n",cfg.width,cfg.height,cfg.camera.c_str());
 #ifndef BENCH_STREAMLINE
     if(useSL)throw std::runtime_error("DLSS/FG require BenchmarkHost12.exe built with Streamline");
@@ -5185,7 +5188,7 @@ static int RunBenchmark(int argc, char **argv)
             throw std::runtime_error("DLSS/FG preview is interactive, not reference or automated sweep mode");
         if(cfg.mode!="pq"&&cfg.mode!="scrgb")throw std::runtime_error("DLSS preview requires HDR");
         if(useFG&&cfg.mode!="pq")throw std::runtime_error("DLSS-G requires PQ HDR10 (scRGB unsupported)");
-        streamline.start(cfg.dlss,cfg.framegen,cfg.width,cfg.height);
+        streamline.start(cfg.dlss,cfg.framegen,cfg.width,cfg.height,cfg.mfgUnlocker);
         bench12::activeStreamline=&streamline;
         sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
         if(useSR)cfg.enableTaa=true;

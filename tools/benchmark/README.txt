@@ -197,13 +197,34 @@ Frame Generation:
   --framegen 1 = disabled; 2 = one generated frame per rendered frame.
   Values 3 through 6 request higher multipliers, only if the SDK, hardware
   and driver support them. The program checks the supported maximum and
-  rejects unsupported requests; it does not unlock unsupported modes.
+  rejects unsupported requests; the stock runtime is not modified by the host.
   FG requires PQ HDR10; DLSS without FG also supports scRGB.
   --fps limits host/rendered FPS, not the SDK-presented FPS. At the default 120 FPS
   render cap and 2x FG, the target is approximately 240 presented FPS if
   the workload, driver and display permit it. 0 removes the render cap.
   Read the console's separate Rendered FPS, SDK presented FPS, and FG
   requested/active status; requested options alone do not prove activation.
+
+Experimental RTX 40 multi-frame generation (optional, third-party):
+  1. Install the normal official Streamline runtime first.
+  2. Obtain and independently verify MFGUnlocker.dll from:
+     https://github.com/dashdogy/MFG-Unlocker/releases
+     Review its license, third-party notices and NVIDIA RTX SDK terms.
+  3. Create an MFG subfolder beside BenchmarkHost12.exe and place that
+     module there as MFG\version.dll. Do not overwrite any existing DLLs.
+  4. Run run_dlss_fg_rt_mfg4.bat, or append --mfg-unlocker to an explicit
+     BenchmarkHost12.exe command with --framegen 4.
+  The launcher uses RT High, DLSS Quality, 4x FG, static camera, uncapped
+  FPS, daylight and PQ HDR. Leave the external mod on Follow game if offered.
+  No third-party module is bundled or downloaded automatically. The normal
+  launcher does not request the mod. Remove the MFG directory to uninstall.
+  Compatibility with the pinned SDK is experimental. The host still checks
+  the runtime's maximum multiplier and fails clearly if 4x is unavailable.
+  Compare rendered FPS and SDK presented FPS in the console; a requested
+  4x or a high reported maximum alone is not proof of distinct generated
+  frames or correct pacing. Treat mod results separately from stock results.
+  This third-party mod modifies driver/runtime behavior and may conflict
+  with ReShade or other overlays. Use only a trusted build.
 
 Limitations:
   DLSS/FG is an interactive preview, not the automated --bench sweep.
