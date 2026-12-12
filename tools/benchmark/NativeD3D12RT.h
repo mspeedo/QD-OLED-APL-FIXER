@@ -2,6 +2,7 @@
 // Native D3D12 DXR 1.1 (RayQuery) + Dedicated Async Compute Queue Engine.
 // Deterministic per-frame RNG & fenced synchronization for repeatable A/B testing.
 #include "NativeD3D12.h"
+#include "RtGeometry.h"
 #include <cmath>
 #include <cstring>
 
@@ -9,30 +10,28 @@
 #include "RtTraceSceneDXIL.h"
 #include "RtWaterReflDXIL.h"
 #include "RtDenoiseDXIL.h"
-#include "RtAsyncOverlapDXIL.h"
+
 #endif
 
 namespace bench12 {
 
 struct alignas(16) RtCBData {
     float invViewProj[16];
-    float prevViewProjNoJit[16];
+    float prevViewProjJit[16];
     float camPos[4];       // xyz = camPos, w = animTime
     float sunDir[4];       // xyz = sunDir, w = lightingMode
     float sunColorNits[4]; // rgb = sun nits, w = waterY
     float zenithNits[4];   // rgb = zenith sky nits, w = zn
     float horizonNits[4];  // rgb = horizon sky nits, w = zf
     float rtDims[4];       // xy = w, h; zw = 1/w, 1/h
-    uint32_t rtParams[4];  // x = rtMode (1..3), y = frameIndex, z = resetHistory, w = reservoirCount
+    uint32_t rtParams[4];  // x = rtMode (1..3), y = frameIndex, z = resetHistory, w = unused
 };
 
-struct RtBoulderInst { float posScale[4], rotTint[4]; };
-struct RtTreeInst    { float posScale[4], rotTint[4]; };
+static_assert(sizeof(RtCBData) == 240, "Match RtCB in RtShaders.hlsl");
 
 class RayTracingEngine {
     struct AsyncFrameSlot {
         ComPtr<ID3D12CommandAllocator> mainAlloc;
-        ComPtr<ID3D12CommandAllocator> overlapAlloc;
         ComPtr<ID3D12DescriptorHeap>   heap;
         ComPtr<ID3D12Resource>         cbUpload;
         unsigned char*                 cbCpu = nullptr;
@@ -42,14 +41,12 @@ class RayTracingEngine {
         }
     };
 
-    static constexpr UINT64 kReservoirCount = 8ull * 1024ull * 1024ull; // 8M float4 = 128 MB working set
-    static constexpr UINT   kAsyncHeapDescs = 64;
+    static constexpr UINT   kAsyncHeapDescs = 16;
 
     std::shared_ptr<Core> core_;
     ComPtr<ID3D12Device5> dev5_;
     ComPtr<ID3D12CommandQueue> computeQueue_;
     ComPtr<ID3D12GraphicsCommandList4> mainList_;
-    ComPtr<ID3D12GraphicsCommandList4> overlapList_;
     ComPtr<ID3D12Fence> rtFence_;
     HANDLE rtEvent_ = nullptr;
     UINT64 rtSerial_ = 0;
@@ -57,36 +54,28 @@ class RayTracingEngine {
     UINT slotIdx_ = 0;
 
     ComPtr<ID3D12RootSignature> rtRoot_;
-    ComPtr<ID3D12PipelineState> psoTrace_, psoWater_, psoDenoise_, psoOverlap_;
+    ComPtr<ID3D12PipelineState> psoTrace_, psoWater_, psoDenoise_;
 
     // Acceleration structures
     ComPtr<ID3D12Resource> blasTerrain_, blasBoulder_, blasHeroTree_, blasFarTree_;
-    ComPtr<ID3D12Resource> tlas_, tlasScratch_, tlasInstances_;
+    ComPtr<ID3D12Resource> tlas_, triangleNormals_;
     UINT tlasInstanceCount_ = 0;
     bool asBuilt_ = false;
-
-    // 128 MB reservoir buffer (Compute-only, permanently UAV)
-    ComPtr<ID3D12Resource> reservoirBuf_;
-    D3D12_CPU_DESCRIPTOR_HANDLE reservoirUavCpu_{};
-    UINT reservoirUavSlot_ = 0;
-    bool reservoirSlotOwned_ = false;
 
     // Per-resolution RT textures
     UINT width_ = 0, height_ = 0;
     ComPtr<Texture> depthCopy_[2];
     ComPtr<Texture> rawLight_;
     ComPtr<Texture> lightHist_[2];
-    ComPtr<Texture> metaTex_;
     ComPtr<Texture> waterRefl_;
 
     // Direct-queue SRVs for PSComposite and PSWaterMain
     ComPtr<View> lightHistSrv_[2];
-    ComPtr<View> metaSrv_;
     ComPtr<View> waterReflSrv_;
 
     // CPU descriptors for Compute bindings (allocated from core_->srv)
     UINT depthSrvSlot_[2] = {}, histSrvSlot_[2] = {}, rawSrvSlot_ = 0;
-    UINT rawUavSlot_ = 0, histUavSlot_[2] = {}, metaUavSlot_ = 0, waterUavSlot_ = 0;
+    UINT rawUavSlot_ = 0, histUavSlot_[2] = {}, waterUavSlot_ = 0;
     bool texDescsOwned_ = false;
 
     UINT histWriteIdx_ = 0;
@@ -122,7 +111,6 @@ class RayTracingEngine {
         core_->srv.release(rawSrvSlot_);
         core_->srv.release(rawUavSlot_);
         core_->srv.release(histUavSlot_[0]);  core_->srv.release(histUavSlot_[1]);
-        core_->srv.release(metaUavSlot_);
         core_->srv.release(waterUavSlot_);
         texDescsOwned_ = false;
     }
@@ -130,9 +118,9 @@ class RayTracingEngine {
     void writeComputeTable(ID3D12DescriptorHeap* heap, UINT baseSlot,
                            D3D12_CPU_DESCRIPTOR_HANDLE t1, D3D12_CPU_DESCRIPTOR_HANDLE t2,
                            D3D12_CPU_DESCRIPTOR_HANDLE t3, D3D12_CPU_DESCRIPTOR_HANDLE t4,
-                           D3D12_CPU_DESCRIPTOR_HANDLE u0, D3D12_CPU_DESCRIPTOR_HANDLE u1,
-                           D3D12_CPU_DESCRIPTOR_HANDLE u2, D3D12_CPU_DESCRIPTOR_HANDLE u3) {
-        D3D12_CPU_DESCRIPTOR_HANDLE src[8] = { t1, t2, t3, t4, u0, u1, u2, u3 };
+                           D3D12_CPU_DESCRIPTOR_HANDLE t5, D3D12_CPU_DESCRIPTOR_HANDLE t6,
+                           D3D12_CPU_DESCRIPTOR_HANDLE u0, D3D12_CPU_DESCRIPTOR_HANDLE u1) {
+        D3D12_CPU_DESCRIPTOR_HANDLE src[8] = { t1, t2, t3, t4, t5, t6, u0, u1 };
         SIZE_T basePtr = heap->GetCPUDescriptorHandleForHeapStart().ptr;
         UINT stride = core_->descriptorStride;
         for (UINT i = 0; i < 8; ++i) {
@@ -166,7 +154,7 @@ class RayTracingEngine {
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         dev5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
 
-        auto scratch = createUavBuffer(std::max<UINT64>(info.ScratchDataSizeInBytes, 256), D3D12_RESOURCE_STATE_COMMON);
+        auto scratch = createUavBuffer(std::max<UINT64>(info.ScratchDataSizeInBytes, 256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         auto blas = createUavBuffer(std::max<UINT64>(info.ResultDataMaxSizeInBytes, 256), D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
         scratchKeep.push_back(scratch);
 
@@ -188,6 +176,7 @@ class RayTracingEngine {
                                          ID3D12Resource* vb, const std::vector<TreeVertT>& verts, UINT vStride,
                                          const std::vector<uint32_t>& allIndices,
                                          std::vector<ComPtr<ID3D12Resource>>& scratchKeep,
+                                         RtNormals& normals, UINT section,
                                          ComPtr<ID3D12Resource>& woodIbOut, ComPtr<ID3D12Resource>& leafIbOut) {
         std::vector<uint32_t> woodIdx, leafIdx;
         woodIdx.reserve(allIndices.size() / 4);
@@ -200,6 +189,9 @@ class RayTracingEngine {
                 woodIdx.push_back(i0); woodIdx.push_back(i1); woodIdx.push_back(i2);
             }
         }
+
+        normals.append(section, verts, woodIdx);
+        normals.append(section + (woodIdx.empty() ? 0u : 1u), verts, leafIdx);
 
         auto uploadIdx = [&](const std::vector<uint32_t>& idx) -> ComPtr<ID3D12Resource> {
             UINT64 bytes = UINT64(idx.size()) * sizeof(uint32_t);
@@ -255,7 +247,7 @@ class RayTracingEngine {
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         dev5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
 
-        auto scratch = createUavBuffer(std::max<UINT64>(info.ScratchDataSizeInBytes, 256), D3D12_RESOURCE_STATE_COMMON);
+        auto scratch = createUavBuffer(std::max<UINT64>(info.ScratchDataSizeInBytes, 256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         auto blas = createUavBuffer(std::max<UINT64>(info.ResultDataMaxSizeInBytes, 256), D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
         scratchKeep.push_back(scratch);
 
@@ -288,24 +280,19 @@ public:
             if (core_) core_->idle();
         } catch (...) {}
         releaseTexDescriptors();
-        if (reservoirSlotOwned_ && core_) {
-            core_->srv.release(reservoirUavSlot_);
-            reservoirSlotOwned_ = false;
-        }
         lightHistSrv_[0].Reset(); lightHistSrv_[1].Reset();
-        metaSrv_.Reset(); waterReflSrv_.Reset();
+        waterReflSrv_.Reset();
         depthCopy_[0].Reset(); depthCopy_[1].Reset();
         rawLight_.Reset(); lightHist_[0].Reset(); lightHist_[1].Reset();
-        metaTex_.Reset(); waterRefl_.Reset();
-        reservoirBuf_.Reset();
-        tlas_.Reset(); tlasScratch_.Reset(); tlasInstances_.Reset();
+        waterRefl_.Reset();
+        tlas_.Reset(); triangleNormals_.Reset();
         blasTerrain_.Reset(); blasBoulder_.Reset(); blasHeroTree_.Reset(); blasFarTree_.Reset();
-        psoTrace_.Reset(); psoWater_.Reset(); psoDenoise_.Reset(); psoOverlap_.Reset();
+        psoTrace_.Reset(); psoWater_.Reset(); psoDenoise_.Reset();
         rtRoot_.Reset();
-        mainList_.Reset(); overlapList_.Reset();
+        mainList_.Reset();
         for (auto& s : slots_) {
             if (s.cbCpu && s.cbUpload) { s.cbUpload->Unmap(0, nullptr); s.cbCpu = nullptr; }
-            s.cbUpload.Reset(); s.heap.Reset(); s.mainAlloc.Reset(); s.overlapAlloc.Reset();
+            s.cbUpload.Reset(); s.heap.Reset(); s.mainAlloc.Reset();
         }
         computeQueue_.Reset();
         rtFence_.Reset();
@@ -362,7 +349,6 @@ public:
 
         for (auto& s : slots_) {
             check(dev5_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&s.mainAlloc)), "DXR compute alloc");
-            check(dev5_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&s.overlapAlloc)), "DXR overlap alloc");
             D3D12_DESCRIPTOR_HEAP_DESC hd = {};
             hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             hd.NumDescriptors = kAsyncHeapDescs;
@@ -374,24 +360,22 @@ public:
         }
         check(dev5_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, slots_[0].mainAlloc.Get(), nullptr, IID_PPV_ARGS(&mainList_)), "DXR main list");
         check(mainList_->Close(), "DXR main list close");
-        check(dev5_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, slots_[0].overlapAlloc.Get(), nullptr, IID_PPV_ARGS(&overlapList_)), "DXR overlap list");
-        check(overlapList_->Close(), "DXR overlap list close");
 
         // Shared Compute Root Signature:
-        // [0] Root CBV (b0), [1] Root SRV TLAS (t0), [2] SRV Table (t1..t4), [3] UAV Table (u0..u3), Static Sampler s0
+        // [0] Root CBV (b0), [1] Root SRV TLAS (t0), [2] SRV Table (t1..t6), [3] UAV Table (u0..u1), [4] packed normals (t7)
         D3D12_DESCRIPTOR_RANGE srvRange = {};
         srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        srvRange.NumDescriptors = 4;
+        srvRange.NumDescriptors = 6;
         srvRange.BaseShaderRegister = 1;
         srvRange.OffsetInDescriptorsFromTableStart = 0;
 
         D3D12_DESCRIPTOR_RANGE uavRange = {};
         uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        uavRange.NumDescriptors = 4;
+        uavRange.NumDescriptors = 2;
         uavRange.BaseShaderRegister = 0;
         uavRange.OffsetInDescriptorsFromTableStart = 0;
 
-        D3D12_ROOT_PARAMETER params[4] = {};
+        D3D12_ROOT_PARAMETER params[5] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[0].Descriptor = { 0, 0 };
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -408,19 +392,13 @@ public:
         params[3].DescriptorTable = { 1, &uavRange };
         params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-        D3D12_STATIC_SAMPLER_DESC samp = {};
-        samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        samp.AddressU = samp.AddressV = samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-        samp.MaxLOD = D3D12_FLOAT32_MAX;
-        samp.ShaderRegister = 0;
-        samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[4].Descriptor = { 7, 0 };
+        params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
         D3D12_ROOT_SIGNATURE_DESC rsDesc = {};
-        rsDesc.NumParameters = 4;
+        rsDesc.NumParameters = 5;
         rsDesc.pParameters = params;
-        rsDesc.NumStaticSamplers = 1;
-        rsDesc.pStaticSamplers = &samp;
-
         ComPtr<ID3DBlob> sigBlob, errBlob;
         HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
         if (FAILED(hr) && errBlob) std::fprintf(stderr, "[DXR] RootSig: %s\n", (char*)errBlob->GetBufferPointer());
@@ -436,30 +414,17 @@ public:
         makePso(g_CS_RtTraceScene,   sizeof(g_CS_RtTraceScene),   psoTrace_,   "DXR PSO TraceScene");
         makePso(g_CS_RtWaterRefl,    sizeof(g_CS_RtWaterRefl),    psoWater_,   "DXR PSO WaterRefl");
         makePso(g_CS_RtDenoise,      sizeof(g_CS_RtDenoise),      psoDenoise_, "DXR PSO Denoise");
-        makePso(g_CS_RtAsyncOverlap, sizeof(g_CS_RtAsyncOverlap), psoOverlap_, "DXR PSO AsyncOverlap");
-
-        // 128 MB persistent ReSTIR-style reservoir buffer for realistic L2/VRAM contention
-        reservoirBuf_ = createUavBuffer(kReservoirCount * 16ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        reservoirUavSlot_ = core_->srv.take();
-        reservoirSlotOwned_ = true;
-        reservoirUavCpu_ = core_->srv.at(reservoirUavSlot_);
-        D3D12_UNORDERED_ACCESS_VIEW_DESC resUav = {};
-        resUav.Format = DXGI_FORMAT_UNKNOWN;
-        resUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        resUav.Buffer.NumElements = UINT(kReservoirCount);
-        resUav.Buffer.StructureByteStride = 16;
-        dev5_->CreateUnorderedAccessView(reservoirBuf_.Get(), nullptr, &resUav, reservoirUavCpu_);
 
         supported_ = true;
         initialized_ = true;
-        std::printf("[DXR] DXR Tier 1.1 + Dedicated Async Compute Queue initialized (128 MB reservoir pool).\n");
+        std::printf("[DXR] DXR Tier 1.1 + Dedicated Async Compute Queue initialized.\n");
         return true;
 #endif
     }
 
-    template<class BldInstT, class TreeVertT, class TreeInstT>
-    void buildSceneAS(Buffer* vbTer, UINT terVCount, UINT terVStride, Buffer* ibTer, UINT terICount,
-                      Buffer* vbBld, UINT bldVCount, UINT bldVStride, Buffer* ibBld, UINT bldICount,
+    template<class TerrainT, class RockT, class BldInstT, class TreeVertT, class TreeInstT>
+    void buildSceneAS(Buffer* vbTer, const std::vector<TerrainT>& terV, Buffer* ibTer, const std::vector<uint32_t>& terI,
+                      Buffer* vbBld, const std::vector<RockT>& bldV, Buffer* ibBld, const std::vector<uint32_t>& bldI,
                       const std::vector<BldInstT>& boulders,
                       Buffer* vbBH, const std::vector<TreeVertT>& bhV, UINT bhVStride, const std::vector<uint32_t>& bhI,
                       const std::vector<TreeInstT>& broadHero,
@@ -475,10 +440,21 @@ public:
 
         std::vector<ComPtr<ID3D12Resource>> scratchKeep;
         ComPtr<ID3D12Resource> heroWoodIb, heroLeafIb, farWoodIb, farLeafIb;
-        blasTerrain_  = buildBlas(cl4.Get(), vbTer->native.Get(), terVCount, terVStride, ibTer->native.Get(), terICount, scratchKeep);
-        blasBoulder_  = buildBlas(cl4.Get(), vbBld->native.Get(), bldVCount, bldVStride, ibBld->native.Get(), bldICount, scratchKeep);
-        blasHeroTree_ = buildTreeBlas(cl4.Get(), vbBH->native.Get(), bhV, bhVStride, bhI, scratchKeep, heroWoodIb, heroLeafIb);
-        blasFarTree_  = buildTreeBlas(cl4.Get(), vbBF->native.Get(), bfV, bfVStride, bfI, scratchKeep, farWoodIb,  farLeafIb);
+        RtNormals normals;
+        normals.records.reserve(6 + (terI.size() + bldI.size() + bhI.size() + bfI.size()) / 3);
+        normals.append(0, terV, terI);
+        normals.append(1, bldV, bldI);
+        const UINT terICount = UINT(terI.size()), bldICount = UINT(bldI.size());
+        blasTerrain_  = buildBlas(cl4.Get(), vbTer->native.Get(), UINT(terV.size()), sizeof(TerrainT), ibTer->native.Get(), terICount, scratchKeep);
+        blasBoulder_  = buildBlas(cl4.Get(), vbBld->native.Get(), UINT(bldV.size()), sizeof(RockT), ibBld->native.Get(), bldICount, scratchKeep);
+        blasHeroTree_ = buildTreeBlas(cl4.Get(), vbBH->native.Get(), bhV, bhVStride, bhI, scratchKeep, normals, 2, heroWoodIb, heroLeafIb);
+        blasFarTree_  = buildTreeBlas(cl4.Get(), vbBF->native.Get(), bfV, bfVStride, bfI, scratchKeep, normals, 4, farWoodIb,  farLeafIb);
+        const UINT64 bytes = normals.records.size() * sizeof(RtNormals::Triangle);
+        triangleNormals_ = core_->resource(D3D12_HEAP_TYPE_DEFAULT, bufferDesc(bytes), D3D12_RESOURCE_STATE_COPY_DEST);
+        auto upload = core_->allocate(bytes);
+        std::memcpy(upload.page->cpu + upload.offset, normals.records.data(), size_t(bytes));
+        cl4->CopyBufferRegion(triangleNormals_.Get(), 0, upload.page->resource.Get(), upload.offset, bytes);
+        // Buffers decay to COMMON on submission. Subsequent compute reads promote implicitly.
         scratchKeep.push_back(heroWoodIb); scratchKeep.push_back(heroLeafIb);
         scratchKeep.push_back(farWoodIb);  scratchKeep.push_back(farLeafIb);
 
@@ -513,8 +489,8 @@ public:
             descs.push_back(inst);
         }
 
-        // Trees (InstanceID = 2)
-        auto addTrees = [&](const std::vector<TreeInstT>& list, ID3D12Resource* blas) {
+        // Tree InstanceID is the first section in the shared normal table.
+        auto addTrees = [&](const std::vector<TreeInstT>& list, ID3D12Resource* blas, UINT section) {
             for (const auto& t : list) {
                 float s = t.posScale[3];
                 float c = std::cos(t.rotTint[0]), sn = std::sin(t.rotTint[0]);
@@ -523,19 +499,19 @@ public:
                 inst.Transform[0][0] =  s * c;  inst.Transform[0][1] = 0.0f;   inst.Transform[0][2] = -s * sn; inst.Transform[0][3] = t.posScale[0];
                 inst.Transform[1][0] =  0.0f;   inst.Transform[1][1] = s * sy; inst.Transform[1][2] =  0.0f;   inst.Transform[1][3] = t.posScale[1];
                 inst.Transform[2][0] =  s * sn; inst.Transform[2][1] = 0.0f;   inst.Transform[2][2] =  s * c;  inst.Transform[2][3] = t.posScale[2];
-                inst.InstanceID = 2;
+                inst.InstanceID = section;
                 inst.InstanceMask = 0xFF;
                 inst.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
                 inst.AccelerationStructure = blas->GetGPUVirtualAddress();
                 descs.push_back(inst);
             }
         };
-        addTrees(broadHero, blasHeroTree_.Get());
-        addTrees(broadFar,  blasFarTree_.Get());
+        addTrees(broadHero, blasHeroTree_.Get(), 2);
+        addTrees(broadFar,  blasFarTree_.Get(), 4);
 
         tlasInstanceCount_ = static_cast<UINT>(descs.size());
         UINT64 instBytes = UINT64(descs.size()) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
-        tlasInstances_ = core_->resource(D3D12_HEAP_TYPE_UPLOAD, bufferDesc(align(instBytes, 256)), D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto tlasInstances_ = core_->resource(D3D12_HEAP_TYPE_UPLOAD, bufferDesc(align(instBytes, 256)), D3D12_RESOURCE_STATE_GENERIC_READ);
         void* pInst = nullptr;
         D3D12_RANGE no = { 0, 0 };
         check(tlasInstances_->Map(0, &no, &pInst), "DXR TLAS instances map");
@@ -544,8 +520,7 @@ public:
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlasIn = {};
         tlasIn.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        tlasIn.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
-                       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+        tlasIn.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         tlasIn.NumDescs = tlasInstanceCount_;
         tlasIn.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         tlasIn.InstanceDescs = tlasInstances_->GetGPUVirtualAddress();
@@ -553,8 +528,8 @@ public:
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlasInfo = {};
         dev5_->GetRaytracingAccelerationStructurePrebuildInfo(&tlasIn, &tlasInfo);
 
-        UINT64 scratchBytes = std::max<UINT64>(std::max(tlasInfo.ScratchDataSizeInBytes, tlasInfo.UpdateScratchDataSizeInBytes), 256);
-        tlasScratch_ = createUavBuffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON);
+        UINT64 scratchBytes = std::max<UINT64>(tlasInfo.ScratchDataSizeInBytes, 256);
+        auto tlasScratch_ = createUavBuffer(scratchBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         tlas_ = createUavBuffer(std::max<UINT64>(tlasInfo.ResultDataMaxSizeInBytes, 256), D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlasBuild = {};
@@ -604,13 +579,11 @@ public:
         if (!makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, rawLight_)) return false;
         if (!makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, lightHist_[0])) return false;
         if (!makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, lightHist_[1])) return false;
-        if (!makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, metaTex_)) return false;
         if (!makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, waterRefl_)) return false;
 
         // Direct-queue SRVs for PSComposite and PSWaterMain
         if (FAILED(dev->CreateShaderResourceView(lightHist_[0].Get(), nullptr, lightHistSrv_[0].ReleaseAndGetAddressOf()))) return false;
         if (FAILED(dev->CreateShaderResourceView(lightHist_[1].Get(), nullptr, lightHistSrv_[1].ReleaseAndGetAddressOf()))) return false;
-        if (FAILED(dev->CreateShaderResourceView(metaTex_.Get(), nullptr, metaSrv_.ReleaseAndGetAddressOf()))) return false;
         if (FAILED(dev->CreateShaderResourceView(waterRefl_.Get(), nullptr, waterReflSrv_.ReleaseAndGetAddressOf()))) return false;
 
         // Compute SRV/UAV descriptors in CPU staging heap
@@ -642,7 +615,6 @@ public:
         rawUavSlot_      = makeUav(rawLight_->native.Get(),     DXGI_FORMAT_R16G16B16A16_FLOAT);
         histUavSlot_[0]  = makeUav(lightHist_[0]->native.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
         histUavSlot_[1]  = makeUav(lightHist_[1]->native.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-        metaUavSlot_     = makeUav(metaTex_->native.Get(),      DXGI_FORMAT_R16G16B16A16_FLOAT);
         waterUavSlot_    = makeUav(waterRefl_->native.Get(),    DXGI_FORMAT_R16G16B16A16_FLOAT);
         texDescsOwned_ = true;
 
@@ -654,8 +626,9 @@ public:
 
     // Phase 1 (called on Direct Queue right after Main Opaque MRT):
     // Copies depth to rtDepthCopy, transitions shared RT outputs to COMMON, splits Direct list
-    // with a fence signal, and kicks DXR 1.1 RayTrace + WaterRefl + SVGF Denoise on Async Compute!
-    void kickAsyncRayTracing(Context* ctx, Texture* sceneDepth, const RtCBData& cbIn, int rtMode, bool forceReset) {
+    // with a fence signal, and kicks DXR 1.1 RayTrace + WaterRefl + tiled denoise on Async Compute!
+    void kickAsyncRayTracing(Context* ctx, Texture* sceneDepth, View* direct, View* ambient,
+                             const RtCBData& cbIn, int rtMode, bool forceReset) {
         if (!ready() || rtMode <= 0) return;
 
         if (rtMode != lastRtMode_ || forceReset) {
@@ -671,11 +644,12 @@ public:
 
         // Direct queue: copy depth buffer into non-depth R32F copy for Async Compute,
         // and transition shared textures back to COMMON before handing off to Compute.
+        direct->resource->barrier(D3D12_RESOURCE_STATE_COMMON);
+        ambient->resource->barrier(D3D12_RESOURCE_STATE_COMMON);
         ctx->CopyResource(depthCopy_[curDepth].Get(), sceneDepth);
         depthCopy_[curDepth]->barrier(D3D12_RESOURCE_STATE_COMMON);
         lightHist_[curHist]->barrier(D3D12_RESOURCE_STATE_COMMON);
         lightHist_[prevHist]->barrier(D3D12_RESOURCE_STATE_COMMON);
-        metaTex_->barrier(D3D12_RESOURCE_STATE_COMMON);
         waterRefl_->barrier(D3D12_RESOURCE_STATE_COMMON);
 
         // Submit Direct Phase 1 and signal rtStartVal; reset Direct list onto midAllocator for Sky+Clouds
@@ -694,7 +668,7 @@ public:
         cb.rtParams[0] = uint32_t(rtMode);
         cb.rtParams[1] = frameIndex_;
         cb.rtParams[2] = historyValid_ ? 0u : 1u;
-        cb.rtParams[3] = uint32_t(kReservoirCount);
+        cb.rtParams[3] = 0;
         std::memcpy(slot.cbCpu, &cb, sizeof(cb));
 
         check(slot.mainAlloc->Reset(), "DXR mainAlloc reset");
@@ -706,41 +680,41 @@ public:
         mainList_->SetComputeRootConstantBufferView(0, slot.cbUpload->GetGPUVirtualAddress());
         mainList_->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 
-        // Real per-frame TLAS update (exercises BVH update cache traffic like modern AAA engines)
-        {
-            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC upd = {};
-            upd.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-            upd.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
-                               D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-                               D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-            upd.Inputs.NumDescs = tlasInstanceCount_;
-            upd.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-            upd.Inputs.InstanceDescs = tlasInstances_->GetGPUVirtualAddress();
-            upd.SourceAccelerationStructureData = tlas_->GetGPUVirtualAddress();
-            upd.DestAccelerationStructureData = tlas_->GetGPUVirtualAddress();
-            upd.ScratchAccelerationStructureData = tlasScratch_->GetGPUVirtualAddress();
-            mainList_->BuildRaytracingAccelerationStructure(&upd, 0, nullptr);
-            D3D12_RESOURCE_BARRIER uav = {};
-            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            uav.UAV.pResource = tlas_.Get();
-            mainList_->ResourceBarrier(1, &uav);
-        }
+        // Instance transforms are immutable. Reuse the initial TLAS for all frames.
+        mainList_->SetComputeRootShaderResourceView(4, triangleNormals_->GetGPUVirtualAddress());
+
+        // Texture UAV writes require explicit transitions. Read-only textures
+        // promote from COMMON and decay at the compute submission boundary.
+        auto transition = [](Texture* tex, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = { tex->native.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
+            return b;
+        };
+        constexpr auto common = D3D12_RESOURCE_STATE_COMMON;
+        constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        D3D12_RESOURCE_BARRIER beginBar[] = {
+            transition(rawLight_.Get(), rawLight_->state, uav),
+            transition(waterRefl_.Get(), common, uav),
+            transition(lightHist_[curHist].Get(), common, uav)
+        };
+        mainList_->ResourceBarrier(3, beginBar);
 
         const UINT gx = (width_ + 7u) / 8u;
         const UINT gy = (height_ + 7u) / 8u;
         auto nullS = core_->srv.at(core_->nullSRV);
-        auto nullU = core_->srv.at(core_->nullUAV);
         D3D12_GPU_DESCRIPTOR_HANDLE heapGpu = slot.heap->GetGPUDescriptorHandleForHeapStart();
         UINT stride = core_->descriptorStride;
 
         // Pass A: CS_RtTraceScene (DXR 1.1 shadows + RTAO + 1-2 bounce GI) + CS_RtWaterRefl
         writeComputeTable(slot.heap.Get(), 0,
                           core_->srv.at(depthSrvSlot_[curDepth]), nullS, nullS, nullS,
-                          core_->srv.at(rawUavSlot_), core_->srv.at(waterUavSlot_),
-                          core_->srv.at(metaUavSlot_), reservoirUavCpu_);
+                          direct->handle(), ambient->handle(),
+                          core_->srv.at(rawUavSlot_), core_->srv.at(waterUavSlot_));
 
         mainList_->SetComputeRootDescriptorTable(2, { heapGpu.ptr + UINT64(0) * stride });
-        mainList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(4) * stride });
+        mainList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(6) * stride });
 
         mainList_->SetPipelineState(psoTrace_.Get());
         mainList_->Dispatch(gx, gy, 1);
@@ -748,41 +722,30 @@ public:
         mainList_->SetPipelineState(psoWater_.Get());
         mainList_->Dispatch(gx, gy, 1);
 
-        // Barrier: rawLight_ UAV -> NON_PIXEL_SHADER_RESOURCE, metaTex_ UAV barrier
-        D3D12_RESOURCE_BARRIER midBar[2] = {};
-        midBar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        midBar[0].Transition = { rawLight_->native.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
-        midBar[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        midBar[1].UAV.pResource = metaTex_->native.Get();
-        mainList_->ResourceBarrier(2, midBar);
+        auto midBar = transition(rawLight_.Get(), uav, read);
+        mainList_->ResourceBarrier(1, &midBar);
+        rawLight_->state = read;
 
-        // Pass B: CS_RtDenoise (Temporal + 5x5 A-Trous spatial + reservoir update)
+        // Pass B reads immutable inputs, writes only the next light history.
         writeComputeTable(slot.heap.Get(), 8,
                           core_->srv.at(depthSrvSlot_[curDepth]),
                           core_->srv.at(histSrvSlot_[prevHist]),
                           core_->srv.at(depthSrvSlot_[prevDepth]),
                           core_->srv.at(rawSrvSlot_),
-                          core_->srv.at(histUavSlot_[curHist]), nullU,
-                          core_->srv.at(metaUavSlot_), reservoirUavCpu_);
+                          direct->handle(), ambient->handle(),
+                          core_->srv.at(histUavSlot_[curHist]), core_->srv.at(waterUavSlot_));
 
         mainList_->SetComputeRootDescriptorTable(2, { heapGpu.ptr + UINT64(8) * stride });
-        mainList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(12) * stride });
+        mainList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(14) * stride });
         mainList_->SetPipelineState(psoDenoise_.Get());
         mainList_->Dispatch(gx, gy, 1);
 
         // Explicit UAV -> COMMON transitions before handing results back to Direct Queue
-        D3D12_RESOURCE_BARRIER endBar[3] = {};
-        endBar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        endBar[0].Transition = { lightHist_[curHist]->native.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON };
-        endBar[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        endBar[1].Transition = { metaTex_->native.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON };
-        endBar[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        endBar[2].Transition = { waterRefl_->native.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON };
-        mainList_->ResourceBarrier(3, endBar);
+        D3D12_RESOURCE_BARRIER endBar[] = {
+            transition(lightHist_[curHist].Get(), uav, common),
+            transition(waterRefl_.Get(), uav, common)
+        };
+        mainList_->ResourceBarrier(2, endBar);
 
         check(mainList_->Close(), "DXR mainList close");
 
@@ -793,39 +756,7 @@ public:
         pendingRtDoneFence_ = ++rtSerial_;
         check(computeQueue_->Signal(rtFence_.Get(), pendingRtDoneFence_), "DXR compute signal done");
 
-        // Optional Phase C (high / pathtraced): post-denoise Async Compute reservoir + probe overlap
-        // Runs on computeQueue right after rtDone, overlapping Bloom + HDR Present + ReShade!
-        UINT64 slotDoneFence = pendingRtDoneFence_;
-        if (rtMode >= 2) {
-            check(slot.overlapAlloc->Reset(), "DXR overlapAlloc reset");
-            check(overlapList_->Reset(slot.overlapAlloc.Get(), nullptr), "DXR overlapList reset");
-            overlapList_->SetDescriptorHeaps(1, heaps);
-            overlapList_->SetComputeRootSignature(rtRoot_.Get());
-            overlapList_->SetComputeRootConstantBufferView(0, slot.cbUpload->GetGPUVirtualAddress());
-            overlapList_->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
-
-            writeComputeTable(slot.heap.Get(), 16,
-                              nullS, nullS, nullS, nullS,
-                              nullU, nullU, nullU, reservoirUavCpu_);
-            overlapList_->SetComputeRootDescriptorTable(2, { heapGpu.ptr + UINT64(16) * stride });
-            overlapList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(20) * stride });
-            overlapList_->SetPipelineState(psoOverlap_.Get());
-            UINT groups = (rtMode >= 3) ? 4096u : 1536u;
-            overlapList_->Dispatch(groups, 1, 1);
-
-            D3D12_RESOURCE_BARRIER resUav = {};
-            resUav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            resUav.UAV.pResource = reservoirBuf_.Get();
-            overlapList_->ResourceBarrier(1, &resUav);
-
-            check(overlapList_->Close(), "DXR overlapList close");
-            ID3D12CommandList* oList[] = { overlapList_.Get() };
-            computeQueue_->ExecuteCommandLists(1, oList);
-            slotDoneFence = ++rtSerial_;
-            check(computeQueue_->Signal(rtFence_.Get(), slotDoneFence), "DXR overlap signal");
-        }
-
-        slot.fenceVal = slotDoneFence;
+        slot.fenceVal = pendingRtDoneFence_;
     }
 
     // Phase 2 (called on Direct Queue right after Sky + Clouds finishes):
@@ -837,12 +768,10 @@ public:
 
         // Reflect COMMON state handed back from Async Compute
         lightHist_[histWriteIdx_]->state = D3D12_RESOURCE_STATE_COMMON;
-        metaTex_->state = D3D12_RESOURCE_STATE_COMMON;
         waterRefl_->state = D3D12_RESOURCE_STATE_COMMON;
     }
 
     View* currentLightSrv() const { return lightHistSrv_[histWriteIdx_].Get(); }
-    View* currentMetaSrv()  const { return metaSrv_.Get(); }
     View* currentWaterSrv() const { return waterReflSrv_.Get(); }
 
     void endFrame() {

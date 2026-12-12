@@ -49,6 +49,7 @@
 
 using Microsoft::WRL::ComPtr;
 #include "ReferenceTest.h"
+#include "LakeWaves.h"
 #define INSPECTION_ZOOM_HOST
 #include "InspectionZoom.h"
 #include "HdrImageReplay.h"
@@ -521,6 +522,21 @@ struct SceneMRT
     float depth : SV_Target3;
 #endif
 };
+
+// Two spare FP16 MRT channels carry an octahedral normal (8+8 bits), CSM
+// visibility (6 bits) and a flag for wind-animated receivers. All integers
+// through 2048 are exact in half precision. Decode only with point loads.
+void SetRtSurface(inout SceneMRT o, float3 N, float visibility, bool animated)
+{
+    float2 oct = N.xy / max(dot(abs(N), 1.0.xxx), 1e-6);
+    if (N.z < 0.0)
+        oct = (1.0 - abs(oct.yx)) * float2(oct.x < 0 ? -1 : 1, oct.y < 0 ? -1 : 1);
+    uint2 q = uint2(saturate(oct * 0.5 + 0.5) * 255.0 + 0.5);
+    uint sh = uint(saturate(visibility) * 63.0 + 0.5);
+    float x = float(q.x + ((sh & 7u) << 8));
+    o.direct.a = animated ? -1.0 - x : x;
+    o.ambient.a = float(q.y + ((sh >> 3) << 8));
+}
 #ifdef BENCH_MOTION
 float2 BenchMotion(float3 currentWorld, float3 previousWorld)
 {
@@ -1030,9 +1046,10 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 
     float rough = lerp(lerp(0.72, 0.48, rockMask), 0.28, max(snowMask, shoreMask * 0.8));
     rough = lerp(rough,lerp(0.38,0.57,snowRelief),snowMask);
-    float specGGX = EvalGGXSpecular(detailN, V, g_SunDir.xyz, rough, 0.04) * sh;
+    float sun = g_ExtraParams.x > 1.5 ? 1.0 : sh;
+    float specGGX = EvalGGXSpecular(detailN, V, g_SunDir.xyz, rough, 0.04) * sun;
 
-    float3 direct = albedo * g_SunColorNits.rgb * (ndl * sh * 1.65) + g_SunColorNits.rgb * (specGGX * 0.72);
+    float3 direct = albedo * g_SunColorNits.rgb * (ndl * sun * 1.65) + g_SunColorNits.rgb * (specGGX * 0.72);
     float3 ambSky = lerp(g_HorizonNits.rgb * 0.045, g_ZenithNits.rgb * 0.145, saturate(detailN.y * 0.5 + 0.5)) * ao;
     float3 bounce = g_HorizonNits.rgb * (0.022 * saturate(-detailN.y * 0.5 + 0.5) * ao);
     float3 ambient = albedo * (ambSky + bounce + EvalShadowFill(detailN, sh, ndl, ao)) + EvalNightLights(wp, detailN, albedo);
@@ -1043,6 +1060,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,wp); o.depth=i.pos.z;
 #endif
+    if (g_ExtraParams.x > 1.5) SetRtSurface(o, N, sh, false);
     return o;
 }
 
@@ -1100,9 +1118,10 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
 
     float sh  = SampleShadowCSM(wp, N, i.pos.xy, 1.0);
     float ndl = saturate(dot(rockN, g_SunDir.xyz));
-    float specGGX = EvalGGXSpecular(rockN, V, g_SunDir.xyz, lerp(0.40, 0.76, mossMask), 0.04) * sh;
+    float sun = g_ExtraParams.x > 1.5 ? 1.0 : sh;
+    float specGGX = EvalGGXSpecular(rockN, V, g_SunDir.xyz, lerp(0.40, 0.76, mossMask), 0.04) * sun;
 
-    float3 direct  = albedo * g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * (specGGX * 0.72);
+    float3 direct  = albedo * g_SunColorNits.rgb * (ndl * sun * 1.62) + g_SunColorNits.rgb * (specGGX * 0.72);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, saturate(rockN.y * 0.5 + 0.5));
     float rockAO = lerp(0.55, 1.0, crev);
     float3 ambient = albedo * (ambSky * rockAO + EvalShadowFill(rockN, sh, ndl, rockAO)) + EvalNightLights(wp, rockN, albedo);
@@ -1113,6 +1132,7 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,wp); o.depth=i.pos.z;
 #endif
+    if (g_ExtraParams.x > 1.5) SetRtSurface(o, N, sh, false);
     return o;
 }
 
@@ -1274,6 +1294,7 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,i.prevWorld); o.depth=i.pos.z;
 #endif
+    if (g_ExtraParams.x > 1.5) SetRtSurface(o, faceN, sh, true);
     return o;
 }
 )HLSL";
@@ -1354,6 +1375,7 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,i.prevWorld); o.depth=i.pos.z;
 #endif
+    if (g_ExtraParams.x > 1.5) SetRtSurface(o, diffN, sh, true);
     return o;
 }
 
@@ -1935,30 +1957,51 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 nFine = g_TexRockNormal.Sample(g_AnisoWrap,wp.xz*1.65+float2(t*0.085,-t*0.054)).xyz*2.0-1.0;
     float3 wn = normalize(float3((n1.x+n2.x)*0.11+nFine.x*0.045,1.0,(n1.y+n2.y)*0.11+nFine.y*0.045));
 
+    bool tracedLake = g_ExtraParams.x > 1.5;
+    if (tracedLake) wn = LakeNormal(wp.xz, t, length(g_CamPos.xyz - wp));
     float3 reflDir = reflect(-V, wn);
     reflDir.y = abs(reflDir.y);
+    if (tracedLake) reflDir = LakeReflection(-V, wn);
     float fresnel = 0.035 + 0.965 * pow(1.0 - saturate(dot(V, wn)), 4.6);
 
     const int reflClouds = 20;
     const int reflLightSteps = 4;
-    float3 reflSky = EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps);
-    [branch] if (g_ExtraParams.x > 1.5)
+    float4 rtRefl = 0.0.xxxx;
+    if (tracedLake)
     {
-        float4 rtRefl = g_TexWaterRtRefl.SampleLevel(g_LinearClamp, screenUV, 0);
-        reflSky = lerp(reflSky, rtRefl.rgb, saturate(rtRefl.a));
+        rtRefl = g_TexWaterRtRefl.Load(int3(i.pos.xy, 0));
+        fresnel = 0.0204 + 0.9796 * pow(1.0 - saturate(dot(V, wn)), 5.0);
     }
+    // A fully covered mountain or tree reflection needs no cloud ray march.
+    float3 reflSky = rtRefl.rgb;
+    [branch] if (rtRefl.a < 1.0)
+        reflSky = lerp(EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps), rtRefl.rgb, rtRefl.a);
 
     float3 H = normalize(g_SunDir.xyz + V);
     float nh = saturate(dot(wn,H));
     // Broad reflection path plus small, intense ripples. Keep true shadowing.
     float spec = 0.18*pow(nh,65.0)+0.72*pow(nh,340.0)+0.40*pow(nh,760.0);
     float sh   = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, 1.0);
+    if (tracedLake)
+    {
+        // Mip-filtered capillary ripples break up the subpixel sun glitter.
+        float3 microN = normalize(wn + float3(nFine.x, 0.0, nFine.y) * 0.036);
+        float nhFine = saturate(dot(microN, H));
+        spec = (0.18 * pow(nh,65.0) + 0.72 * pow(nhFine,340.0) + 0.40 * pow(nhFine,760.0)) * (1.0 - rtRefl.a);
+    }
     float3 glint = g_SunColorNits.rgb * (spec * sh * ((g_SunDir.w > 1.5) ? 3.5 : 6.4));
 
     float shallow = exp(-waterThickness * 0.72);
     float3 deepCol    = (g_SunDir.w > 1.5) ? float3(0.3, 1.0, 2.2) : float3(2.0, 11.0, 19.0);
     float3 shallowCol = (g_SunDir.w > 1.5) ? float3(1.0, 2.8, 3.4) : float3(10.0, 44.0, 44.0);
     float3 waterBody  = lerp(deepCol, shallowCol, shallow);
+    if (tracedLake)
+    {
+        // Convert view-space Z thickness to distance along the camera ray.
+        float path = waterThickness * length(g_CamPos.xyz - wp) / max(myDepth, 0.01);
+        float3 transmission = exp(-path * float3(1.12, 0.47, 0.31));
+        waterBody = lerp(deepCol, shallowCol, transmission);
+    }
 
     float foamWave = sin(waterThickness * 14.0 - t * 3.0 + (n1.x + n2.y) * 3.5) * 0.5 + 0.5;
     float foamMask = smoothstep(0.42, 0.04, waterThickness) * (0.45 + 0.55 * foamWave);
@@ -2056,6 +2099,7 @@ SceneMRT PSFlowerMain(FlowerPSIn i)
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(i.wp,i.prevWorld); o.depth=i.pos.z;
 #endif
+    if (g_ExtraParams.x > 1.5) SetRtSurface(o, N, sh, true);
     return o;
 }
 )HLSL";
@@ -2088,7 +2132,7 @@ Texture2D<float4> g_PostTex1 : register(t1);
 Texture2D<float>  g_DepthTex   : register(t2);
 Texture2D<float4> g_PostTex2   : register(t3);
 Texture2D<float4> g_RtLightTex : register(t4);
-Texture2D<float4> g_RtMetaTex  : register(t5);
+
 
 SamplerState g_LinearClamp : register(s1);
 
@@ -2258,12 +2302,16 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     float3 colNits;
     [branch] if (g_ExtraParams.x > 1.5)
     {
-        float4 rtLight = g_RtLightTex.SampleLevel(g_LinearClamp, i.uv, 0);
-        float  rtAoRaw = saturate(g_RtMetaTex.SampleLevel(g_LinearClamp, i.uv, 0).a);
-        float  rtAo    = g_SunDir.w > 1.5 ? pow(rtAoRaw, 1.45) : lerp(0.08, 1.0, pow(rtAoRaw, 1.20));
-        float  rtSun   = saturate(rtLight.a);
-        float3 rtIndirect = ambient * (rtLight.rgb * 1.15);
-        colNits = direct * (rtSun * 1.5) + ambient * (rtAo * 1.08) + rtIndirect;
+        int3 pixel = int3(i.pos.xy, 0);
+        float4 rtLight = g_RtLightTex.Load(pixel);
+        float a = g_PostTex0.Load(pixel).a;
+        float b = g_PostTex1.Load(pixel).a;
+        // The animated foliage pass already includes shadowing from moving
+        // blades and leaves. Static receivers keep contact from those casters
+        // without multiplying two estimates of the same sun occlusion.
+        float csm = (floor(max(a, 0.0) / 256.0) + 8.0 * floor(b / 256.0)) / 63.0;
+        float sun = a < 0.0 ? 1.0 : min(csm, saturate(rtLight.a));
+        colNits = direct * (sun * 1.5) + ambient * rtLight.rgb;
     }
     else
     {
@@ -4412,7 +4460,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + kLakeHlsl + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
@@ -5001,8 +5049,8 @@ static int RunBenchmark(int argc, char **argv)
     if (rtEngine.init(device->core))
     {
         rtEngine.buildSceneAS(
-            vbTer.Get(), static_cast<UINT>(terV.size()), sizeof(TerrainVertex), ibTer.Get(), static_cast<UINT>(terI.size()),
-            vbBld.Get(), static_cast<UINT>(bldV.size()), sizeof(BoulderVertex), ibBld.Get(), static_cast<UINT>(bldI.size()), inst.boulders,
+            vbTer.Get(), terV, ibTer.Get(), terI,
+            vbBld.Get(), bldV, ibBld.Get(), bldI, inst.boulders,
             vbBH.Get(),  bhV, sizeof(TreeVertex), bhI, inst.broadHero,
             vbBF.Get(),  bfV, sizeof(TreeVertex), bfI, inst.broadFar);
         winState.rtSupported = true;
@@ -5290,6 +5338,10 @@ static int RunBenchmark(int argc, char **argv)
     double animTimeSec = 0.0,prevAnimTimeSec=0.0;
     bool inspectionWasActive=false;
     Mat4 prevViewProjNoJit = {};
+#ifdef BENCH_NATIVE_D3D12
+    Mat4 prevViewProjJit = {};
+    int lastRtMode = -1;
+#endif
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
     bool lastBalloons = winState.enableBalloons;
     bool lastArtifactStress = winState.enableArtifactStress;
@@ -5641,6 +5693,13 @@ static int RunBenchmark(int argc, char **argv)
             else if(cfg.fixedSceneStep)animTimeSec += frameCount?benchDt:0.0;
             else animTimeSec += realDt;
         }
+#ifdef BENCH_NATIVE_D3D12
+        const int activeRtMode = (rtEngine.ready() && !cfg.referenceTest && !winState.patterns) ? winState.rtMode : 0;
+        if (activeRtMode != lastRtMode) {
+            lastRtMode = activeRtMode;
+            resetTaaHistory = true;
+        }
+#endif
         if (lastTaaEnabled != winState.enableTaa)
         {
             resetTaaHistory = true;
@@ -5757,7 +5816,7 @@ static int RunBenchmark(int argc, char **argv)
         fcb.jitterParams[3] = sunScreenVis;
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
 #ifdef BENCH_NATIVE_D3D12
-        const bool rtActive = (winState.rtMode > 0) && rtEngine.ready() && !refAccumulating && !winState.patterns;
+        const bool rtActive = activeRtMode > 0;
         gpuProfiler.SetRtActive(rtActive);
 #else
         const bool rtActive = false;
@@ -6050,7 +6109,7 @@ static int RunBenchmark(int argc, char **argv)
         {
             bench12::RtCBData rtCb = {};
             std::memcpy(rtCb.invViewProj, &fcb.invViewProj, sizeof(rtCb.invViewProj));
-            std::memcpy(rtCb.prevViewProjNoJit, &fcb.prevViewProjNoJit, sizeof(rtCb.prevViewProjNoJit));
+            std::memcpy(rtCb.prevViewProjJit, &prevViewProjJit, sizeof(rtCb.prevViewProjJit));
             std::memcpy(rtCb.camPos, fcb.camPos, sizeof(rtCb.camPos));
             std::memcpy(rtCb.sunDir, fcb.sunDir, sizeof(rtCb.sunDir));
             rtCb.sunColorNits[0] = fcb.sunColorNits[0]; rtCb.sunColorNits[1] = fcb.sunColorNits[1];
@@ -6062,7 +6121,8 @@ static int RunBenchmark(int argc, char **argv)
 
             context->OMSetRenderTargets(0, nullptr, nullptr);
             gpuProfiler.CloseMarkerBeforeSplit();
-            rtEngine.kickAsyncRayTracing(context.Get(), depthTex.Get(), rtCb, winState.rtMode, resetTaaHistory);
+            rtEngine.kickAsyncRayTracing(context.Get(), depthTex.Get(), directSrv.Get(), ambientSrv.Get(),
+                                         rtCb, winState.rtMode, resetTaaHistory);
 
             // Render Sky Dome + Volumetric Clouds on Direct Queue CONCURRENTLY with Async Compute DXR!
             ID3D11RenderTargetView *skyOut[3] = { sceneRtv.Get(), motionRtv.Get(), slDepthRtv.Get() };
@@ -6081,14 +6141,14 @@ static int RunBenchmark(int argc, char **argv)
             context->VSSetShader(vsFs.Get(), nullptr, 0);
             ID3D11RenderTargetView *scOut[1] = { sceneRtv.Get() };
             context->OMSetRenderTargets(1, scOut, nullptr);
-            ID3D11ShaderResourceView *compIn[6] = {
+            ID3D11ShaderResourceView *compIn[5] = {
                 directSrv.Get(), ambientSrv.Get(), depthSrv.Get(), nullptr,
-                rtEngine.currentLightSrv(), rtEngine.currentMetaSrv()
+                rtEngine.currentLightSrv()
             };
-            context->PSSetShaderResources(0, 6, compIn);
+            context->PSSetShaderResources(0, 5, compIn);
             context->PSSetShader(psComp.Get(), nullptr, 0);
             context->Draw(3, 0);
-            context->PSSetShaderResources(0, 6, nullSrvs);
+            context->PSSetShaderResources(0, 5, nullSrvs);
             gpuProfiler.EndPass(context.Get(), SceneGpuProfiler::Composite);
             gpuProfiler.EndPass(context.Get(), SceneGpuProfiler::Sky);
 
@@ -6509,6 +6569,7 @@ static int RunBenchmark(int argc, char **argv)
         resetTaaHistory = false;
         taaWriteIdx = 1 - taaWriteIdx;
 #ifdef BENCH_NATIVE_D3D12
+        prevViewProjJit = vpJit;
         if (rtActive) rtEngine.endFrame();
 #endif
         ++frameCount;
