@@ -10,7 +10,6 @@
 #include "RtTraceSceneDXIL.h"
 #include "RtWaterReflDXIL.h"
 #include "RtDenoiseDXIL.h"
-
 #endif
 
 namespace bench12 {
@@ -28,6 +27,55 @@ struct alignas(16) RtCBData {
 };
 
 static_assert(sizeof(RtCBData) == 240, "Match RtCB in RtShaders.hlsl");
+
+inline ComPtr<ID3D12RootSignature> createRtRoot(ID3D12Device* device) {
+    ComPtr<ID3D12RootSignature> root;
+    // Shared Compute Root Signature:
+    // [0] Root CBV (b0), [1] Root SRV TLAS (t0), [2] SRV Table (t1..t6), [3] UAV Table (u0..u1), [4] packed normals (t7)
+    D3D12_DESCRIPTOR_RANGE srvRange = {};
+    srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    srvRange.NumDescriptors = 6;
+    srvRange.BaseShaderRegister = 1;
+    srvRange.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_DESCRIPTOR_RANGE uavRange = {};
+    uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    uavRange.NumDescriptors = 2;
+    uavRange.BaseShaderRegister = 0;
+    uavRange.OffsetInDescriptorsFromTableStart = 0;
+
+    D3D12_ROOT_PARAMETER params[5] = {};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[0].Descriptor = { 0, 0 };
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[1].Descriptor = { 0, 0 };
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[2].DescriptorTable = { 1, &srvRange };
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[3].DescriptorTable = { 1, &uavRange };
+    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[4].Descriptor = { 7, 0 };
+    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsDesc = {};
+    rsDesc.NumParameters = 5;
+    rsDesc.pParameters = params;
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
+    if (FAILED(hr) && errBlob) std::fprintf(stderr, "[DXR] RootSig: %s\n", (char*)errBlob->GetBufferPointer());
+    check(hr, "DXR root signature serialize");
+    check(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&root)), "DXR root signature");
+
+    return root;
+}
 
 class RayTracingEngine {
     struct AsyncFrameSlot {
@@ -361,49 +409,7 @@ public:
         check(dev5_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, slots_[0].mainAlloc.Get(), nullptr, IID_PPV_ARGS(&mainList_)), "DXR main list");
         check(mainList_->Close(), "DXR main list close");
 
-        // Shared Compute Root Signature:
-        // [0] Root CBV (b0), [1] Root SRV TLAS (t0), [2] SRV Table (t1..t6), [3] UAV Table (u0..u1), [4] packed normals (t7)
-        D3D12_DESCRIPTOR_RANGE srvRange = {};
-        srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        srvRange.NumDescriptors = 6;
-        srvRange.BaseShaderRegister = 1;
-        srvRange.OffsetInDescriptorsFromTableStart = 0;
-
-        D3D12_DESCRIPTOR_RANGE uavRange = {};
-        uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        uavRange.NumDescriptors = 2;
-        uavRange.BaseShaderRegister = 0;
-        uavRange.OffsetInDescriptorsFromTableStart = 0;
-
-        D3D12_ROOT_PARAMETER params[5] = {};
-        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        params[0].Descriptor = { 0, 0 };
-        params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        params[1].Descriptor = { 0, 0 };
-        params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[2].DescriptorTable = { 1, &srvRange };
-        params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-        params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[3].DescriptorTable = { 1, &uavRange };
-        params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        params[4].Descriptor = { 7, 0 };
-        params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-        D3D12_ROOT_SIGNATURE_DESC rsDesc = {};
-        rsDesc.NumParameters = 5;
-        rsDesc.pParameters = params;
-        ComPtr<ID3DBlob> sigBlob, errBlob;
-        HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
-        if (FAILED(hr) && errBlob) std::fprintf(stderr, "[DXR] RootSig: %s\n", (char*)errBlob->GetBufferPointer());
-        check(hr, "DXR root signature serialize");
-        check(dev5_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rtRoot_)), "DXR root signature");
+        rtRoot_ = createRtRoot(dev5_.Get());
 
         auto makePso = [&](const unsigned char* bc, size_t sz, ComPtr<ID3D12PipelineState>& out, const char* label) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -511,30 +517,30 @@ public:
 
         tlasInstanceCount_ = static_cast<UINT>(descs.size());
         UINT64 instBytes = UINT64(descs.size()) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
-        auto tlasInstances_ = core_->resource(D3D12_HEAP_TYPE_UPLOAD, bufferDesc(align(instBytes, 256)), D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto instances = core_->resource(D3D12_HEAP_TYPE_UPLOAD, bufferDesc(align(instBytes, 256)), D3D12_RESOURCE_STATE_GENERIC_READ);
         void* pInst = nullptr;
         D3D12_RANGE no = { 0, 0 };
-        check(tlasInstances_->Map(0, &no, &pInst), "DXR TLAS instances map");
+        check(instances->Map(0, &no, &pInst), "DXR TLAS instances map");
         std::memcpy(pInst, descs.data(), size_t(instBytes));
-        tlasInstances_->Unmap(0, nullptr);
+        instances->Unmap(0, nullptr);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlasIn = {};
         tlasIn.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
         tlasIn.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         tlasIn.NumDescs = tlasInstanceCount_;
         tlasIn.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        tlasIn.InstanceDescs = tlasInstances_->GetGPUVirtualAddress();
+        tlasIn.InstanceDescs = instances->GetGPUVirtualAddress();
 
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlasInfo = {};
         dev5_->GetRaytracingAccelerationStructurePrebuildInfo(&tlasIn, &tlasInfo);
 
         UINT64 scratchBytes = std::max<UINT64>(tlasInfo.ScratchDataSizeInBytes, 256);
-        auto tlasScratch_ = createUavBuffer(scratchBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        auto scratchTlas = createUavBuffer(scratchBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         tlas_ = createUavBuffer(std::max<UINT64>(tlasInfo.ResultDataMaxSizeInBytes, 256), D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlasBuild = {};
         tlasBuild.Inputs = tlasIn;
-        tlasBuild.ScratchAccelerationStructureData = tlasScratch_->GetGPUVirtualAddress();
+        tlasBuild.ScratchAccelerationStructureData = scratchTlas->GetGPUVirtualAddress();
         tlasBuild.DestAccelerationStructureData = tlas_->GetGPUVirtualAddress();
         cl4->BuildRaytracingAccelerationStructure(&tlasBuild, 0, nullptr);
 

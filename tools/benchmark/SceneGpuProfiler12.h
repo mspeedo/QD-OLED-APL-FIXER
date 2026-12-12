@@ -11,13 +11,14 @@ private:
     ComPtr<ID3D12Resource> readback;
     std::shared_ptr<Core> core;
     UINT64 frequency=0;unsigned generation=0,active=UINT_MAX,next=0;
-    bool enabled=false,failed=false,markers=false,rangeOpen=false,rtActive=false;
+    bool enabled=false,failed=false,markers=false,rangeOpen=false;
+    int rtMode=0;
     std::array<double,Count> sums{};double total=0;unsigned samples=0,frames=0,drops=0;
     ULONGLONG last=0;
     static constexpr const char* names[Count]={"Near shadow","Far shadow","Terrain + rock","Trees","Grass","Flowers","GTAO + blur","Composite","Sky + clouds","Water","TAA / copy","Bloom","HDR output","L2 flush"};
     const char* displayName(UINT i)const{
-        if(rtActive&&i==AO)return "DXR RT + Sky";
-        if(rtActive&&i==Sky)return "Sky (overlapped)";
+        if(rtMode&&i==AO)return rtMode==1?"DXR Med + Sky":rtMode==2?"DXR High + Sky":"DXR PT + Sky";
+        if(rtMode&&i==Sky)return "Sky (overlapped)";
         return names[i];
     }
     void clear(){sums.fill(0);total=0;samples=frames=drops=0;}
@@ -37,7 +38,11 @@ private:
     }
     void marker(const char* label){core->ensure();core->list->BeginEvent(1,label,UINT(std::strlen(label)));rangeOpen=true;}
 public:
-    void SetRtActive(bool on){rtActive=on;}
+    void SetRtMode(int mode){
+        if(mode==rtMode)return;
+        // Never attribute samples from a previous workload to the new preset.
+        rtMode=mode; ++generation; clear(); last=GetTickCount64();
+    }
     void CloseMarkerBeforeSplit(){if(markers&&rangeOpen){core->list->EndEvent();rangeOpen=false;}}
     void SetEnabled(bool on,Device* device){
         if(!core){core=device->core;wchar_t v[8]={};markers=GetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",v,8)>0&&v[0]==L'1';}

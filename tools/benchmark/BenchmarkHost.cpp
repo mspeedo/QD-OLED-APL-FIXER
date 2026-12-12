@@ -57,6 +57,9 @@ using Microsoft::WRL::ComPtr;
 #ifdef BENCH_NATIVE_D3D12
 #include "NativeD3D12.h"
 #include "NativeD3D12RT.h"
+#ifdef BENCH_DXR
+#include "RtSelfTest.h"
+#endif
 #include "SceneGpuProfiler12.h"
 // The original scene description is shared; native objects and command
 // submission are implemented exclusively by the D3D12 backend.
@@ -2133,7 +2136,6 @@ Texture2D<float>  g_DepthTex   : register(t2);
 Texture2D<float4> g_PostTex2   : register(t3);
 Texture2D<float4> g_RtLightTex : register(t4);
 
-
 SamplerState g_LinearClamp : register(s1);
 
 struct FullscreenPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -2290,22 +2292,24 @@ float2 PSAoBlur(FullscreenPSIn i) : SV_Target
 
 float4 PSComposite(FullscreenPSIn i) : SV_Target
 {
-    float d0 = g_DepthTex.SampleLevel(g_LinearClamp, i.uv, 0).r;
+    int3 pixel = int3(i.pos.xy, 0);
+    float d0 = g_DepthTex.Load(pixel);
     if (d0 >= 0.99995)
     {
         if (g_ExtraParams.x > 1.5) discard;
         return float4(0.0, 0.0, 0.0, 1.0);
     }
 
-    float3 direct  = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-    float3 ambient = g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
+    float4 sunBuffer = g_PostTex0.Load(pixel);
+    float4 skyBuffer = g_PostTex1.Load(pixel);
+    float3 direct = sunBuffer.rgb;
+    float3 ambient = skyBuffer.rgb;
     float3 colNits;
     [branch] if (g_ExtraParams.x > 1.5)
     {
-        int3 pixel = int3(i.pos.xy, 0);
         float4 rtLight = g_RtLightTex.Load(pixel);
-        float a = g_PostTex0.Load(pixel).a;
-        float b = g_PostTex1.Load(pixel).a;
+        float a = sunBuffer.a;
+        float b = skyBuffer.a;
         // The animated foliage pass already includes shadowing from moving
         // blades and leaves. Static receivers keep contact from those casters
         // without multiplying two estimates of the same sun occlusion.
@@ -4452,6 +4456,9 @@ static int RunBenchmark(int argc, char **argv)
     if (TryRunHdrReplay(replayResult)) return replayResult;
 #else
     for(int i=1;i<argc;++i) {
+#ifdef BENCH_DXR
+        if(std::strcmp(argv[i],"--check-rt-filter")==0)return bench12::TestRtFilter();
+#endif
         if(std::strcmp(argv[i],"--check-native12")==0)return bench12::SelfTest();
         if(std::strcmp(argv[i],"--image")==0||std::strcmp(argv[i],"--image-folder")==0||std::strcmp(argv[i],"--check-replay")==0){
             std::fprintf(stderr,"Native D3D12 scene preview: image replay remains available in BenchmarkHost11.exe.\n");return 70;
@@ -5817,7 +5824,7 @@ static int RunBenchmark(int argc, char **argv)
         fcb.sunScreen[0] = sunU; fcb.sunScreen[1] = sunV; fcb.sunScreen[2] = zn; fcb.sunScreen[3] = zf;
 #ifdef BENCH_NATIVE_D3D12
         const bool rtActive = activeRtMode > 0;
-        gpuProfiler.SetRtActive(rtActive);
+        gpuProfiler.SetRtMode(activeRtMode);
 #else
         const bool rtActive = false;
 #endif

@@ -1,7 +1,7 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time native-DPI D3D11 or native D3D12 rasterized 3D HDR Alpine Valley landscape:
+Renders a real-time native-DPI D3D11 or native D3D12 hybrid 3D HDR Alpine Valley landscape:
   - BenchmarkHost12.exe: native D3D12 with optional NVIDIA Streamline DLSS and Frame Generation (see setup below)
   - BenchmarkHost.exe / BenchmarkHost11.exe: legacy D3D11 renderer
   - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
@@ -28,6 +28,44 @@ Renders a real-time native-DPI D3D11 or native D3D12 rasterized 3D HDR Alpine Va
   - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
   - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
     Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
+
+D3D12 hybrid ray tracing
+------------------------
+Run install_streamline.bat once for DLSS and Frame Generation. Try
+
+  run_dlss_fg_rt.bat high quality 2 0 static 3440 1440 1300 daylight pq
+  run_dlss_fg_rt.bat high quality 2 0 pan 3440 1440 1300 daylight pq
+
+For native resolution without Streamline use
+  BenchmarkHost12.exe --mode pq --rt high --camera static --lighting daylight --fps 0
+
+X cycles Off / Medium / High / PT. DXR 1.1 and Shader Model 6.5 are
+required for RT. Check the title for the active preset or raster fallback.
+The presets use 1 / 2 / 4 diffuse rays per receiver and the same number
+of sun rays on static receivers. High adds secondary visibility rays and a
+second lake sample. PT adds a second diffuse bounce to the hybrid renderer.
+Primary visibility is rasterized in every preset.
+
+The scene uses mesh normals at secondary hits, a slope-aware material
+approximation, and one wave field for the lake, reflected sky and geometry.
+Grass and flowers cast shadow-map shadows. Wind-driven vegetation uses
+animated shadow maps for direct lighting. Trees in the acceleration
+structure retain their rest pose for indirect rays and reflections.
+The static acceleration structure is reused. Async compute overlaps the
+sky pass and finishes before compositing. No synthetic probe dispatch
+runs during ReShade. The optional --flush-l2 stress test remains separate.
+
+Use G to inspect pre-ReShade GPU time. The combined DXR and sky interval
+includes queue synchronization. Use ReShade timing for the effect itself.
+Compare shader off / on / off on the same host build, preset and camera.
+Keep --fps 0 for throughput. For a reproducible pan add --fixed-scene-step
+to the executable command (120 simulation steps/s when uncapped). Compare
+matching frame indices after warm-up. Generated FPS includes interpolated
+frames and cannot be used as the render frame time. Changing RT presets
+resets temporal history and the scene profiler sample window.
+
+--check-rt-filter runs a small WARP readback test without an RTX GPU.
+--reference-test uses rasterization throughout for a consistent SSAA source.
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:

@@ -23,6 +23,8 @@ if not "%~6"=="" set "WIDTH=%~6"
 if not "%~7"=="" set "HEIGHT=%~7"
 if not "%~8"=="" set "PEAK=%~8"
 if not "%~9"=="" set "LIGHTING=%~9"
+shift
+if not "%~9"=="" set "MODE=%~9"
 if not exist "BenchmarkHost12.exe" (
     echo [ERROR] BenchmarkHost12.exe missing. Extract the complete benchmark ZIP.
     pause
