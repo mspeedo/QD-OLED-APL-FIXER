@@ -506,8 +506,18 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         return;
     }
     float3 baseRefl;
+    float cone=.009;
     [branch] if(glass) baseRefl=reflect(rayDir,paneNormal);
-    else baseRefl=LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t,-rayDir,g_RtDims.w));
+    else {
+        float2 roughness;
+        float3 n=LakeSurface(wp.xz,g_CamPos.w,t,-rayDir,g_RtDims.w,roughness);
+        baseRefl=LakeReflection(rayDir,n);
+        // Spread the same two samples slightly as unresolved slope
+        // variance increases. Stay above the plane without clamping
+        // individual rays onto a common horizon direction.
+        float unresolved=max(dot(roughness,roughness)-.0375,0.0);
+        cone=min(.009+.30*sqrt(unresolved),.70*baseRefl.y);
+    }
 
     uint reflRays = glass ? 1u : 2u;
     uint rng = WangHash((tid.x * 48611u) ^ (tid.y * 9721u) ^ (g_RtParams.y * 7919u) ^ 0x517CC1B7u);
@@ -519,8 +529,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     for (uint r = 0u; r < reflRays; ++r)
     {
         float2 u = RaySample(WangHash(tid.x + tid.y * w + 1729u), g_RtParams.y, r, reflRays);
-        float3 rDir = reflRays > 1u ? SampleConeDirection(baseRefl, 0.009, u.x, u.y) : baseRefl;
-        if(!glass) { rDir.y = max(rDir.y, 0.006); rDir=normalize(rDir); }
+        float3 rDir = reflRays > 1u ? SampleConeDirection(baseRefl, cone, u.x, u.y) : baseRefl;
 
         RayDesc ray;
         ray.Origin    = wp + (glass ? paneNormal*.003 : float3(0.0, 0.015, 0.0));

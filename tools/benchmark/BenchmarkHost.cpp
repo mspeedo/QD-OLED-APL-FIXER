@@ -2689,7 +2689,9 @@ float3 LakeSunGlints(float2 sceneUV)
 
     // Anisotropic GGX in the tangent frame of the actual wave. The same
     // normal directs the sky and traced reflections. No extra slope gain.
-    float3 T=normalize(float3(N.y,-N.x,0));
+    float2 windAxis=LakeWindAxis();
+    float3 windDir=float3(windAxis.x,0,windAxis.y);
+    float3 T=normalize(windDir-N*dot(windDir,N));
     float3 B=cross(N,T);
     float3 H=normalize(V+L);
     float2 h=float2(dot(H,T),dot(H,B))/roughness;

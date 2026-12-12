@@ -49,6 +49,12 @@ float2 LakeRippleSlope(float2 p)
     return 70*float2(dot(w4,gx)+dot(dw,x),dot(w4,gz)+dot(dw,z));
 }
 
+// A shared wind axis, with individual bands deviating slightly around it.
+// The wave crests run predominantly across the lake, not in a crossed grid.
+float2 LakeWindAxis()
+{
+    return float2(.28,.96);
+}
 float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
                    out float2 roughness)
 {
@@ -58,27 +64,34 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     float2 swell=sin(float2(dot(p,float2(.28,.11)),dot(p,float2(-.07,.42)))-t*float2(1.71,2.04));
     float wind=.74+.26*sin(dot(p,float2(.20,-.35))-t*.69+swell.x);
     p+=swell*.13;
-    float2 u0=float2(dot(p,float2(.22,.07)),dot(p,float2(-.04,.29)));
-    float2 u1=float2(dot(p,float2(.56,-.15)),dot(p,float2(.09,.38)));
-    float4 lowFilter=LakeWaveFilter(float4(1.32,-.24,3.36,.54),float4(.42,1.74,-.90,2.28),V,range,invHeight);
+    // Each band's first axis is approximately wind-aligned and its
+    // second axis is stretched along the crests. Different rotations,
+    // scales and phases keep the pattern irregular.
+    float2 a0=float2(.0784,.2688), b0=float2(.1248,-.0364);
+    float2 a1=float2(.055,.547),   b1=float2(.229,-.023);
+    float2 u0=float2(dot(p,a0),dot(p,b0));
+    float2 u1=float2(dot(p,a1),dot(p,b1));
+    float4 lowFilter=LakeWaveFilter(6*float4(a0.x,b0.x,a1.x,b1.x),6*float4(a0.y,b0.y,a1.y,b1.y),V,range,invHeight);
     float2 lowResolved=lowFilter.xz*lowFilter.yw;
-    float2 g0=LakeRippleSlope(u0-t*float2(.21,.12));
-    float2 g1=LakeRippleSlope(u1-t*float2(.51,-.17)+31.7);
+    float2 g0=LakeRippleSlope(u0-t*float2(.21,.025));
+    float2 g1=LakeRippleSlope(u1-t*float2(.51,-.035)+31.7);
     // Transform the noise gradients back to world-space slopes.
-    float2 tilt=wind*(lowResolved.x*.100*float2(.22*g0.x-.04*g0.y,.07*g0.x+.29*g0.y)
-                     +lowResolved.y*.050*float2(.56*g1.x+.09*g1.y,-.15*g1.x+.38*g1.y));
+    float2 tilt=wind*(lowResolved.x*.100*(a0*g0.x+b0*g0.y)
+                     +lowResolved.y*.050*(a1*g1.x+b1*g1.y));
 
     // Stretch the short ripples along the crests and advect them with
     // the swell. Filter both axes of each band at the projected footprint.
     float2 q=p-.68*tilt;
-    float4 band=LakeWaveFilter(float4(9.6,-.9,22.0,2.6),float4(1.8,4.8,-6.5,8.8),V,range,invHeight);
+    float2 a2=float2(.64,1.50), b2=float2(.72,-.31);
+    float2 a3=float2(.60,3.78), b3=float2(1.48,-.235);
+    float4 band=LakeWaveFilter(6*float4(a2.x,b2.x,a3.x,b3.x),6*float4(a2.y,b2.y,a3.y,b3.y),V,range,invHeight);
     float2 resolved=band.xz*band.yw;
-    float2 u=float2(dot(q,float2(1.60,.30)),dot(q,float2(-.15,.80)));
-    float2 v=float2(dot(q,float2(3.67,-1.08)),dot(q,float2(.43,1.47)));
-    float2 r=LakeRippleSlope(u-t*float2(1.48,.21));
-    float2 s=LakeRippleSlope(v-t*float2(2.42,-.39)+17.5);
-    tilt+=wind*resolved.x*.0105*float2(1.60*r.x-.15*r.y,.30*r.x+.80*r.y);
-    tilt+=wind*resolved.y*.0035*float2(3.67*s.x+.43*s.y,-1.08*s.x+1.47*s.y);
+    float2 u=float2(dot(q,a2),dot(q,b2));
+    float2 v=float2(dot(q,a3),dot(q,b3));
+    float2 r=LakeRippleSlope(u-t*float2(1.48,.12));
+    float2 s=LakeRippleSlope(v-t*float2(2.42,-.18)+17.5);
+    tilt+=wind*resolved.x*.0105*(a2*r.x+b2*r.y);
+    tilt+=wind*resolved.y*.0035*(a3*s.x+b3*s.y);
 
     // Transfer the filtered-out slope energy into anisotropic roughness
     // instead of losing it as the footprint grows. The near-field base
@@ -98,9 +111,15 @@ float3 LakeNormal(float2 p,float t,float range,float3 V,float invHeight)
 float3 LakeReflection(float3 incident, float3 normal)
 {
     float3 r = reflect(incident, normal);
-    // Do not fold below-horizon directions back onto the sky: the fold
-    // creates mirrored bands and sharp changes in distant reflections.
-    r.y = max(r.y, 0.006);
+    // Avoid a hard horizon clamp: it maps a whole range of differently
+    // tilted facets to the same grazing ray, producing dark reflection
+    // bands. Compress downward deviations smoothly relative to the flat
+    // surface reflection, keeping the near-normal response unchanged.
+    float flatY=max(-incident.y,1e-4);
+    float down=max(flatY-r.y,0.0);
+    float limit=.82*flatY;
+    float ratio=down/limit;
+    r.y+=down*(1-rsqrt(1+ratio*ratio));
     return normalize(r);
 }
 )
