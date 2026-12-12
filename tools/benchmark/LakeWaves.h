@@ -17,14 +17,44 @@ float4 LakeWaveFilter(float4 kx,float4 kz,float3 V,float range,float invHeight)
     float4 lateral=(kx*across.x+kz*across.y)*width;
     return exp2(-.075*(axial*axial+lateral*lateral));
 }
+// Analytic slope of a smooth noise height field. Each triangular cell
+// contributes three overlapping, randomly oriented wavelets. The gradients
+// and their derivatives fade to zero at the support boundaries.
+float2 LakeRippleSlope(float2 p)
+{
+    float2 cell=floor(p+.3660254*(p.x+p.y));
+    float2 a=p-cell+.21132487*(cell.x+cell.y);
+    float2 corner=a.x>a.y ? float2(1,0) : float2(0,1);
+    float2 b=a-corner+.21132487;
+    float2 c=a-.57735027;
+    float3 x=float3(a.x,b.x,c.x);
+    float3 z=float3(a.y,b.y,c.y);
+
+    // Hash signed lattice coordinates identically in FXC and DXC.
+    uint3 ix=asuint(int3(cell.x+float3(0,corner.x,1)));
+    uint3 iz=asuint(int3(cell.y+float3(0,corner.y,1)));
+    uint3 bits=ix*0x8da6b343u+iz*0xd8163841u+0xcb1ab31fu;
+    bits^=bits>>16;
+    bits*=0x7feb352du;
+    bits^=bits>>15;
+    float3 gx=float3(bits&65535u)-32767.5;
+    float3 gz=float3(bits>>16)-32767.5;
+    float3 invLen=rsqrt(gx*gx+gz*gz);
+    gx*=invLen;
+    gz*=invLen;
+    float3 w=max(0.0,.5-x*x-z*z);
+    float3 w3=w*w*w;
+    float3 w4=w3*w;
+    float3 dw=-8*w3*(gx*x+gz*z);
+    return 70*float2(dot(w4,gx)+dot(dw,x),dot(w4,gz)+dot(dw,z));
+}
+
 float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
-                   out float4 wave,out float4 resolved)
+                   out float2 roughness)
 {
     float4 frequency = float4(1.37, 2.58, 5.3, 10.1);
     float4 along = float4(0.82, -0.53, 0.96, 0.30);
     float4 across = float4(0.572, 0.848, -0.28, 0.954);
-    // Long wind lanes alternately roughen and smooth the lake. Advect
-    // short waves with the long swell to break up parallel sine bands.
     float2 swell=sin(float2(dot(p,float2(.28,.11)),dot(p,float2(-.07,.42)))-t*float2(1.71,2.04));
     float wind=.74+.26*sin(dot(p,float2(.20,-.35))-t*.69+swell.x);
     p+=swell*.13;
@@ -33,21 +63,29 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     slope *= float4(0.044, 0.027, 0.016, 0.009);
     slope*=wind*LakeWaveFilter(along*frequency,across*frequency,V,range,invHeight);
     float2 tilt=float2(dot(slope,along),dot(slope,across))+swell*.014;
-    // Small ripples break up the silhouettes in both the raster sky and
-    // DXR reflection. Use the same phase field as the direct glints.
-    float4 kx=float4(12.7,-8.2,24.5,35.1);
-    float4 kz=float4(.8,5.1,-3.15,1.4);
-    resolved=LakeWaveFilter(kx,kz,V,range,invHeight);
-    wave=resolved*cos(p.x*kx+p.y*kz-t*float4(11.16,9.73,15.57,18.56));
-    float4 ripples=wave*wind;
-    tilt-=float2(dot(ripples,float4(.014,-.009,.007,.004)),dot(ripples,float4(.001,.006,-.001,.0002)));
+
+    // Stretch the short ripples along the crests and advect them with
+    // the swell. Filter both axes of each band at the projected footprint.
+    float2 q=p-.68*tilt;
+    float4 band=LakeWaveFilter(float4(9.6,-.9,22.0,2.6),float4(1.8,4.8,-6.5,8.8),V,range,invHeight);
+    float2 resolved=band.xz*band.yw;
+    float2 u=float2(dot(q,float2(1.60,.30)),dot(q,float2(-.15,.80)));
+    float2 v=float2(dot(q,float2(3.67,-1.08)),dot(q,float2(.43,1.47)));
+    float2 r=LakeRippleSlope(u-t*float2(1.48,.21));
+    float2 s=LakeRippleSlope(v-t*float2(2.42,-.39)+17.5);
+    tilt+=wind*resolved.x*.0105*float2(1.60*r.x-.15*r.y,.30*r.x+.80*r.y);
+    tilt+=wind*resolved.y*.0035*float2(3.67*s.x+.43*s.y,-1.08*s.x+1.47*s.y);
+
+    // Only the unresolved portion broadens the microfacet distribution.
+    float2 lost=1-resolved*resolved;
+    float2 variance=float2(dot(lost,float2(.0020,.0012)),dot(lost,float2(.0006,.0003)));
+    roughness=sqrt(float2(.030,.0075)+wind*wind*variance);
     return normalize(float3(-tilt.x,1.0,-tilt.y));
 }
 float3 LakeNormal(float2 p,float t,float range,float3 V,float invHeight)
 {
-    float4 wave;
-    float4 resolved;
-    return LakeSurface(p,t,range,V,invHeight,wave,resolved);
+    float2 roughness;
+    return LakeSurface(p,t,range,V,invHeight,roughness);
 }
 float3 LakeReflection(float3 incident, float3 normal)
 {

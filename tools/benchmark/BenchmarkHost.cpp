@@ -846,7 +846,7 @@ float CloudPhaseHG(float mu, float g)
     return (1.0 - g * g) / (d * sqrt(d)); // normalized relative to isotropic
 }
 
-float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int lightSteps, float sunVisibility, out float2 cloudInfo)
+float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int lightSteps, float sunVisibility, bool includeDisc, out float2 cloudInfo)
 {
     // x: representative ray distance, y: visible cloud opacity.
     // These are derived from the same extinction samples used for color.
@@ -862,7 +862,7 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
     sky += g_SunColorNits.rgb * sunVisibility * mie * (0.26 + 0.74 * exp(-elev * 3.0)) * (isDay ? 0.65 : 1.0);
 
     float discSize = isNight ? 0.99935 : 0.99905;
-    float disc = sunVisibility * smoothstep(discSize, discSize + 0.00050, sunCos);
+    float disc = includeDisc ? sunVisibility * smoothstep(discSize, discSize + 0.00050, sunCos) : 0.0;
     // A neutral daylight solar core reaches the existing 10,000-source-nit
     // shoulder endpoint even with TAA and modest extinction. Neutral RGB
     // ensures measured BT.2020 luminance Y reaches the target as well.
@@ -947,7 +947,7 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
 float3 EvalSkyNits(float3 origin,float3 rd,int cloudSteps,int lightSteps)
 {
     float2 unused;
-    return EvalSkyNitsWithCloudInfo(origin,rd,cloudSteps,lightSteps,1.0,unused);
+    return EvalSkyNitsWithCloudInfo(origin,rd,cloudSteps,lightSteps,1.0,true,unused);
 }
 )HLSL";
 
@@ -2080,7 +2080,7 @@ BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
     const int lightSteps = 8;
 #ifdef BENCH_MOTION
     float2 cloudInfo;
-    float3 sky=EvalSkyNitsWithCloudInfo(g_CamPos.xyz,rd,cloudSteps,lightSteps,1.0,cloudInfo);
+    float3 sky=EvalSkyNitsWithCloudInfo(g_CamPos.xyz,rd,cloudSteps,lightSteps,1.0,true,cloudInfo);
     SkyWaterMRT o=BenchSkyWater(float4(stress.rgb+sky*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
     // Cloud density is sampled at world.xz + wind*time. A density feature
     // therefore moves in the opposite direction to the sampling offset.
@@ -2175,18 +2175,20 @@ LakeOutput PSWaterMain(WaterPSIn i)
     [branch] if (rtRefl.a < 1.0)
     {
         float2 unused;
-        float3 sky=EvalSkyNitsWithCloudInfo(wp,reflDir,reflClouds,reflLightSteps,sh,unused);
+        float3 sky=EvalSkyNitsWithCloudInfo(wp,reflDir,reflClouds,reflLightSteps,sh,g_SunDir.w>1.5,unused);
         // Keep indirect sky light in shade. Reflected geometry carries
         // its own lighting, independent of visibility at the lake surface.
         reflSky=lerp(sky*(.62+.38*sh),rtRefl.rgb,rtRefl.a);
     }
 
-    float3 H = normalize(g_SunDir.xyz + V);
-    float nh = saturate(dot(wn,H));
-    // Keep broad, slow highlights in the temporal image and bloom.
-    // The faster facet response is integrated at display resolution.
-    float spec=.14*pow(nh,65)+.39*pow(nh,340)+.72*pow(nh,1120);
-    float3 glint=g_SunColorNits.rgb*sh*spec*(g_SunDir.w>1.5 ? 3.5 : 6.4);
+    // The sky already includes the broad solar halo. Add the directional
+    // sun response once at output resolution. Keep moonlight in history.
+    float3 glint=0.0.xxx;
+    if(g_SunDir.w>1.5) {
+        float nh=saturate(dot(wn,normalize(g_SunDir.xyz+V)));
+        float spec=.14*pow(nh,65)+.39*pow(nh,340)+.72*pow(nh,1120);
+        glint=g_SunColorNits.rgb*(3.5*sh*spec);
+    }
 
     // The existing opaque draw supplies the actual submerged rock and lake
     // bed. Fade it by optical path length, preserving clear water at shore.
@@ -2610,27 +2612,30 @@ float3 LakeSunGlints(float2 sceneUV)
     float range=g_CamPos.y/max(V.y,.001);
     float2 p=g_CamPos.xz-V.xz*range;
     float t=g_CamPos.w;
-    float4 wave,resolved;
-    float3 N=LakeSurface(p,t,range,V,g_ScreenParams.w,wave,resolved);
-    float3 halfDir=V+g_SunDir.xyz;
-    float2 required=halfDir.xz/halfDir.y;
+    float2 roughness;
+    float3 N=LakeSurface(p,t,range,V,g_ScreenParams.w,roughness);
+    float3 L=g_SunDir.xyz;
+    float nl=dot(N,L);
+    float nv=dot(N,V);
+    if(min(nl,nv)<=0) return 0.0.xxx;
 
-    // Evaluate the distribution of steep facets under the same wave
-    // crests used for the broad reflection, with no frame-random noise.
-    float4 sx=float4(.205,-.132,.109,.072);
-    float4 sz=float4(.013,.082,-.014,.003);
-    float2 slope=N.xz/N.y+float2(dot(sx,wave),dot(sz,wave));
+    // Anisotropic GGX in the tangent frame of the actual wave. The same
+    // normal directs the sky and traced reflections. No extra slope gain.
+    float3 T=normalize(float3(N.y,-N.x,0));
+    float3 B=cross(N,T);
+    float3 H=normalize(V+L);
+    float2 h=float2(dot(H,T),dot(H,B))/roughness;
+    float nh=saturate(dot(N,H));
+    float d=dot(h,h)+nh*nh;
+    float distribution=rcp(3.14159265*roughness.x*roughness.y*d*d);
 
-    // Integrate unresolved slopes as variance. Broaden the solar lobe
-    // and conserve its energy instead of switching off distant highlights.
-    float4 lost=.5*(1-resolved*resolved);
-    float2 baseVar=float2(.0100,.0036);
-    float2 variance=baseVar+float2(dot(lost,sx*sx),dot(lost,sz*sz));
-    float2 error=required-slope;
-    float lobe=exp2(-.721348*dot(error*error,rcp(variance)));
-    float energy=sqrt((baseVar.x*baseVar.y)/(variance.x*variance.y));
+    // Height-correlated Smith visibility, including the incident cosine.
+    float2 v=roughness*float2(dot(V,T),dot(V,B));
+    float2 l=roughness*float2(dot(L,T),dot(L,B));
+    float masking=.5*nl/max(.0001,nl*sqrt(nv*nv+dot(v,v))+nv*sqrt(nl*nl+dot(l,l)));
+    float fresnel=.0204+.9796*pow(1-saturate(dot(V,H)),5);
     float visibility=mask.x*smoothstep(.50,.96,mask.y);
-    return g_SunColorNits.rgb*(5.2*visibility*energy*lobe);
+    return g_SunColorNits.rgb*(visibility*distribution*masking*fresnel);
 }
 )HLSL";
 
