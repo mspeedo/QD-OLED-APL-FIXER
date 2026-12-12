@@ -2,7 +2,7 @@
 // Static scenery shares the indexed terrain draw, both shadow cascades,
 // motion output, and terrain acceleration structure. No new render passes.
 namespace alpine {
-enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen };
+enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen, Flagstone };
 struct Mesh {
     std::vector<TerrainVertex>& v;
     std::vector<uint32_t>& idx;
@@ -79,7 +79,7 @@ struct Mesh {
             vert.meta[0]-=.4f*blocked/samples;
         }
     }
-    void face(Vec3 center,Vec3 u,Vec3 w,Material mat,float tint) {
+    void flatFace(Vec3 center,Vec3 u,Vec3 w,Material mat,float tint) {
         Vec3 n=Normalize(Cross(u,w));
         float a=Length(u)*2,b=Length(w)*2;
         int nx=mat==Trunk ? 1 : int(std::ceil(a/.15f));
@@ -90,6 +90,38 @@ struct Mesh {
             Vec3 p=center+u*(2*s-1)+w*(2*t-1);
             uint32_t k=vertex(p,n,s*a,t*b,mat,tint);
             if(x && y) idx.insert(idx.end(),{k-stride-1,k-stride,k,k-stride-1,k,k-1});
+        }
+    }
+    void face(Vec3 center,Vec3 u,Vec3 w,Material mat,float tint) {
+        Vec3 n=Normalize(Cross(u,w));
+        // Profile only the exterior siding. Match courses around openings and
+        // continue the same relief over the stepped boards of the gables.
+        Vec3 wall=center-Vec3{lodgeX,apron,lodgeZ};
+        if(mat!=Cedar || std::fabs(n.y)>.01f ||
+           (wall.z*n.z<2.84f && wall.x*n.x<3.99f)) {
+            flatFace(center,u,w,mat,tint);
+            return;
+        }
+        Vec3 up={0,1,0};
+        Vec3 across=Cross(up,n)*(std::fabs(u.y)>.001f ? Length(w):Length(u));
+        float half=std::fabs(u.y)+std::fabs(w.y);
+        float lo=center.y-half,hi=center.y+half;
+        constexpr float pitch=.19f,datum=apron+3.51f;
+        for(int k=int(std::floor((lo-datum)/pitch));datum+k*pitch<hi;++k) {
+            float y=datum+k*pitch;
+            float crown=.029f+.009f*Hash21CPU(float(k),13);
+            const float level[]={0,.027f,.087f,.158f,pitch};
+            const float depth[]={0,.024f,crown,.023f,0};
+            for(int j=0;j<4;++j) {
+                float a=std::max(lo,y+level[j]),b=std::min(hi,y+level[j+1]);
+                if(b-a<.00001f) continue;
+                auto point=[&](float h) {
+                    float f=(h-y-level[j])/(level[j+1]-level[j]);
+                    return center+up*(h-center.y)+n*LerpF(depth[j],depth[j+1],f);
+                };
+                Vec3 p=point(a),q=point(b);
+                flatFace((p+q)*.5f,across,(q-p)*.5f,mat,tint);
+            }
         }
     }
     void solid(Vec3 c,Vec3 u,Vec3 h,Vec3 w,Material mat,float tint=1) {
@@ -156,11 +188,11 @@ struct Mesh {
         local(0,3.1575f,-2.75f,1.38f,.705f,.20f,Cedar);
         // Separate gables leave an open loft behind the upper window.
         for(int i=0;i<12;++i) {
-            float y=3.60f+i*.19f,w=8.0f-(i+.5f)*.65f,tint=.85f+.14f*Hash21CPU(i,7);
-            local(0,y,2.745f,w,.193f,.2f,Cedar,tint);
+            float y=3.605f+i*.19f,w=8.0f-(i+.5f)*.65f,tint=.85f+.14f*Hash21CPU(i,7);
+            local(0,y,2.745f,w,.19f,.2f,Cedar,tint);
             if(i>=2 && i<=6) {
-                for(float s:{-1.f,1.f}) local(s*(w+.83f)*.25f,y,-2.745f,(w-.83f)*.5f,.193f,.2f,Cedar,tint);
-            } else local(0,y,-2.745f,w,.193f,.2f,Cedar,tint);
+                for(float s:{-1.f,1.f}) local(s*(w+.83f)*.25f,y,-2.745f,(w-.83f)*.5f,.19f,.2f,Cedar,tint);
+            } else local(0,y,-2.745f,w,.19f,.2f,Cedar,tint);
         }
         for(float s:{-1.f,1.f}) {
             beam(P(0,5.94f,0),P(s*4.86f,3.09f,0),7.66f,.18f,Slate);
@@ -180,14 +212,22 @@ struct Mesh {
         local(0,5.99f,0,.32f,.18f,7.86f,Metal);
         local(2.36f,5.16f,.92f,.78f,2.65f,.79f,Masonry);
         local(2.36f,6.52f,.92f,.98f,.15f,.99f,Slate);
-        local(2.36f,6.73f,.92f,.49f,.31f,.49f,Metal);
+        // Open flue. The transparent volume starts at its rim.
+        Vec3 mouth=P(2.36f,6.885f,.92f);
+        for(float sign:{-1.f,1.f}) {
+            box(mouth+Vec3{sign*.22f,-.155f,0},.05f,.31f,.49f,Metal);
+            box(mouth+Vec3{0,-.155f,sign*.22f},.39f,.31f,.05f,Metal);
+        }
         auto window=[&](float x,float y,float size) {
             for(float side:{-1.f,1.f})
                 local(x+side*size*.43f,y,-2.55f,size*.26f,size+.29f,.08f,Linen,.85f+.12f*side);
             local(x,y-size*.5f-.125f,-3.04f,size+.37f,.12f,.33f,Plank);
             for(float s:{-1.f,1.f}) {
                 float edge=x+s*(size*.72f+.14f);
-                local(edge,y,-2.93f,size*.39f,size+.08f,.095f,Shutter);
+                float board=size*.13f;
+                for(int j=-1;j<=1;++j)
+                    local(edge+j*board,y,-2.93f,board-.008f,size+.08f,.095f,Shutter,.87f+.22f*Hash21CPU(edge,j));
+                local(edge,y,-2.87f,size*.39f,size+.08f,.04f,Trim);
                 for(float h:{-.34f,.34f})local(edge,y+h*size,-3.0f,size*.39f,.045f,.06f,Metal);
             }
         };
@@ -197,19 +237,49 @@ struct Mesh {
             local(s*.615f,1.66f,-2.92f,.15f,2.29f,.19f,Trim);
             local(s*.4225f,2.18f,-3.00f,.235f,.54f,.12f,Shutter);
         }
-        local(0,1.21f,-3.00f,1.08f,1.40f,.12f,Shutter);
+        local(0,1.21f,-2.96f,1.08f,1.40f,.06f,Trim);
+        for(int j=0;j<6;++j)
+            local((j-2.5f)*.18f,1.21f,-3.025f,.172f,1.40f,.07f,Shutter,.9f+.2f*Hash21CPU(j,3));
+        for(float y:{.62f,1.84f})local(0,y,-3.075f,1.07f,.105f,.045f,Trim);
         local(0,2.6275f,-3.00f,1.08f,.355f,.12f,Shutter);
         for(const auto& g:glazing)
             frame(P(g.x,g.y,g.z),{g.nx,0,g.nz},g.width,g.height,g.trim);
 
+        // A small front face bounds a depth-clipped smoke volume. UV holds
+        // the inlet-relative position. Draw with the glass, outside the BLAS.
+        for(int corner:{0,1,2,0,2,3}) {
+            Vec3 q={(corner==1||corner==2)?-5.8f:2.4f,corner>=2?7.4f:-.8f,-2.f};
+            Vec3 pos=mouth+q;
+            panes.push_back({{pos.x,pos.y,pos.z},{0,0,-1},{q.x,q.y},{-1,q.z}});
+        }
+
+        // Tapered linen shades with dark metal caps, set back from the panes.
+        auto shade=[&](float x,float y,float z,float radius) {
+            Vec3 c=P(x,y,z);
+            box(c+Vec3{0,.146f,0},radius*1.16f,.034f,radius*1.16f,Metal);
+            for(int j=0;j<12;++j) {
+                auto rim=[](int k) {
+                    float a=float(k%12)*.52359878f;
+                    return Vec3{std::cos(a),0,std::sin(a)};
+                };
+                Vec3 a=rim(j),b=rim(j+1),n=Normalize(a+b+Vec3{0,radius*2.7f,0});
+                uint32_t first=uint32_t(v.size());
+                for(int k=0;k<4;++k) {
+                    Vec3 d=(k&1)?b:a;
+                    Vec3 p=c+d*(k<2?radius:radius*.60f)+Vec3{0,k<2?-.14f:.14f,0};
+                    vertex(p,n,float(j+(k&1))*.08f,k<2?0.f:.28f,Lamp,1);
+                }
+                idx.insert(idx.end(),{first,first+2,first+1,first+1,first+2,first+3});
+            }
+        };
         // Freestanding lamps, cabinets and shelving give the openings
         // several depth layers and an actual source for the warm light.
         for(float s:{-1.f,1.f}) {
             float x=s*2.44f-.32f;
             local(x,1.02f,-1.34f,1.1f,1,.62f,Trim);
             local(x,1.54f,-1.34f,1.21f,.09f,.69f,Plank);
-            local(x,1.76f,-1.34f,.065f,.36f,.065f,Metal);
-            local(x,1.99f,-1.34f,.39f,.32f,.33f,Lamp);
+            local(x+s*.36f,1.73f,-1.14f,.055f,.31f,.055f,Metal);
+            shade(x+s*.36f,1.95f,-1.14f,.205f);
             for(float h:{1.23f,1.89f,2.55f}) {
                 local(s*2,h,2.36f,2.90f,.084f,.43f,Plank);
                 for(int j=0;j<10;j++) {
@@ -219,10 +289,10 @@ struct Mesh {
                 }
             }
         }
-        local(-.28f,4.65f,-1.66f,.035f,.88f,.035f,Metal);
-        local(-.28f,4.22f,-1.66f,.32f,.26f,.32f,Lamp);
-        local(-.66f,2.71f,.55f,.038f,1.46f,.038f,Metal);
-        local(-.66f,2.02f,.55f,.48f,.33f,.48f,Lamp);
+        local(-.74f,4.98f,-.85f,.035f,.8f,.035f,Metal);
+        shade(-.74f,4.46f,-.85f,.20f);
+        local(1.34f,3.16f,.85f,.038f,.54f,.038f,Metal);
+        shade(1.34f,2.76f,.85f,.26f);
         local(.38f,1.47f,-3.12f,.08f,.16f,.13f,Metal);
         local(0,.40f,-3.40f,8.64f,.24f,1.20f,Plank);
         for(int i=0;i<3;++i) local(0,.08f+.155f*i,-4.75f+.30f*i,1.92f,.18f,.31f,Masonry);
@@ -230,6 +300,69 @@ struct Mesh {
             for(int i=0;i<=10;++i) local(s*(1.12f+i*.295f),.96f,-3.92f,.10f,.94f,.10f,Trim);
             local(s*2.60f,1.46f,-3.92f,3.20f,.14f,.18f,Plank);
             local(s*3.82f,1.91f,-3.64f,.18f,2.90f,.18f,Trim);
+        }
+    }
+    // Cut irregular flagstones in coordinates along the winding path.
+    // Neighbours share the same bisector before the soil gaps are opened.
+    template<class Ground>
+    void flagstones(Ground ground) {
+        constexpr int rows=107;
+        constexpr float dz=37.f/rows,dx=.43f;
+        auto seed=[](int x,int z) {
+            return Vec2{dx*(x-1+.66f*(Hash21CPU(x+19,z+3)-.5f)),
+                        dz*(z+.5f+.68f*(Hash21CPU(z+11,x+7)-.5f))-21.f};
+        };
+        std::vector<Vec2> polygon,tmp;
+        for(int row=0;row<rows;++row) for(int col=0;col<3;++col) {
+            Vec2 c=seed(col,row);
+            float tint=Hash21CPU(col+51,row+9);
+            float left=-.60f-.095f*Hash21CPU(87,row),right=.60f+.095f*Hash21CPU(row,88);
+            polygon={{left,-21},{left,16.08f},{right,16.08f},{right,-21}};
+            for(int j=std::max(row-2,0);j<=std::min(row+2,rows-1);++j)
+            for(int i=0;i<3;++i) {
+                if((j==row && i==col) || polygon.empty()) continue;
+                Vec2 q=seed(i,j);
+                auto dist=[&](Vec2 p) {
+                    return (p.x-(q.x+c.x)*.5f)*(q.x-c.x)+(p.y-(q.y+c.y)*.5f)*(q.y-c.y);
+                };
+                tmp.clear();
+                Vec2 a=polygon.back();
+                for(Vec2 b:polygon) {
+                    float da=dist(a),db=dist(b);
+                    if((da<0)!=(db<0)) {
+                        float t=da/(da-db);
+                        tmp.push_back({LerpF(a.x,b.x,t),LerpF(a.y,b.y,t)});
+                    }
+                    if(db<0)tmp.push_back(b);
+                    a=b;
+                }
+                polygon.swap(tmp);
+            }
+            if(polygon.size()<3)continue;
+            auto at=[&](Vec2 p) {
+                float x=pathX(p.y)+p.x;
+                return Vec3{x,ground(x,p.y),p.y};
+            };
+            Vec3 center=at(c);
+            float raise=.038f+.024f*tint;
+            Vec3 up=TerrainNormalCPU(center.x,center.z);
+            auto add=[&](Vec3 p,Vec3 n,float shade) {
+                return vertex(p,n,p.x,p.z,Flagstone,shade*(.77f+.4f*tint));
+            };
+            uint32_t hub=add(center+Vec3{0,raise+.004f,0},up,1);
+            for(Vec2 q:polygon) {
+                Vec3 rim=at(q);
+                Vec3 radial=Normalize(Vec3{rim.x-center.x,0,rim.z-center.z});
+                Vec3 top=at({LerpF(c.x,q.x,.82f),LerpF(c.y,q.y,.82f)});
+                Vec3 edge=at({LerpF(c.x,q.x,.945f),LerpF(c.y,q.y,.945f)});
+                add(top+Vec3{0,raise,0},Normalize(up+radial*.12f),.98f);
+                add(edge+Vec3{0,raise-.021f,0},Normalize(up+radial*.91f),.78f);
+                add(edge-Vec3{0,.08f,0},radial,.43f);
+            }
+            for(uint32_t k=0;k<polygon.size();++k) {
+                uint32_t a=hub+1+3*k,b=hub+1+3*((k+1)%uint32_t(polygon.size()));
+                idx.insert(idx.end(),{hub,a,b,a,a+1,b,b,a+1,b+1,a+1,a+2,b+1,b+1,a+2,b+2});
+            }
         }
     }
     void landing() {

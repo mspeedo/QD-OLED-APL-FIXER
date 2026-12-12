@@ -7,13 +7,14 @@ BenchmarkHost12.exe runs the native D3D12 renderer with optional DXR, DLSS
 and Frame Generation. BenchmarkHost11.exe and BenchmarkHost.exe run D3D11.
 Both render the same procedurally generated valley at native display scale.
 
-A winding trail crosses the meadow to a stone and cedar chalet. A split
+A flagstone trail leads to a chalet with profiled cedar siding. A split
 rail fence, roof slates, window muntins and the planks of the landing add
 fine geometry at different depths. The static mesh participates in shadow
 maps, camera motion vectors and the DXR scene. Transparent panes reveal
 curtains, lamps and shelving. The panes reflect the environment at grazing
 angles. DXR adds reflections of nearby geometry. The depth buffer retains
-the surfaces visible through the glass.
+the surfaces visible through the glass. Lamps are off during the day.
+A small volume above the chimney carries smoke in the valley wind.
 
 The foreground contains wind-driven grasses, trail-side wildflowers and
 broadleaf trees. The higher slopes carry small groups of static spruce.
@@ -39,12 +40,14 @@ Run install_streamline.bat once for DLSS and Frame Generation. Try
 For native resolution without Streamline use
   BenchmarkHost12.exe --mode pq --rt high --camera static --lighting daylight --fps 0
 
-X cycles Off / Medium / High / PT. DXR 1.1 and Shader Model 6.5 are
+X cycles Off / High / PT. DXR 1.1 and Shader Model 6.5 are
 required for RT. Check the title for the active preset or raster fallback.
-The presets use 1 / 2 / 4 diffuse rays per receiver and the same number
-of sun rays on static receivers. High adds secondary visibility rays and a
-second lake sample. PT adds a second diffuse bounce to the hybrid renderer.
-Primary visibility is rasterized in every preset.
+Use --rt off, --rt high or --rt pt (0, 2 and 3 respectively). High traces
+two diffuse rays per receiver and two sun rays on static surfaces. PT uses
+four of each and samples a second diffuse bounce for nearby hits. Both use
+raster primary visibility, the same denoiser and two lake reflection rays.
+PT is a hybrid preset. The second bounce uses approximate solar visibility
+and contributes only when it intersects geometry.
 
 The scene uses mesh normals at secondary hits, a slope-aware material
 approximation, and one wave field for the lake, reflected sky and geometry.

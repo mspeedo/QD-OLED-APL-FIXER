@@ -23,7 +23,7 @@ struct alignas(16) RtCBData {
     float zenithNits[4];   // rgb = zenith sky nits, w = zn
     float horizonNits[4];  // rgb = horizon sky nits, w = zf
     float rtDims[4];       // xy = w, h; zw = 1/w, 1/h
-    uint32_t rtParams[4];  // x = rtMode (1..3), y = frameIndex, z = resetHistory, w = unused
+    uint32_t rtParams[4];  // x = rtMode (2=High, 3=PT), y = frameIndex, z = resetHistory, w = unused
 };
 
 static_assert(sizeof(RtCBData) == 240, "Match RtCB in RtShaders.hlsl");

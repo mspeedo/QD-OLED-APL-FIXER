@@ -45,7 +45,7 @@ for %%F in (sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_g.dll sl.reflex.
 echo Native D3D12 DXR 1.1 Raytracing (%RT%) ^| %MODE% ^| DLSS %DLSS% ^| FG %FG%x
 echo Output size: %WIDTH%x%HEIGHT% ^(0 = automatic interactive dimension^)
 echo Render FPS cap: %FPS% ^(0 = uncapped^) ^| peak %PEAK% nits ^| %CAMERA% ^| %LIGHTING%
-echo Press X to cycle RT presets (OFF / Med / High / PathTraced), G for GPU profiler, Escape to exit.
+echo Press X to cycle RT presets (OFF / High / PT), G for GPU profiler, Escape to exit.
 if not exist "dxgi.dll" echo [INFO] No ReShade dxgi.dll: running host without shader instrumentation.
 BenchmarkHost12.exe --mode "%MODE%" --width "%WIDTH%" --height "%HEIGHT%" --fps "%FPS%" --camera "%CAMERA%" --lighting "%LIGHTING%" --peak-nits "%PEAK%" --dlss "%DLSS%" --framegen "%FG%" --rt "%RT%"
 set "RC=%ERRORLEVEL%"

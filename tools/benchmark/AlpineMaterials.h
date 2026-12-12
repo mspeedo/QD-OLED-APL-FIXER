@@ -1,5 +1,42 @@
 #pragma once
 static const char *g_AlpineMaterials = R"HLSL(
+// Sawn timber. Distort the growth rings around a knot in each length of
+// timber and filter the fine fibres to the pixel's projected footprint.
+float3 Timber(float3 wp, inout float3 N, int id, out float rough)
+{
+    bool siding=id==1;
+    float along=abs(N.z)>abs(N.x) ? wp.x : wp.z;
+    float2 st=siding ? float2(along,wp.y-5.66) : float2(wp.y,along);
+    float pitch=siding ? .19 : .17;
+    float board=floor(st.y/pitch);
+    float seed=Hash21(float2(board,siding ? 7 : 13));
+    float v=frac(st.y/pitch)-.5;
+    float width=fwidth(st.y)/pitch;
+    float u=st.x+seed*8;
+    float lengthId=floor(u*.55);
+    float2 knot=float2(frac(u*.55)-.5,v-.46*(Hash21(float2(lengthId,board))-.5));
+    knot*=float2(6.8,1.8);
+    float r=length(knot);
+    float bend=Noise2D(float2(u*1.35,seed*71))-.5;
+    float flow=v+.17*bend+.37*knot.y*exp(-r*r*2.7);
+    float phase=flow*40+2.6*Noise2D(float2(u*2.7,flow*3))+seed*17;
+    float rings=sin(phase)*(1-smoothstep(1.0,4.0,fwidth(phase)));
+    float fibres=Noise2D(float2(u*4.2,flow*31))-.5;
+    fibres*=1-smoothstep(.03,.16,width);
+    float eye=1-smoothstep(.09,.27,r);
+    float edge=1-smoothstep(.34,.50,abs(v));
+    float3 c=siding ? float3(.34,.157,.068) : float3(.145,.065,.028);
+    c=lerp(c,c.ggg*float3(1.21,1.08,.94),.34*Noise2D(st*float2(.7,1.8)));
+    c*=(.73+.46*seed+.21*bend+.105*rings+.33*fibres)*(1-.66*eye);
+    if(siding) c*=lerp(.54,1.0,edge);
+    float3 grainAxis=siding ? float3(0,1,0) :
+        (abs(N.z)>abs(N.x) ? float3(1,0,0) : float3(0,0,1));
+    float relief=.095*rings+.28*fibres+.18*eye*knot.y;
+    N=normalize(N+(grainAxis-N*dot(grainAxis,N))*relief);
+    rough=.59+.10*bend-.055*rings;
+    return c;
+}
+
 // Material ids follow alpine::Material. Solid UVs are in metres. Spruce fans span a single shoot.
 SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixelPos)
 {
@@ -8,35 +45,36 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     bool structure=id!=8 && id!=9;
     float blocked=saturate((-meta.x-float(id))*2.5);
     float3 geomN=N;
-    // Keep the timber courses continuous across wall sections around openings.
-    if(id==1 && abs(N.y)<.5) uv=float2(abs(N.z)>.5 ? wp.x : wp.z,wp.y-2.66);
-    float2 woodUV=uv*float2(0.23,1.34);
-    float2 barkUV=id==9 ? float2(wp.x+wp.z,wp.y*.75) : woodUV.yx;
-    float grain=g_TexBarkAlbedo.Sample(g_AnisoWrap,barkUV).r;
-    float3 stone=g_TexRockAlbedo.Sample(g_AnisoWrap,uv*.84).rgb;
-    float3 c=float3(.30,.122,.048);
+    float2 barkUV=id==9 ? float2(wp.x+wp.z,wp.y*.75) : uv.yx*float2(1.34,.23);
+    float3 c;
     float gloss=.61;
-    float3 emission=0.0.xxx;
-    float age=Noise2D(wp.xz*1.1+wp.y*.29);
-    float course=floor(uv.y*5.2);
-    float joint=abs(frac(uv.y*5.2+.5)-.5);
-    float seam=lerp(.54,1.0,smoothstep(.00,.065,joint));
-    float frost=smoothstep(.4,.8,age);
-    if(id==1 || id==2 || id==7 || id==9 || id==10)
+    bool litLamp=id==5 && LampNits(g_SunDir.w)>0;
+    if(id==1 || id==10) {
+        c=Timber(wp,N,id,gloss);
+    }
+    else if(id==2 || id==7 || id==9)
     {
-        if(id==2 || id==9) c=float3(.104,.048,.022);
-        if(id==7) c=float3(.29,.194,.115);
-        if(id==10) c=float3(.045,.15,.115);
+        float grain=g_TexBarkAlbedo.Sample(g_AnisoWrap,barkUV).r;
+        c=id==7 ? float3(.29,.194,.115) : float3(.104,.048,.022);
         c*=.64+2.6*grain;
-        if(id==1 || id==10) c*=seam*(.78+.36*Hash21(float2(course,4)));
-        c=lerp(c,c.ggg*float3(1.11,1.04,.98),frost*.34);
         if(id==7) {
             float wet=1-smoothstep(.02,.38,wp.y+grain*.38);
             c*=1.0-.54*wet; gloss=lerp(.56,.23,wet);
         }
     }
+    else if(id==12)
+    {
+        float2 p=uv*.67;
+        float3 rock=g_TexRockAlbedo.Sample(g_AnisoWrap,p).rgb;
+        float3 relief=g_TexRockNormal.Sample(g_AnisoWrap,p).xyz*2-1;
+        float warm=Noise2D(wp.xz*1.8);
+        c=lerp(float3(.20,.209,.205),float3(.32,.259,.18),warm)*(.54+1.65*rock);
+        N=normalize(N+float3(relief.x,0,relief.y)*.28);
+        gloss=.68-.16*rock.r;
+    }
     else if(id==3 || id==4)
     {
+        float3 stone=g_TexRockAlbedo.Sample(g_AnisoWrap,uv*.84).rgb;
         float2 tile=uv*(id==3 ? float2(3.2,4.7) : float2(1.8,3.8));
         tile.x+=floor(tile.y)*.5;
         float2 gaps=abs(frac(tile+.5)-.5);
@@ -48,9 +86,8 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     }
     else if(id==5)
     {
-        float warm=g_SunDir.w>1.5 ? 420.0 : (g_SunDir.w<.5 ? 165.0 : 38.0);
-        emission=float3(1,.52,.21)*warm*(.78+.22*saturate(N.y+1));
-        c=0.0.xxx;
+        c=float3(.43,.32,.20);
+        gloss=.88;
     }
     else if(id==11)
     {
@@ -79,12 +116,12 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     float3 diffuse=lerp(g_HorizonNits.rgb*.067,g_ZenithNits.rgb*.16,saturate(N.y*.5+.5));
     // Warm room bounce is local to the inside of the shell.
     float3 room=wp-float3(-11,2.15,21);
-    if(abs(room.x)<3.86 && abs(room.z)<2.70 && room.y>.5 && room.y<5.8) {
-        float3 toLamp=room.y>3.5 ? float3(-.28,4.22,-1.66)-room :
-            float3((room.x>0 ? 2.44 : -2.44)-.32,1.99,-1.34)-room;
-        float3 toHall=float3(-.66,2.02,.55)-room;
+    if(LampNits(g_SunDir.w)>0 && abs(room.x)<3.86 && abs(room.z)<2.70 && room.y>.5 && room.y<5.8) {
+        float3 toLamp=room.y>3.5 ? float3(-.74,4.46,-.85)-room :
+            float3((room.x>0 ? 2.8 : -2.8)-.32,1.95,-1.14)-room;
+        float3 toHall=float3(1.34,2.76,.85)-room;
         float bounce=1/(.45+dot(toLamp,toLamp))+.76/(.45+dot(toHall,toHall));
-        diffuse+=float3(1,.48,.18)*bounce*(g_SunDir.w>1.5 ? 298 : (g_SunDir.w<.5 ? 120 : 17));
+        diffuse+=float3(1,.48,.18)*bounce*(g_SunDir.w>1.5 ? 298 : 120);
     }
     // RT already resolves part of the occlusion. Retain tight contacts.
     float skyVisibility=1-blocked*(g_ExtraParams.x>1.5 ? .52 : .87);
@@ -102,7 +139,7 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     }
     // Reserve +2048 (the packed normal range ends at +2047) for lamp
     // radiance, which must not be multiplied by solar visibility or AO.
-    if(id==5) o.direct=float4(emission,2048.0);
+    if(litLamp) o.direct=float4(float3(1,.52,.21)*LampNits(g_SunDir.w),2048.0);
     return o;
 }
 
@@ -113,6 +150,7 @@ float AlpineTrail(float2 p, float relief)
     float d=min(max(abs(p.x-pathX),p.y-16),max(abs(p.y-16),max(-11-p.x,p.x-4)));
     float worn=1-smoothstep(.38,.93,d+relief*.36);
     float yard=max(abs(p.x+11)-4.5,abs(p.y-21)-3.9);
-    return max(worn,1-smoothstep(0,1.17,yard+relief*.54));
+    float porch=(1-smoothstep(0,1.17,yard+relief*.54))*(1-smoothstep(17.2,20.0,p.y));
+    return max(worn,porch);
 }
 )HLSL";

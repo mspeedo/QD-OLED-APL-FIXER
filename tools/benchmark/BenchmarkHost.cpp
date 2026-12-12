@@ -36,6 +36,7 @@
 using Microsoft::WRL::ComPtr;
 #include "ReferenceTest.h"
 #include "LakeWaves.h"
+#include "AlpineLighting.h"
 #include "AlpineMaterials.h"
 #define INSPECTION_ZOOM_HOST
 #include "InspectionZoom.h"
@@ -389,7 +390,7 @@ struct HostConfig
     bool fixedSceneStep = false;
     bool fullscreen = false;
     bool nativeReShade = false;
-    int rtMode = 0; // 0=off, 1=medium, 2=high, 3=pathtraced
+    int rtMode = 0; // 0=off, 2=high, 3=pathtraced
 };
 
 struct WindowState
@@ -960,10 +961,50 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     return o;
 }
 
+// The flue proxy bounds the work to a small part of the frame. Integrate
+// density up to the nearest opaque surface, including the lip of the flue.
+float4 ChimneySmoke(TerrainPSIn i)
+{
+    float3 ray=i.worldPos-g_CamPos.xyz;
+    ray/=max(.01,ray.z);
+    float d=g_TexSceneDepth.Load(int3(i.pos.xy,0));
+    float zn=g_SunScreen.z,zf=g_SunScreen.w;
+    float sceneZ=zn*zf/max(zf-d*(zf-zn),1e-4);
+    float endZ=min(3.6,(sceneZ-rcp(i.pos.w))/max(.01,mul(float4(ray,0),g_ViewProj).w));
+    float3 entry=float3(i.uv,i.meta.y);
+    float time=g_CamPos.w;
+    float optical=0;
+    // Concentrate samples around the narrow jet near the chimney.
+    float spread=saturate((entry.y+.5)*.24);
+    float stepZ=lerp(.092,.285,spread);
+    float first=max(0.0,1.98-.075*max(entry.y,0)-6*stepZ);
+    [loop] for(int j=0;j<12;++j) {
+        float t=first+(j+.5)*stepZ;
+        if(t>endZ) break;
+        float3 p=entry+ray*t;
+        if(p.y<0 || p.y>6.8) continue;
+        float h=p.y;
+        float phase=h-time*1.04;
+        float radius=.155+h*.16;
+        float2 center=-float2(.26,.075)*h;
+        center.x-=.045*h*h;
+        center+=h*.062*float2(sin(phase*1.7),cos(phase*1.29));
+        float2 offset=(p.xz-center)/radius;
+        float billow=Noise2D(float2(offset.x+.6*offset.y,phase)*1.32);
+        float fine=Noise2D(float2(offset.y-.7*offset.x,phase+.25*offset.x)*3.65);
+        float density=saturate(1.0-dot(offset,offset)*.74+.95*(billow-.5)+.46*(fine-.5));
+        optical+=density*density*stepZ*(1-smoothstep(.35,6.8,h))/(.30+radius);
+    }
+    float3 sky=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,.24);
+    float3 scatter=sky*.56+g_SunColorNits.rgb*(g_SunDir.w>1.5 ? .008 : .14);
+    return float4(scatter,1-exp(-optical*.72));
+}
+
 // A single transparent layer over the actual room. Leave the room depth
 // and motion buffers intact for TAA, Streamline and ReShade.
 float4 PSWindowMain(TerrainPSIn i) : SV_Target
 {
+    [branch] if(i.meta.x<0) return ChimneySmoke(i);
     float3 N=normalize(i.worldNrm);
     float3 V=normalize(g_CamPos.xyz-i.worldPos);
     float3 R=reflect(-V,N);
@@ -987,6 +1028,8 @@ float4 PSWindowMain(TerrainPSIn i) : SV_Target
     return float4(reflection*float3(.90,.98,1.0)*(reflectance/opacity),opacity);
 }
 
+)HLSL";
+static const char *g_TerrainHLSL = R"HLSL(
 // Three independent world-space scales retain readable distant cliffs and fine nearby grit.
 void SampleRockLayer(float3 wp, float3 w, float scale, float2 offset, out float3 alb, out float3 grad)
 {
@@ -1010,14 +1053,20 @@ void SampleTriplanarRockDual(float3 wp, float3 N, out float3 outAlb, out float3 
     float3 w = pow(abs(N), 4.0);
     w /= max(w.x + w.y + w.z, 1e-4);
     float3 a0, a1, a2, g0, g1, g2;
-    SampleRockLayer(wp, w, 0.045, float2(0.13, 0.31), a0, g0);
-    SampleRockLayer(wp, w, 0.145, float2(0.47, 0.19), a1, g1);
-    SampleRockLayer(wp, w, 0.48, float2(0.73, 0.57), a2, g2);
-    float strata = sin(wp.y * 0.72 + wp.x * 0.045 - wp.z * 0.026 + a0.r * 8.0) * 0.5 + 0.5;
-    float3 mineral = lerp(float3(0.84, 0.89, 1.03), float3(1.14, 0.97, 0.81), strata);
-    outAlb = (a0 * 0.40 + a1 * 0.38 + a2 * 0.22) * lerp(0.70, 1.30, saturate(a0.r * 2.8)) * mineral;
+    // Two intersecting joint directions. Shear the slopes back into
+    // world space so the lighting follows the tilted beds on both faces.
+    float3 bed=wp;
+    bed.y+=.21*wp.x-.13*wp.z;
+    SampleRockLayer(bed, w, .033, float2(.13,.31), a0, g0);
+    g0.xz+=float2(.21,-.13)*g0.y;
+    bed.y=wp.y-.14*wp.x+.24*wp.z;
+    SampleRockLayer(bed, w, .116, float2(.47,.19), a1, g1);
+    g1.xz+=float2(-.14,.24)*g1.y;
+    SampleRockLayer(wp, w, .48, float2(.73,.57), a2, g2);
+    float weather=smoothstep(.15,.37,a0.r+.32*(a1.b-.25));
+    outAlb=(a0*.47+a1*.33+a2*.20)*lerp(.72,1.19,weather);
     outCrevice = saturate(a0.r * 1.65 + a1.r * 1.05 + a2.r * 0.55);
-    float3 grad = g0 * 0.85 + g1 * 0.75 + g2 * 0.40;
+    float3 grad = g0 * .72 + g1 * .53 + g2 * .29;
     grad -= N * dot(N, grad); // preserve geometric normal on steep/negative faces
     outNrm = normalize(N + grad);
 }
@@ -1069,7 +1118,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     frontMeadow*=1-smoothstep(151,183,wp.z)*smoothstep(11,18,wp.y);
     rockMask *= lerp(1.0, 0.13, frontMeadow);
     screeMask *= lerp(1.0, 0.10, frontMeadow);
-    snowMask *= 1.0 - frontMeadow;
+    snowMask *= (1.0 - frontMeadow)*AlpineSnowCover(wp);
     autumnMask *= lerp(1.0, 0.45, frontMeadow);
     float gravel=max(trail,shoreMask);
     float3 detailN=normalize(lerp(gWorldN,rockN,max(max(rockMask,screeMask*.85),gravel*.72)));
@@ -1082,7 +1131,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 
     float3 screeCol = lerp(rockAlb * 0.72, grassAlb * float3(0.35, 0.45, 0.22), 0.25);
     float3 shoreCol=lerp(float3(.21,.158,.085),rockAlb,smoothstep(.18,.37,grit))*(.85+relief*.39);
-    float3 pathCol=lerp(float3(.212,.127,.067),float3(.42,.34,.23),saturate(rockCrev*.68+grit));
+    float3 pathCol=lerp(float3(.078,.049,.024),float3(.24,.172,.095),saturate(rockCrev*.68+grit));
     pathCol*=.70+grit*.88+relief*.32;
     // Bright snow retains granular diffuse texture and wind-sculpted relief.
     // Mip-filtered world-space texture avoids distant glitter and aliasing.
@@ -1180,7 +1229,7 @@ SceneMRT PSBoulderMain(BoulderPSIn i)
     SampleTriplanarRockDual(wp * 1.5, N, rockAlb, rockN, crev);
     float3 mossAlb = g_TexGrassAlbedo.Sample(g_AnisoWrap, wp.xz * 0.9).rgb * float3(0.42, 0.72, 0.26);
     float mossMask = smoothstep(0.45, 0.85, rockN.y) * i.meta.x * smoothstep(22.0, 12.0, wp.y);
-    float snowTop  = smoothstep(21.0, 29.0, wp.y) * smoothstep(0.55, 0.82, rockN.y);
+    float snowTop  = AlpineSnowCover(wp)*smoothstep(21.0, 29.0, wp.y) * smoothstep(0.55, 0.82, rockN.y);
     float3 albedo  = lerp(rockAlb * lerp(0.55, 0.98, i.meta.y), mossAlb, mossMask * 0.82);
     albedo = lerp(albedo, float3(0.85, 0.90, 0.96), snowTop * 0.85);
 
@@ -1682,7 +1731,7 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result
 #ifdef BENCH_MOTION
     currentWorld=previousWorld=0.0.xxx;
 #endif
-    const float3 centers[3]={float3(-63,48,118),float3(-25,58,118),
+    const float3 centers[3]={float3(-48,48,118),float3(-25,58,118),
                              float3(38,51,115)};
     const float sizes[3]={4.2,2.8,3.8};
     float tScene=g_CamPos.w;
@@ -2971,7 +3020,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         return dst;
     };
 
-    // Thread 1: 1024x1024 Ground + High-Contrast Stratified Granite Cliff Rock + Furrowed Bark
+    // Thread 1: 1024x1024 Ground + Fractured Granite + Furrowed Bark
     std::thread tSurf([&]() {
         std::vector<uint8_t> grass(S * S * 4), rock(S * S * 4), bark(S * S * 4);
         std::vector<float> grassH(S * S), rockH(S * S), barkH(S * S);
@@ -2993,24 +3042,35 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
                 grass[idx + 2] = ToU8(LerpF(0.03f, 0.085f, gMix));
                 grass[idx + 3] = 255;
 
-                // Bold fractured alpine granite cliff rock (deep fissures + sharp sunlit facets + mineral grit!)
-                float strata = 0.5f + 0.5f * std::sin((v * 9.0f + n1 * 0.95f + n2 * 0.38f) * 6.2831853f);
-                float rRidge = 1.0f - std::fabs(n2 * 2.0f - 1.0f);
-                float crack1 = 1.0f - std::fabs(n3 * 2.0f - 1.0f);
-                float crack2 = 1.0f - std::fabs(n4 * 2.0f - 1.0f);
-                float fault = SmoothstepF(0.015f, 0.12f, std::fabs(n2 - 0.5f + (n1 - 0.5f) * 0.17f));
-                float fissure = SmoothstepF(0.018f, 0.095f, std::fabs(n3 - 0.5f + (n4 - 0.5f) * 0.12f));
-                float grit = TileNoiseCPU(u, v, 256.0f);
-                float rh = n1 * 0.20f + rRidge * rRidge * 0.22f + strata * 0.16f
-                         + crack1 * crack1 * 0.12f + crack2 * crack2 * 0.06f
-                         + fault * 0.13f + fissure * 0.07f + n5 * 0.025f + grit * 0.015f;
-                rockH[p] = rh;
-                float crev = SmoothstepF(0.12f, 0.75f, rh) * LerpF(0.58f, 1.0f, fault * fissure);
-                float mineral = SmoothstepF(0.30f, 0.72f, n4 * 0.55f + n5 * 0.30f + grit * 0.15f);
-                rock[idx + 0] = ToU8(LerpF(0.065f, 0.48f, crev) * LerpF(0.86f, 1.10f, mineral));
-                rock[idx + 1] = ToU8(LerpF(0.060f, 0.44f, crev) * LerpF(0.92f, 1.05f, mineral));
-                rock[idx + 2] = ToU8(LerpF(0.058f, 0.41f, crev) * LerpF(1.10f, 0.91f, mineral));
-                rock[idx + 3] = 255;
+                // Weathered granite. Jointed blocks share warped boundaries,
+                // with a broken mineral vein and fine granular relief inside.
+                float ru=u+.037f*(n1-.5f)+.008f*(n3-.5f)+.002f*(n5-.5f);
+                float rv=v+.044f*(n2-.5f)+.011f*(n4-.5f);
+                float sx=ru*7.f,sy=rv*11.f;
+                int bx=int(std::floor(sx)),by=int(std::floor(sy));
+                float closest=10.f,next=10.f,block=.5f;
+                for(int j=by-1;j<=by+1;++j) for(int i=bx-1;i<=bx+1;++i) {
+                    int tx=(i+7)%7,ty=(j+11)%11;
+                    float seed=Hash21CPU(tx+13,ty+46);
+                    float dx=sx-i-.19f-.62f*seed;
+                    float dy=sy-j-.19f-.62f*Hash21CPU(ty+9,tx+42);
+                    float d=dx*dx+dy*dy;
+                    if(d<closest){next=closest;closest=d;block=seed;}
+                    else next=std::min(next,d);
+                }
+                float joint=1-SmoothstepF(.005f,.135f,next-closest);
+                float fracture=(1-SmoothstepF(.008f,.066f,std::fabs(n3+.21f*n4-.61f)))*SmoothstepF(.24f,.68f,n1);
+                float grit=TileNoiseCPU(u,v,256.f);
+                float vein=(1-SmoothstepF(.008f,.055f,std::fabs(n2+.14f*n4-.49f)))*SmoothstepF(.36f,.74f,n3);
+                float matrix=.35f*n1+.31f*n3+.18f*n4+.16f*n5;
+                rockH[p]=.23f*matrix+.065f*block+.031f*n5+.016f*grit-.13f*joint-.059f*fracture+.012f*vein;
+                float value=(.091f+.24f*matrix+.092f*block+.078f*(grit-.5f)+.085f*vein)
+                           *(1-.52f*joint)*(1-.39f*fracture);
+                float rust=SmoothstepF(.42f,.77f,.58f*n1+.28f*n4+.14f*block);
+                rock[idx]=ToU8(value*LerpF(.96f,1.17f,rust));
+                rock[idx+1]=ToU8(value*LerpF(1.0f,.94f,rust));
+                rock[idx+2]=ToU8(value*LerpF(1.035f,.77f,rust));
+                rock[idx+3]=255;
 
                 // Periodic elongated bark plates. Warp before looking up the
                 // two nearest cells so fissures follow the grain across seams.
@@ -3044,7 +3104,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         mcGrassA = BuildMipChainCPU(S, S, std::move(grass));
         mcGrassN = BuildMipChainCPU(S, S, buildNormalFromH(grassH, 7.5f), 0.0f, true);
         mcRockA  = BuildMipChainCPU(S, S, std::move(rock));
-        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 17.0f), 0.0f, true);
+        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 7.8f), 0.0f, true);
         mcBarkA  = BuildMipChainCPU(S, S, std::move(bark));
         mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 5.2f), 0.0f, true);
     });
@@ -3246,6 +3306,16 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
     scenery.chalet(panes);
     scenery.landing();
     scenery.bake(firstStructure);
+    // Match the exact diagonal and elevation of the rasterized path bed.
+    // The stones use their own rim darkening and stay out of the box bake.
+    scenery.flagstones([&](float x,float z) {
+        float gx=(x+half)*(N/span),gz=(z+45.f)*(N/span);
+        int i=int(gx),j=int(gz);
+        float u=gx-i,w=gz-j;
+        const TerrainVertex* q=&verts[j*(N+1)+i];
+        float a=q[0].pos[1],b=q[1].pos[1],c=q[N+1].pos[1],d=q[N+2].pos[1];
+        return u+w<=1 ? a+(b-a)*u+(c-a)*w : d+(c-d)*(1-u)+(b-d)*(1-w);
+    });
     blocks.push_back(IndexRange(verts,indices,sceneryStart,UINT(indices.size())-sceneryStart));
 }
 
@@ -4101,7 +4171,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
     auto edge=[](const GrassInstance& g) {
         float x=g.posScale[0],z=g.posScale[2];
         if(z>30 || x>18 || x<-24) return false;
-        return alpine::clearGround(x,z,Hash21CPU(x*7,z*11)*.51f-.19f);
+        return alpine::clearGround(x,z,Hash21CPU(x*7,z*11)*.34f-.02f);
     };
     for(auto grasses:{&sc.nearGrass,&sc.midGrass,&sc.farGrass,&sc.flowers[0],&sc.flowers[1],&sc.flowers[2]})
         grasses->erase(std::remove_if(grasses->begin(),grasses->end(),edge),grasses->end());
@@ -4159,7 +4229,7 @@ static void EnableNativeDpiAwareness()
 
 static const wchar_t *CameraLabel(int m)   { return m == 1 ? L"Static" : L"Figure-eight"; }
 static const wchar_t *LightingLabel(int m) { return (m == 1) ? L"Daylight" : ((m == 2) ? L"Night" : L"Sunset"); }
-static const wchar_t *RtModeLabel(int m) { return (m == 1) ? L"Med" : ((m == 2) ? L"High" : ((m == 3) ? L"PT" : L"OFF")); }
+static const wchar_t *RtModeLabel(int m) { return m == 2 ? L"High" : (m == 3 ? L"PT" : L"OFF"); }
 
 static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
 {
@@ -4353,7 +4423,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (wParam == 'A' && !(lParam & (1L << 30)))      { st->enableAo = !st->enableAo; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == 'X' && !(lParam & (1L << 30))) {
-                if (st->rtSupported) { st->rtMode = (st->rtMode + 1) % 4; st->freezeDirty = true; st->titleDirty = true; }
+                if (st->rtSupported) { st->rtMode = st->rtMode == 0 ? 2 : (st->rtMode == 2 ? 3 : 0); st->freezeDirty = true; st->titleDirty = true; }
                 else std::printf("[DXR] Hardware DXR 1.1 raytracing is unavailable on this backend/GPU.\n");
                 return 0;
             }
@@ -4420,10 +4490,9 @@ static HostConfig ParseArgs(int argc, char **argv)
             {
                 std::string m = argv[++i];
                 if (m == "off" || m == "0") cfg.rtMode = 0;
-                else if (m == "medium" || m == "med" || m == "1") cfg.rtMode = 1;
                 else if (m == "high" || m == "2") cfg.rtMode = 2;
                 else if (m == "pathtraced" || m == "pt" || m == "ultra" || m == "3") cfg.rtMode = 3;
-                else throw std::runtime_error("Invalid --rt mode (expected off/medium/high/pathtraced)");
+                else throw std::runtime_error("Invalid --rt mode (expected off/high/pt)");
             }
             else
             {
@@ -4713,7 +4782,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudHLSL + kLakeHlsl + g_AlpineMaterials + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
@@ -6489,7 +6558,7 @@ static int RunBenchmark(int argc, char **argv)
 
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
         }
-        // --- PASS 2f: Transparent glazing and depth-aware lake water ---
+        // --- PASS 2f: Transparent glazing, smoke and depth-aware lake water ---
         context->OMSetBlendState(bsAlpha.Get(), nullptr, 0xFFFFFFFF);
         {
             context->PSSetShaderResources(0, 14, sceneSrvs);
@@ -6502,7 +6571,7 @@ static int RunBenchmark(int argc, char **argv)
                 context->PSSetShaderResources(15, 1, wRt);
             }
 #endif
-            // Blend glass into color only, preserving interior depth and motion.
+            // Blend glass and smoke into color only, preserving scene depth and motion.
             ID3D11RenderTargetView *windowOut=sceneRtv.Get();
             context->OMSetRenderTargets(1,&windowOut,depthDsvRO.Get());
             context->RSSetState(rsSolidBack.Get());

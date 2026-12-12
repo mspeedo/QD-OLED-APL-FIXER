@@ -17,7 +17,7 @@ private:
     ULONGLONG last=0;
     static constexpr const char* names[Count]={"Near shadow","Far shadow","Terrain + rock","Trees","Grass","Flowers","GTAO + blur","Composite","Sky + clouds","Water","TAA / copy","Bloom","HDR output","L2 flush"};
     const char* displayName(UINT i)const{
-        if(rtMode&&i==AO)return rtMode==1?"DXR Med + Sky":rtMode==2?"DXR High + Sky":"DXR PT + Sky";
+        if(rtMode&&i==AO)return rtMode==2?"DXR High + Sky":"DXR PT + Sky";
         if(rtMode&&i==Sky)return "Sky (overlapped)";
         return names[i];
     }

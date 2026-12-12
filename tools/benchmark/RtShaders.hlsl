@@ -5,6 +5,7 @@
 
 #include "LakeWaves.h"
 #include "AlpinePanes.h"
+#include "AlpineLighting.h"
 
 cbuffer RtCB : register(b0)
 {
@@ -16,7 +17,7 @@ cbuffer RtCB : register(b0)
     float4 g_ZenithNits;     // rgb = zenith sky nits, w = zn
     float4 g_HorizonNits;    // rgb = horizon sky nits, w = zf
     float4 g_RtDims;         // xy = width, height; zw = 1/w, 1/h
-    uint4  g_RtParams;       // x = rtMode (1=medium, 2=high, 3=pathtraced), y = frameIndex, z = resetHistory, w = unused
+    uint4  g_RtParams;       // x = rtMode (2=high, 3=pathtraced), y = frameIndex, z = resetHistory, w = unused
 };
 
 RaytracingAccelerationStructure g_SceneTlas : register(t0);
@@ -101,7 +102,7 @@ float3 HitNormal(inout uint section, uint primitive, float2 b, float3x4 worldToO
 {
     uint3 v = g_Normals[g_Normals[section].x + primitive];
     // Index sections 0..5 describe the original scene meshes. Values
-    // 7..16 identify static alpine materials packed by buildSceneAS.
+    // 7..18 identify static alpine materials packed by buildSceneAS.
     uint material=(v.x>>30) | ((v.y>>30)<<2);
     if(section==0u && material!=0u) section=6u+material;
     float3 n = UnpackNormal(v.x) * (1.0 - b.x - b.y) + UnpackNormal(v.y) * b.x + UnpackNormal(v.z) * b.y;
@@ -193,14 +194,15 @@ float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
 {
     if (section>6u) {
         uint mat=section-6u;
-        if(mat==1u) return float3(.30,.122,.048);
+        if(mat==1u) return float3(.30,.15,.074);
         if(mat==3u || mat==6u) return float3(.068,.076,.085);
         if(mat==4u) return float3(.25,.23,.20);
         if(mat==5u) return float3(.56,.36,.19);
         if(mat==11u) return float3(.66,.49,.32);
         if(mat==7u) return float3(.27,.18,.11);
         if(mat==8u) return float3(.041,.107,.052);
-        if(mat==10u)return float3(.045,.15,.115);
+        if(mat==10u) return float3(.145,.065,.028);
+        if(mat==12u) return float3(.25,.225,.19);
         return float3(.104,.048,.022);
     }
     if (section >= 2u)
@@ -208,7 +210,7 @@ float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
 
     // Keep snow off vertical cliffs and distinguish grassy shelves from scree.
     float slope = saturate(N.y);
-    float snow = smoothstep(19.0, 29.0, hitPos.y) * smoothstep(0.46, 0.76, slope);
+    float snow = AlpineSnowCover(hitPos)*smoothstep(19.0, 29.0, hitPos.y) * smoothstep(0.46, 0.76, slope);
     float rock = section == 1u ? 1.0 : 1.0 - smoothstep(0.58, 0.83, slope - smoothstep(14.0, 28.0, hitPos.y) * 0.18);
     float3 base = lerp(float3(0.16, 0.29, 0.10), float3(0.26, 0.27, 0.28), rock);
     return lerp(base, float3(0.84, 0.88, 0.94), snow);
@@ -220,18 +222,14 @@ float3 EvaluateSceneAmbientIrradiance(float3 N)
     return lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, up);
 }
 
-float3 ShadeReflectionHit(uint instanceId, float3 hitPos, float3 N, float3 rayDir, float hitT, bool doShadowRay, inout uint rng)
+float3 ShadeReflectionHit(uint instanceId, float3 hitPos, float3 N, float3 rayDir, float hitT, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos, N);
     float ndl = saturate(dot(N, g_SunDir.xyz));
     float sunVis = 1.0;
-    if (doShadowRay && ndl > 0.01)
+    if (ndl > 0.01)
     {
         sunVis = TraceShadowRay(hitPos + N * 0.08, g_SunDir.xyz, 0.05, 260.0, rng, true) ? 1.0 : 0.0;
-    }
-    else if (!doShadowRay)
-    {
-        sunVis = 0.72;
     }
 
     // Use the same sunlight scale as the primary terrain pass.
@@ -239,10 +237,8 @@ float3 ShadeReflectionHit(uint instanceId, float3 hitPos, float3 N, float3 rayDi
     float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(N);
     float3 shadowFill = alb * g_HorizonNits.rgb * (0.045 * (1.0 - ndl * sunVis));
     float3 hitCol = direct + skyAmb + shadowFill;
-    if(instanceId==11u) {
-        float warm=g_SunDir.w>1.5 ? 420.0 : (g_SunDir.w<.5 ? 165.0 : 38.0);
-        hitCol=float3(1,.52,.21)*warm;
-    }
+    if(instanceId==11u && LampNits(g_SunDir.w)>0)
+        hitCol=float3(1,.52,.21)*LampNits(g_SunDir.w);
 
     // Subtle aerial perspective toward horizon sky for distant ridges so reflections match sky luminance cleanly
     float aerial = 1.0 - exp(-hitT * 0.0042);
@@ -312,7 +308,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     float3 origin = wp0 + N * bias;
 
     // 1. Hardware RT Soft Sun Shadows (solid wood/rock/terrain + dappled alpha-tested 3D leaves)
-    uint sunRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
+    uint sunRayCount = (rtMode == 3u) ? 4u : 2u;
     float sunVisSum = 0.0;
     // Animated receivers already have per-blade / per-leaf CSM visibility.
     // Avoid tracing a stale rest-pose shadow over them.
@@ -332,9 +328,8 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     else sunVisSum = mapVisibility;
 
     // 2. Hardware RTAO + Directional Sky-Dome Emission + 1-2 Bounce Colored Diffuse GI
-    uint giRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
-    bool doSecondaryShadow = (rtMode >= 2u);
-    bool doSecondBounce = (rtMode >= 3u);
+    uint giRayCount = sunRayCount;
+    bool doSecondBounce = (rtMode == 3u);
 
     // Ambient already carries the sky tint. Normalize each channel to a
     // representative sky so a bright horizon cannot overwhelm a dark zenith.
@@ -386,7 +381,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
                                     q.CommittedWorldToObject3x4(), giDir);
             float3 hitPos = origin + giDir * hitT;
             float distAtten = saturate(1.0 - hitT * (1.0 / 32.0));
-            float3 bounce = ShadeBounceFactor(instId, hitPos, hitN, doSecondaryShadow, rng) * distAtten;
+            float3 bounce = ShadeBounceFactor(instId, hitPos, hitN, true, rng) * distAtten;
 
             if (doSecondBounce)
             {
@@ -513,8 +508,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     [branch] if(glass) baseRefl=reflect(rayDir,paneNormal);
     else baseRefl=LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t));
 
-    uint rtMode = g_RtParams.x;
-    uint reflRays = (!glass && rtMode >= 2u) ? 2u : 1u;
+    uint reflRays = glass ? 1u : 2u;
     uint rng = WangHash((tid.x * 48611u) ^ (tid.y * 9721u) ^ (g_RtParams.y * 7919u) ^ 0x517CC1B7u);
 
     float3 reflAccum = 0.0.xxx;
@@ -551,7 +545,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
             uint section = q.CommittedInstanceID() + q.CommittedGeometryIndex();
             float3 hitN = HitNormal(section, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(),
                                     q.CommittedWorldToObject3x4(), rDir);
-            float3 hitRad = ShadeReflectionHit(section, hitPos, hitN, rDir, hitT, rtMode >= 2u, rng);
+            float3 hitRad = ShadeReflectionHit(section, hitPos, hitN, rDir, hitT, rng);
             float distFade = 1.0 - smoothstep(175.0, 260.0, hitT);
             reflAccum += hitRad * distFade;
             hitWeight += distFade;
