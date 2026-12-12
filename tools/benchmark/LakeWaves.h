@@ -67,8 +67,10 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     // Each band's first axis is approximately wind-aligned and its
     // second axis is stretched along the crests. Different rotations,
     // scales and phases keep the pattern irregular.
-    float2 a0=float2(.0784,.2688), b0=float2(.1248,-.0364);
-    float2 a1=float2(.055,.547),   b1=float2(.229,-.023);
+    float2 a0=float2(.0784,.2688);
+    float2 b0=float2(.1248,-.0364);
+    float2 a1=float2(.055,.547);
+    float2 b1=float2(.229,-.023);
     float2 u0=float2(dot(p,a0),dot(p,b0));
     float2 u1=float2(dot(p,a1),dot(p,b1));
     float4 lowFilter=LakeWaveFilter(6*float4(a0.x,b0.x,a1.x,b1.x),6*float4(a0.y,b0.y,a1.y,b1.y),V,range,invHeight);
@@ -82,8 +84,10 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     // Stretch the short ripples along the crests and advect them with
     // the swell. Filter both axes of each band at the projected footprint.
     float2 q=p-.68*tilt;
-    float2 a2=float2(.64,1.50), b2=float2(.72,-.31);
-    float2 a3=float2(.60,3.78), b3=float2(1.48,-.235);
+    float2 a2=float2(.64,1.50);
+    float2 b2=float2(.72,-.31);
+    float2 a3=float2(.60,3.78);
+    float2 b3=float2(1.48,-.235);
     float4 band=LakeWaveFilter(6*float4(a2.x,b2.x,a3.x,b3.x),6*float4(a2.y,b2.y,a3.y,b3.y),V,range,invHeight);
     float2 resolved=band.xz*band.yw;
     float2 u=float2(dot(q,a2),dot(q,b2));

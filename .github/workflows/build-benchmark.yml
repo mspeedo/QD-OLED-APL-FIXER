@@ -42,10 +42,13 @@ jobs:
 
           dxc.exe -T cs_6_5 -O3 -WX -E CS_RtTraceScene   -Vn g_CS_RtTraceScene   -Fh tools\benchmark\RtTraceSceneDXIL.h   tools\benchmark\RtShaders.hlsl
           if errorlevel 1 exit /b 1
+          if not exist tools\benchmark\RtTraceSceneDXIL.h exit /b 1
           dxc.exe -T cs_6_5 -O3 -WX -E CS_RtWaterRefl    -Vn g_CS_RtWaterRefl    -Fh tools\benchmark\RtWaterReflDXIL.h    tools\benchmark\RtShaders.hlsl
           if errorlevel 1 exit /b 1
+          if not exist tools\benchmark\RtWaterReflDXIL.h exit /b 1
           dxc.exe -T cs_6_5 -O3 -WX -E CS_RtDenoise      -Vn g_CS_RtDenoise      -Fh tools\benchmark\RtDenoiseDXIL.h      tools\benchmark\RtShaders.hlsl
           if errorlevel 1 exit /b 1
+          if not exist tools\benchmark\RtDenoiseDXIL.h exit /b 1
 
           cl /nologo /O2 /EHsc /W3 /std:c++17 /Fe:dist\BenchmarkHost.exe tools\benchmark\BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
@@ -116,6 +119,7 @@ jobs:
           Copy-Item tools\benchmark\run_dlss_fg.bat dist\
           Copy-Item tools\benchmark\run_dlss_fg_rt.bat dist\
           Copy-Item tools\benchmark\run_dlss_fg_rt_mfg4.bat dist\
+          Copy-Item tools\benchmark\run_fg_2x.bat dist\
           Copy-Item tools\benchmark\install_streamline.bat dist\
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\

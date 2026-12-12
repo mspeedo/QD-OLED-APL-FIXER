@@ -38,6 +38,12 @@ Run install_streamline.bat once for DLSS and Frame Generation. Try
   run_dlss_fg_rt.bat high quality 2 0 static 3440 1440 1300 daylight pq
   run_dlss_fg_rt.bat high quality 2 0 pan 3440 1440 1300 daylight pq
 
+For native-resolution rendering with only 2x Frame Generation (no DLSS SR):
+  run_fg_2x.bat       (RT High, static camera, uncapped FPS, PQ HDR)
+  run_fg_2x.bat off   (same settings, ray tracing disabled)
+  run_fg_2x.bat pt    (path tracing)
+  The official Streamline runtime is still required; no MFG mod is loaded.
+
 For native resolution without Streamline use
   BenchmarkHost12.exe --mode pq --rt high --camera static --lighting daylight --fps 0
 
