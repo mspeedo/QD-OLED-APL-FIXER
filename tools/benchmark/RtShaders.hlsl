@@ -507,7 +507,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     }
     float3 baseRefl;
     [branch] if(glass) baseRefl=reflect(rayDir,paneNormal);
-    else baseRefl=LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t));
+    else baseRefl=LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t,-rayDir,g_RtDims.w));
 
     uint reflRays = glass ? 1u : 2u;
     uint rng = WangHash((tid.x * 48611u) ^ (tid.y * 9721u) ^ (g_RtParams.y * 7919u) ^ 0x517CC1B7u);

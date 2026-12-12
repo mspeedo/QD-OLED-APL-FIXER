@@ -971,8 +971,30 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     return o;
 }
 
-// The flue proxy bounds the work to a small part of the frame. Integrate
-// density up to the nearest opaque surface, including the lip of the flue.
+// Density in flue-local metres. Advect both noise octaves upward with
+// the curling plume, expanding the eddies as the exhaust mixes with air.
+float SmokeDensity(float3 p,float time)
+{
+    float h=p.y;
+    if(h<0 || h>=6.8) return 0;
+    float phase=h-time*1.04;
+    float radius=.17+.185*h;
+    float2 center=-float2(.26,.075)*h;
+    center.x-=.045*h*h;
+    center+=h*.062*float2(sin(phase*1.7),cos(phase*1.29));
+    float2 r=(p.xz-center)/radius;
+    float r2=dot(r,r);
+    [branch] if(r2>2.65) return 0;
+    float3 q=float3(r.x,phase*1.32,r.y);
+    float billow=CloudNoise3D(q+13.8);
+    float eddy=CloudNoise3D(q*2.83+7.6);
+    float body=saturate(.91-.66*r2+1.14*(billow-.5)+.46*(eddy-.5));
+    float fade=1-smoothstep(1.05,6.8,h);
+    return body*body*fade*(1.60/(.24+radius));
+}
+
+// The proxy bounds integration to the chimney. Stop at opaque geometry
+// and accumulate scattered radiance front to back in linear light.
 float4 ChimneySmoke(TerrainPSIn i)
 {
     float3 ray=i.worldPos-g_CamPos.xyz;
@@ -983,31 +1005,33 @@ float4 ChimneySmoke(TerrainPSIn i)
     float endZ=min(3.6,(sceneZ-rcp(i.pos.w))/max(.01,mul(float4(ray,0),g_ViewProj).w));
     float3 entry=float3(i.uv,i.meta.y);
     float time=g_CamPos.w;
-    float optical=0;
-    // Concentrate samples around the narrow jet near the chimney.
-    float spread=saturate((entry.y+.5)*.24);
-    float stepZ=lerp(.092,.285,spread);
-    float first=max(0.0,1.98-.075*max(entry.y,0)-6*stepZ);
-    [loop] for(int j=0;j<12;++j) {
-        float t=first+(j+.5)*stepZ;
-        if(t>endZ) break;
-        float3 p=entry+ray*t;
-        if(p.y<0 || p.y>6.8) continue;
-        float h=p.y;
-        float phase=h-time*1.04;
-        float radius=.155+h*.16;
-        float2 center=-float2(.26,.075)*h;
-        center.x-=.045*h*h;
-        center+=h*.062*float2(sin(phase*1.7),cos(phase*1.29));
-        float2 offset=(p.xz-center)/radius;
-        float billow=Noise2D(float2(offset.x+.6*offset.y,phase)*1.32);
-        float fine=Noise2D(float2(offset.y-.7*offset.x,phase+.25*offset.x)*3.65);
-        float density=saturate(1.0-dot(offset,offset)*.74+.95*(billow-.5)+.46*(fine-.5));
-        optical+=density*density*stepZ*(1-smoothstep(.35,6.8,h))/(.30+radius);
-    }
+    float stepZ=lerp(.071,.225,saturate((entry.y+.5)*.24));
+    float first=max(0.0,1.98-.075*max(entry.y,0)-8*stepZ);
     float3 sky=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,.24);
-    float3 scatter=sky*.56+g_SunColorNits.rgb*(g_SunDir.w>1.5 ? .008 : .14);
-    return float4(scatter,1-exp(-optical*.72));
+    float3 sunlight=g_SunColorNits.rgb*(g_SunDir.w>1.5 ? .012 : .137);
+    float trans=1;
+    float3 light=0.0.xxx;
+    [loop] for(int j=0;j<16;++j) {
+        float t=first+j*stepZ;
+        if(t>=endZ) break;
+        float ds=min(stepZ,endZ-t);
+        float3 p=entry+ray*(t+.5*ds);
+        float density=SmokeDensity(p,time);
+        [branch] if(density>.001) {
+            // Trace two short segments toward the light. The dense core
+            // shades itself while translucent edges catch direct sunlight.
+            float radius=.17+.185*p.y;
+            float3 stepSun=g_SunDir.xyz*radius;
+            float tau=radius*(.54*SmokeDensity(p+.27*stepSun,time)
+                            +.92*SmokeDensity(p+stepSun,time));
+            float3 source=sky*.255+sunlight*exp(-1.32*tau);
+            float alpha=1-exp(-density*ds*length(ray));
+            light+=trans*alpha*source;
+            trans*=1-alpha;
+        }
+    }
+    // The glass draw uses straight alpha.
+    return float4(light/max(1-trans,1e-5),1-trans);
 }
 
 // A single transparent layer over the actual room. Leave the room depth
@@ -2102,7 +2126,19 @@ float LinearizeDepth(float d)
     return (zn * zf) / max(zf - d * (zf - zn), 1e-4);
 }
 
-BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
+struct LakeOutput
+{
+    float4 color : SV_Target0;
+#ifdef BENCH_MOTION
+    float2 motion : SV_Target1;
+    float depth : SV_Target2;
+    float2 sunMask : SV_Target3;
+#else
+    float2 sunMask : SV_Target1;
+#endif
+};
+
+LakeOutput PSWaterMain(WaterPSIn i)
 {
     float3 wp = i.worldPos;
     float3 V  = normalize(g_CamPos.xyz - wp);
@@ -2115,16 +2151,11 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
 
     float range=length(g_CamPos.xyz-wp);
     float path=waterThickness*range/max(myDepth,.01);
-    float3 wn=LakeNormal(wp.xz,t,range);
+    float3 wn=LakeNormal(wp.xz,t,range,V,g_ScreenParams.w);
     float3 reflDir=LakeReflection(-V,wn);
     float fresnel=.0204+.9796*pow(1-saturate(dot(V,wn)),5);
     bool tracedLake=g_ExtraParams.x>1.5;
 
-    // Crosswind capillary waves on the reflecting surface. Mip selection
-    // suppresses high frequencies on distant, grazing facets.
-    float2 capillary=g_TexGrassNormal.Sample(g_AnisoWrap,wp.xz*float2(.35,.91)+t*float2(.11,-.043)).xy*2-1;
-    float2 ripple=g_TexGrassNormal.Sample(g_AnisoWrap,wp.zx*float2(.46,.22)-t*float2(.072,.048)).yx*2-1;
-    float3 fineN=normalize(wn+float3(capillary.x+ripple.x,0,capillary.y+ripple.y)*.055);
     const int reflClouds = 20;
     const int reflLightSteps = 4;
     float sh=SampleShadowCSM(wp,float3(0,1,0),i.pos.xy,1.0);
@@ -2152,20 +2183,10 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
 
     float3 H = normalize(g_SunDir.xyz + V);
     float nh = saturate(dot(wn,H));
-    float nhFine=saturate(dot(fineN,H));
-    float spec=(.14*pow(nh,65)+.39*pow(nhFine,340)+.72*pow(nhFine,1120))*(1-rtRefl.a);
-    // Resolve short crossing wavelets only while their crests span
-    // multiple pixels. Phase follows the surface, even on a paused frame.
-    float2 phase=float2(dot(wp.xz,float2(14.7,3.8)),dot(wp.xz,float2(-8.1,10.3)));
-    float2 resolved=1-smoothstep(float2(1.05,1.05),float2(3.10,3.10),fwidth(phase));
-    float2 wave=sin(phase-t*float2(12.2,11.3)+2.4*(capillary+ripple))*resolved;
-    float2 slope=float2(.23*wave.x-.13*wave.y,.06*wave.x+.15*wave.y);
-    float3 facet=normalize(fineN+float3(slope.x,0,slope.y));
-    float facing=saturate(dot(reflect(-V,facet),g_SunDir.xyz));
-    float sparkle=pow(facing,480.0)*smoothstep(.06,.32,path)*max(resolved.x,resolved.y);
-    // The microfacet sees the sun independently of the broad reflection.
-    // The solar visibility mask still blocks it under trees and mountains.
-    float3 glint=g_SunColorNits.rgb*sh*(g_SunDir.w>1.5 ? 3.5*spec : 6.4*spec+4.8*sparkle);
+    // Keep broad, slow highlights in the temporal image and bloom.
+    // The faster facet response is integrated at display resolution.
+    float spec=.14*pow(nh,65)+.39*pow(nh,340)+.72*pow(nh,1120);
+    float3 glint=g_SunColorNits.rgb*sh*spec*(g_SunDir.w>1.5 ? 3.5 : 6.4);
 
     // The existing opaque draw supplies the actual submerged rock and lake
     // bed. Fade it by optical path length, preserving clear water at shore.
@@ -2174,8 +2195,8 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 trans=exp(-path*float3(1.12,.47,.31));
     float3 scatter=lerp(deep,shoal,trans)*(.30+.70*sh);
     float opacity=1-exp(-path*.66);
-    float crest=sin(dot(wp.xz,float2(2.1,3.8))-t*2.7+ripple.x*3);
-    float foam=(1-smoothstep(.03,.38,path))*smoothstep(.23,.94,crest+.54*capillary.y);
+    float crest=sin(dot(wp.xz,float2(2.1,3.8))-t*2.7+wn.x*12);
+    float foam=(1-smoothstep(.03,.38,path))*smoothstep(.23,.94,crest+2.5*wn.z);
     foam*=smoothstep(.0,.052,path);
     float3 bubbles=g_SunColorNits.rgb*(.18*sh)+g_HorizonNits.rgb*(.18+.12*sh);
     float alpha=fresnel+(1-fresnel)*opacity;
@@ -2184,7 +2205,15 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 colNits=lerp(radiance,bubbles,foam*.54);
     alpha=lerp(alpha,1.0,foam*.54);
     colNits/=max(alpha,.02);
-    return BENCH_SKYWATER_OUTPUT(float4(max(colNits, 0.0.xxx), alpha),wp,i.pos.z);
+    LakeOutput o;
+    o.color=float4(max(colNits,0.0.xxx),alpha);
+#ifdef BENCH_MOTION
+    o.motion=BenchMotion(wp,wp);
+    o.depth=i.pos.z;
+#endif
+    // Separate direct solar visibility from coverage of reflected objects.
+    o.sunMask=float2(sh*smoothstep(.06,.32,path)*(1-.54*foam),1.0);
+    return o;
 }
 )HLSL";
 
@@ -2569,6 +2598,42 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
 }
 )HLSL";
 
+static const char *g_LakeSunHLSL = R"HLSL(
+// The lake mask is in jittered render coordinates. Evaluate the continuous
+// water plane at the output pixel centre, keeping glints out of history.
+float3 LakeSunGlints(float2 sceneUV)
+{
+    float2 mask=g_PostTex2.SampleLevel(g_LinearClamp,sceneUV,0).rg;
+    [branch] if(mask.x<=0 || mask.y<=.5 || g_SunDir.w>1.5) return 0.0.xxx;
+    float3 ray=ReconstructWorldPos(sceneUV,.98)-g_CamPos.xyz;
+    float3 V=-normalize(ray);
+    float range=g_CamPos.y/max(V.y,.001);
+    float2 p=g_CamPos.xz-V.xz*range;
+    float t=g_CamPos.w;
+    float4 wave,resolved;
+    float3 N=LakeSurface(p,t,range,V,g_ScreenParams.w,wave,resolved);
+    float3 halfDir=V+g_SunDir.xyz;
+    float2 required=halfDir.xz/halfDir.y;
+
+    // Evaluate the distribution of steep facets under the same wave
+    // crests used for the broad reflection, with no frame-random noise.
+    float4 sx=float4(.205,-.132,.109,.072);
+    float4 sz=float4(.013,.082,-.014,.003);
+    float2 slope=N.xz/N.y+float2(dot(sx,wave),dot(sz,wave));
+
+    // Integrate unresolved slopes as variance. Broaden the solar lobe
+    // and conserve its energy instead of switching off distant highlights.
+    float4 lost=.5*(1-resolved*resolved);
+    float2 baseVar=float2(.0100,.0036);
+    float2 variance=baseVar+float2(dot(lost,sx*sx),dot(lost,sz*sz));
+    float2 error=required-slope;
+    float lobe=exp2(-.721348*dot(error*error,rcp(variance)));
+    float energy=sqrt((baseVar.x*baseVar.y)/(variance.x*variance.y));
+    float visibility=mask.x*smoothstep(.50,.96,mask.y);
+    return g_SunColorNits.rgb*(5.2*visibility*energy*lobe);
+}
+)HLSL";
+
 static const char *g_PostHLSL_Part2 = R"HLSL(
 float3 RGBToYCoCg(float3 c)
 {
@@ -2802,6 +2867,7 @@ float4 PSPresent(FullscreenPSIn i) : SV_Target
     else
     {
         nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
+        nits += LakeSunGlints(i.uv+g_TemporalParams.zw*float2(.5,-.5));
         if (g_HorizonNits.w > 0.5)
             nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * ((g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.32 : 0.40);
         if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
@@ -4909,7 +4975,7 @@ static int RunBenchmark(int argc, char **argv)
 #endif
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudParamsHLSL + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_BalloonHLSL + g_SkyWaterHLSL + g_SceneHLSL_Flowers;
-    std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + g_PostHLSL_Part2;
+    std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + kLakeHlsl + g_LakeSunHLSL + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
 
@@ -5352,9 +5418,11 @@ static int RunBenchmark(int argc, char **argv)
         auto& rt=bd.RenderTarget[0];rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_SRC_ALPHA;
         rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;rt.SrcBlendAlpha=D3D11_BLEND_ONE;
         rt.DestBlendAlpha=D3D11_BLEND_ZERO;rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
-        for(int i=0;i<3;++i)bd.RenderTarget[i].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        for(int i=0;i<4;++i)bd.RenderTarget[i].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         bench12::View* opaque[]={color.Get(),ambient.Get(),motion.Get(),depthColor.Get()};
         bench12::View* sky[]={color.Get(),motion.Get(),depthColor.Get()};
+        auto mask=target(DXGI_FORMAT_R16G16_FLOAT);
+        bench12::View* lake[]={color.Get(),motion.Get(),depthColor.Get(),mask.Get()};
         bench12::View* out[]={color.Get()},*ao[]={motion.Get()},*hdr[]={pq.Get()};
         auto test=[&](bench12::Shader* vs,bench12::Shader* ps,bench12::Layout* il,UINT count,bench12::View** rtv,bench12::View* dsv,bench12::Depth* ds,bench12::Blend* blend=nullptr){
             if(!vs)throw std::runtime_error("Missing test vertex shader");
@@ -5377,7 +5445,7 @@ static int RunBenchmark(int argc, char **argv)
         test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsBalloon.Get(),psBalloon.Get(),nullptr,4,opaque,depth.Get(),depthWrite.Get());
         test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
-        test(vsWater.Get(),psWater.Get(),ilWater.Get(),3,sky,depth.Get(),depthRead.Get(),alpha.Get());
+        test(vsWater.Get(),psWater.Get(),ilWater.Get(),4,lake,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
         test(vsFs.Get(),psAoBlur.Get(),nullptr,1,ao,nullptr,nullptr);
         for(auto* ps:{psComp.Get(),psTaa.Get(),psBloomExt.Get(),psBloomBlur.Get()})
@@ -5803,11 +5871,10 @@ static int RunBenchmark(int argc, char **argv)
         bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
         bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        if(useSL){
-            bd.IndependentBlendEnable=TRUE;
-            bd.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
-            bd.RenderTarget[2].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
-        }
+        // Blend only scene colour. The lake mask and optional motion
+        // and depth targets are overwritten by the nearest visible water.
+        bd.IndependentBlendEnable=TRUE;
+        for(int i=1;i<4;++i) bd.RenderTarget[i].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         device->CreateBlendState(&bd, &bsAlpha);
     }
 
@@ -6727,8 +6794,12 @@ static int RunBenchmark(int argc, char **argv)
             context->VSSetShader(vsTer.Get(),nullptr,0);
             context->PSSetShader(psWindow.Get(),nullptr,0);
             context->Draw(static_cast<UINT>(panes.size()),0);
-            ID3D11RenderTargetView *waterOut[]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
-            context->OMSetRenderTargets(useSL?3:1,waterOut,depthDsvRO.Get());
+            // The first AO buffer is dead after opaque composition. Reuse
+            // it for solar visibility and coverage, including with AO off.
+            context->ClearRenderTargetView(aoRtv[0].Get(),clearZero);
+            ID3D11RenderTargetView *waterOut[]={sceneRtv.Get(),useSL?motionRtv.Get():aoRtv[0].Get(),
+                                               slDepthRtv.Get(),aoRtv[0].Get()};
+            context->OMSetRenderTargets(useSL?4:2,waterOut,depthDsvRO.Get());
             context->RSSetState(rsSolidNone.Get());
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
             context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
@@ -6783,11 +6854,11 @@ static int RunBenchmark(int argc, char **argv)
             const unsigned write=refCount&1u;
             ID3D11RenderTargetView *out[]={refSumRtv[write].Get()};
             context->OMSetRenderTargets(1,out,nullptr);
-            ID3D11ShaderResourceView *inputs[]={sceneSrv.Get(),refSumSrv[1u-write].Get()};
-            context->PSSetShaderResources(0,2,inputs);
+            ID3D11ShaderResourceView *inputs[]={sceneSrv.Get(),refSumSrv[1u-write].Get(),nullptr,aoSrv[0].Get()};
+            context->PSSetShaderResources(0,4,inputs);
             context->PSSetShader(psRefSum.Get(),nullptr,0);
             context->Draw(3,0);
-            context->PSSetShaderResources(0,2,nullSrvs);
+            context->PSSetShaderResources(0,4,nullSrvs);
         }
         const UINT outW=useSL?displayW:curW,outH=useSL?displayH:curH;
         // --- PASS 4: Optional 1/4-Res Separable HDR Bloom + Sun Shafts ---
@@ -6832,12 +6903,12 @@ static int RunBenchmark(int argc, char **argv)
         context->RSSetViewports(1, &vpOutput);
         ID3D11RenderTargetView *bbOut[1] = { bbRtv.Get() };
         context->OMSetRenderTargets(1, bbOut, nullptr);
-        ID3D11ShaderResourceView *presIn[2] = { taaSrv[taaWriteIdx].Get(), bloomSrv[0].Get() };
+        ID3D11ShaderResourceView *presIn[4] = { taaSrv[taaWriteIdx].Get(), bloomSrv[0].Get(), nullptr, aoSrv[0].Get() };
         if (refAccumulating) { presIn[0]=refSumSrv[refCount&1u].Get(); presIn[1]=nullptr; }
-        context->PSSetShaderResources(0, 2, presIn);
+        context->PSSetShaderResources(0, 4, presIn);
         context->PSSetShader(refAccumulating ? psRefOutput.Get() : psPresent.Get(), nullptr, 0);
         context->Draw(3, 0);
-        context->PSSetShaderResources(0, 3, nullSrvs);
+        context->PSSetShaderResources(0, 4, nullSrvs);
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::HDR);
         // --- Optional PASS 6: 64 MB L2 Flush (--flush-l2) ---
