@@ -120,6 +120,7 @@ jobs:
           Copy-Item tools\benchmark\run_dlss_fg_rt.bat dist\
           Copy-Item tools\benchmark\run_dlss_fg_rt_mfg4.bat dist\
           Copy-Item tools\benchmark\run_fg_2x.bat dist\
+          Copy-Item tools\benchmark\run_fg_mfg4.bat dist\
           Copy-Item tools\benchmark\install_streamline.bat dist\
           Copy-Item tools\benchmark\README.txt dist\
           Copy-Item tools\benchmark\REFERENCE_TEST.md dist\

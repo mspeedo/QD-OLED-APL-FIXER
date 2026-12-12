@@ -49,11 +49,12 @@ float2 LakeRippleSlope(float2 p)
     return 70*float2(dot(w4,gx)+dot(dw,x),dot(w4,gz)+dot(dw,z));
 }
 
-// A shared wind axis, with individual bands deviating slightly around it.
-// The wave crests run predominantly across the lake, not in a crossed grid.
+// Wind travels predominantly camera-left to camera-right for the static
+// view (camera faces +Z). A slight diagonal keeps moving specular detail
+// visible and avoids exact alignment with the screen axes.
 float2 LakeWindAxis()
 {
-    return float2(.28,.96);
+    return float2(0.94699,0.32127);
 }
 float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
                    out float2 roughness)
@@ -61,16 +62,16 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     // Independent, overlapping gradient-noise bands replace the periodic
     // crossed sine waves and the fixed-distance coarse-wave transition.
     // The projected pixel footprint alone determines which scales survive.
-    float2 swell=sin(float2(dot(p,float2(.28,.11)),dot(p,float2(-.07,.42)))-t*float2(1.71,2.04));
-    float wind=.74+.26*sin(dot(p,float2(.20,-.35))-t*.69+swell.x);
-    p+=swell*.13;
+    float2 swell=sin(float2(dot(p,float2(0.25071,-0.16627)),dot(p,float2(0.30389,0.29824)))-t*float2(1.71,2.04));
+    float wind=.74+.26*sin(dot(p,float2(-0.17199,-0.36458))-t*.69+swell.x);
+    p+=(swell.x*float2(0.57358,-0.81915)+swell.y*float2(0.81915,0.57358))*.13;
     // Each band's first axis is approximately wind-aligned and its
     // second axis is stretched along the crests. Different rotations,
     // scales and phases keep the pattern irregular.
-    float2 a0=float2(.0784,.2688);
-    float2 b0=float2(.1248,-.0364);
-    float2 a1=float2(.055,.547);
-    float2 b1=float2(.229,-.023);
+    float2 a0=float2(0.26516,0.08996);
+    float2 b0=float2(0.04177,-0.12311);
+    float2 a1=float2(0.47962,0.26869);
+    float2 b1=float2(0.11251,-0.20078);
     float2 u0=float2(dot(p,a0),dot(p,b0));
     float2 u1=float2(dot(p,a1),dot(p,b1));
     float4 lowFilter=LakeWaveFilter(6*float4(a0.x,b0.x,a1.x,b1.x),6*float4(a0.y,b0.y,a1.y,b1.y),V,range,invHeight);
@@ -84,10 +85,10 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     // Stretch the short ripples along the crests and advect them with
     // the swell. Filter both axes of each band at the projected footprint.
     float2 q=p-.68*tilt;
-    float2 a2=float2(.64,1.50);
-    float2 b2=float2(.72,-.31);
-    float2 a3=float2(.60,3.78);
-    float2 b3=float2(1.48,-.235);
+    float2 a2=float2(1.59582,0.33611);
+    float2 b2=float2(0.15904,-0.7676);
+    float2 a3=float2(3.44054,1.67663);
+    float2 b3=float2(0.65639,-1.34714);
     float4 band=LakeWaveFilter(6*float4(a2.x,b2.x,a3.x,b3.x),6*float4(a2.y,b2.y,a3.y,b3.y),V,range,invHeight);
     float2 resolved=band.xz*band.yw;
     float2 u=float2(dot(q,a2),dot(q,b2));

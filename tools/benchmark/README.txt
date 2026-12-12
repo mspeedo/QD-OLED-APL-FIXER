@@ -220,7 +220,9 @@ Experimental RTX 40 multi-frame generation (optional, third-party):
      module there as MFG\version.dll. Do not overwrite any existing DLLs.
   4. Run run_dlss_fg_rt_mfg4.bat, or append --mfg-unlocker to an explicit
      BenchmarkHost12.exe command with --framegen 4.
-  The launcher uses RT High, DLSS Quality, 4x FG, static camera, uncapped
+  For native resolution with no DLSS Super Resolution, run run_fg_mfg4.bat.
+  Optional first argument: off, high or pt (RT preset, default high).
+  The DLSS Quality launcher uses RT High, DLSS Quality, 4x FG, static camera, uncapped
   FPS, daylight and PQ HDR. Leave the external mod on Follow game if offered.
   No third-party module is bundled or downloaded automatically. The normal
   launcher does not request the mod. Remove the MFG directory to uninstall.
