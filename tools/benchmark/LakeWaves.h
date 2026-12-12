@@ -52,26 +52,21 @@ float2 LakeRippleSlope(float2 p)
 float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
                    out float2 roughness)
 {
-    float4 frequency = float4(1.37, 2.58, 5.3, 10.1);
-    float4 along = float4(0.82, -0.53, 0.96, 0.30);
-    float4 across = float4(0.572, 0.848, -0.28, 0.954);
+    // Independent, overlapping gradient-noise bands replace the periodic
+    // crossed sine waves and the fixed-distance coarse-wave transition.
+    // The projected pixel footprint alone determines which scales survive.
     float2 swell=sin(float2(dot(p,float2(.28,.11)),dot(p,float2(-.07,.42)))-t*float2(1.71,2.04));
     float wind=.74+.26*sin(dot(p,float2(.20,-.35))-t*.69+swell.x);
     p+=swell*.13;
-    float4 phase = (p.x * along + p.y * across) * frequency;
-    float4 slope = cos(phase - t * float4(3.666, 5.031, 7.211, 9.954));
-    slope *= float4(0.044, 0.027, 0.016, 0.009);
-    slope*=wind*LakeWaveFilter(along*frequency,across*frequency,V,range,invHeight);
-    // The last coherent sinusoids form a crossed lattice once the finer
-    // waves are filtered out. Replace them progressively with broad,
-    // non-periodic wavelets instead of blurring the distant lake flat.
-    float distant=smoothstep(32.0,100.0,range);
-    float2 tilt=(float2(dot(slope,along),dot(slope,across))+swell*.014)*(1-distant);
-    [branch] if(distant>0) {
-        float2 broad=LakeRippleSlope(float2(dot(p,float2(.19,.07)),dot(p,float2(-.04,.29)))-t*float2(.21,.12));
-        float4 lowFilter=LakeWaveFilter(float4(1.3,-.25,0,0),float4(.48,1.95,0,0),V,range,invHeight);
-        tilt+=broad*(.014*distant*lowFilter.x*lowFilter.y);
-    }
+    float2 u0=float2(dot(p,float2(.22,.07)),dot(p,float2(-.04,.29)));
+    float2 u1=float2(dot(p,float2(.56,-.15)),dot(p,float2(.09,.38)));
+    float4 lowFilter=LakeWaveFilter(float4(1.32,-.24,3.36,.54),float4(.42,1.74,-.90,2.28),V,range,invHeight);
+    float2 lowResolved=lowFilter.xz*lowFilter.yw;
+    float2 g0=LakeRippleSlope(u0-t*float2(.21,.12));
+    float2 g1=LakeRippleSlope(u1-t*float2(.51,-.17)+31.7);
+    // Transform the noise gradients back to world-space slopes.
+    float2 tilt=wind*(lowResolved.x*.100*float2(.22*g0.x-.04*g0.y,.07*g0.x+.29*g0.y)
+                     +lowResolved.y*.050*float2(.56*g1.x+.09*g1.y,-.15*g1.x+.38*g1.y));
 
     // Stretch the short ripples along the crests and advect them with
     // the swell. Filter both axes of each band at the projected footprint.
@@ -85,9 +80,13 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     tilt+=wind*resolved.x*.0105*float2(1.60*r.x-.15*r.y,.30*r.x+.80*r.y);
     tilt+=wind*resolved.y*.0035*float2(3.67*s.x+.43*s.y,-1.08*s.x+1.47*s.y);
 
-    // Only the unresolved portion broadens the microfacet distribution.
+    // Transfer the filtered-out slope energy into anisotropic roughness
+    // instead of losing it as the footprint grows. The near-field base
+    // roughness and the two fine ripple bands remain unchanged.
     float2 lost=1-resolved*resolved;
-    float2 variance=float2(dot(lost,float2(.0020,.0012)),dot(lost,float2(.0006,.0003)));
+    float2 lowLost=1-lowResolved*lowResolved;
+    float2 variance=float2(dot(lost,float2(.0020,.0012)),dot(lost,float2(.0006,.0003)))
+                   +float2(dot(lowLost,float2(.0009,.0013)),dot(lowLost,float2(.0013,.0007)));
     roughness=sqrt(float2(.030,.0075)+wind*wind*variance);
     return normalize(float3(-tilt.x,1.0,-tilt.y));
 }
