@@ -65,18 +65,29 @@ float3 ReconstructWorldPosRT(float2 uv, float d)
 }
 
 // Decode SetRtSurface. The sign of w distinguishes deforming vegetation.
-float4 Surface(int2 px)
+float4 Surface(int2 px, out float mapVisibility)
 {
     float a = g_Direct.Load(int3(px, 0)).a;
+    mapVisibility = 1.0;
     if(a==2048.0) return float4(0,1,0,3); // unoccluded lamp emission
     float b = g_Ambient.Load(int3(px, 0)).a;
     uint2 packed = uint2(a < 0.0 ? -1.0 - a : a, b < 0.0 ? -1.0 - b : b);
+    // SetRtSurface stores three visibility bits above each normal byte.
+    mapVisibility = float((packed.x >> 8) | ((packed.y >> 8) << 3)) / 63.0;
     float2 oct = float2(packed & 255u) * (2.0 / 255.0) - 1.0;
     float3 n = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
     float fold = saturate(-n.z);
     n.xy += float2(n.x < 0.0 ? fold : -fold, n.y < 0.0 ? fold : -fold);
     // +1 terrain, +2 structures, -1 animated foliage, -2 swaying grass.
     return float4(normalize(n), (a < 0.0 ? -1.0 : 1.0) * (b < 0.0 ? 2.0 : 1.0));
+}
+
+// Keep the full distant response and the night preset. The smooth fade
+// spans the transition from the foreground meadow to the lake.
+float ForegroundShade(float z, float sunVisibility)
+{
+    return g_SunDir.w > 1.5 ? 0.0 :
+        (1.0 - smoothstep(12.0, 40.0, z)) * (1.0 - saturate(sunVisibility));
 }
 
 float3 UnpackNormal(uint p)
@@ -278,7 +289,8 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(px) + 0.5) * g_RtDims.zw;
     float3 wp0 = ReconstructWorldPosRT(uv, d0);
     float  z0  = LinearizeDepthRT(d0);
-    float4 surface = Surface(px);
+    float mapVisibility;
+    float4 surface = Surface(px, mapVisibility);
     if(surface.w==3.0) {
         g_RtLightOut[px]=1.0.xxxx;
         return;
@@ -315,7 +327,9 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         }
         sunVisSum /= float(sunRayCount);
     }
-    else sunVisSum = 1.0;
+    // Animated direct lighting already includes the map shadow. Its spare
+    // visibility channel guides blade occlusion only, never a second sun term.
+    else sunVisSum = mapVisibility;
 
     // 2. Hardware RTAO + Directional Sky-Dome Emission + 1-2 Bounce Colored Diffuse GI
     uint giRayCount = (rtMode >= 3u) ? 4u : ((rtMode == 2u) ? 2u : 1u);
@@ -331,6 +345,11 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
 
     float3 giSum = 0.0.xxx;
     float  aoSum = 0.0;
+    // Geometry several metres away already blocks the sky rays. In shade,
+    // shift part of the additional AO toward the raster GTAO radius while
+    // retaining the same contact response for hits within 15 cm.
+    float localWeight = 0.58 * ForegroundShade(z0, min(mapVisibility, sunVisSum));
+    float localRadius = clamp(0.85 + z0 * 0.032, 0.85, 2.8);
 
     [loop]
     for (uint g = 0u; g < giRayCount; ++g)
@@ -358,7 +377,9 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
             float hitT = q.CommittedRayT();
-            aoSum += smoothstep(0.15, 6.5, hitT);
+            float broad = smoothstep(0.15, 6.5, hitT);
+            float local = smoothstep(0.15, localRadius, hitT);
+            aoSum += lerp(broad, local, localWeight);
             if (hitT >= 32.0) continue; // zero attenuation, still blocks the sky
             uint instId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
             float3 hitN = HitNormal(instId, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(),
@@ -607,7 +628,8 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
             continue;
         }
         tileDepth[k] = LinearizeDepthRT(d);
-        tileSurface[k] = Surface(p);
+        float unusedVisibility;
+        tileSurface[k] = Surface(p, unusedVisibility);
         tileLight[k] = g_RawInput.Load(int3(p,0));
     }
     GroupMemoryBarrierWithGroupSync();
@@ -657,7 +679,9 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
     // before temporal accumulation to avoid feeding it back every frame.
     [branch] if(minClass < -1.5 && z<95.0 && (surf.w < -1.5 || surf.w == 1.0))
     {
-        float visibility=GrassSkyVisibility(center,z);
+        // The material already shades blade roots. Ease the extra horizon
+        // occlusion in shade, retaining the blade pattern and sunlit contrast.
+        float visibility=lerp(GrassSkyVisibility(center,z),1.0,0.32*ForegroundShade(z,mean.a));
         mean.rgb*=visibility;
         second.rgb*=visibility*visibility;
     }
