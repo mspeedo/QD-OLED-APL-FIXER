@@ -24,15 +24,11 @@ inline float shapeTerrain(float x, float z, float h, float macro, float mid) {
         h+=flank*(11.0f*spine*spine*spine-4.1f*SmoothstepF(0.13f,0.008f,chute)+
             0.83f*std::sin(h*1.35f+x*0.32f+mid*6));
     }
-    // A distant glacial cirque behind the grassy saddle. The central notch
-    // remains below the sun and leaves the balloons against open sky.
-    if(z>151 && std::fabs(x)<76) {
-        float ridgeZ=200+12*std::sin(.083f*x+mid);
-        float envelope=SmoothstepF(0,1,1-std::fabs(z-ridgeZ)/48);
-        float buttress=1-std::fabs(Noise2DCPU(.095f*x+macro,.038f*z)*2-1);
-        float summit=19+16*std::fabs(std::sin(.069f*x+1.8f*mid))+14*buttress*buttress;
-        float rise=summit*envelope*(1-SmoothstepF(43,76,std::fabs(x)));
-        h=std::max(h,rise);
+    // Close the lake with a low rolling bank before the water mesh
+    // ends at z=198. Leave the mountain silhouettes on both sides intact.
+    if(z>151 && std::fabs(x)<54) {
+        float bank=SmoothstepF(151,196,z)*(1-SmoothstepF(31,54,std::fabs(x)));
+        h=LerpF(h,6.f+5.f*macro+2.f*mid,bank);
     }
     if (x < -32 || x > 19 || z < -23 || z > 39) return h;
     float yard=std::max(std::fabs(x-lodgeX)-5.9f,std::fabs(z-lodgeZ)-5.2f);
