@@ -8,6 +8,8 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     bool structure=id!=8 && id!=9;
     float blocked=saturate((-meta.x-float(id))*2.5);
     float3 geomN=N;
+    // Keep the timber courses continuous across wall sections around openings.
+    if(id==1 && abs(N.y)<.5) uv=float2(abs(N.z)>.5 ? wp.x : wp.z,wp.y-2.66);
     float2 woodUV=uv*float2(0.23,1.34);
     float2 barkUV=id==9 ? float2(wp.x+wp.z,wp.y*.75) : woodUV.yx;
     float grain=g_TexBarkAlbedo.Sample(g_AnisoWrap,barkUV).r;
@@ -46,13 +48,15 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     }
     else if(id==5)
     {
-        float3 R=reflect(-V,N);
-        float fres=.055+.945*pow(1-saturate(dot(V,N)),5);
-        c=float3(.016,.028,.034);
-        emission=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,saturate(R.y*2))*fres*(.34+.66*smoothstep(-.16,.22,R.y));
-        float warm=g_SunDir.w>1.5 ? 290.0 : (g_SunDir.w<.5 ? 86.0 : 4.0);
-        emission+=float3(1,.44,.126)*warm*meta.y*(.72+.28*smoothstep(0,.8,uv.y));
-        gloss=.13;
+        float warm=g_SunDir.w>1.5 ? 420.0 : (g_SunDir.w<.5 ? 165.0 : 38.0);
+        emission=float3(1,.52,.21)*warm*(.78+.22*saturate(N.y+1));
+        c=0.0.xxx;
+    }
+    else if(id==11)
+    {
+        float folds=sin(uv.x*68+sin(wp.y*6)*.52);
+        c=float3(.71,.55,.36)*(.72+.24*folds);
+        gloss=.9;
     }
     else if(id==8)
     {
@@ -73,11 +77,19 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     float spec=EvalGGXSpecular(N,V,g_SunDir.xyz,gloss,id==6 ? .36 : .04);
     float3 direct=(c*ndl*1.62+spec*.65)*sun*g_SunColorNits.rgb;
     float3 diffuse=lerp(g_HorizonNits.rgb*.067,g_ZenithNits.rgb*.16,saturate(N.y*.5+.5));
-    // RT already resolves part of the occlusion. Retain the tight contact
-    // detail lost to ray offsets and filtering without dimming lit windows.
+    // Warm room bounce is local to the inside of the shell.
+    float3 room=wp-float3(-11,2.15,21);
+    if(abs(room.x)<3.86 && abs(room.z)<2.70 && room.y>.5 && room.y<5.8) {
+        float3 toLamp=room.y>3.5 ? float3(-.28,4.22,-1.66)-room :
+            float3((room.x>0 ? 2.44 : -2.44)-.32,1.99,-1.34)-room;
+        float3 toHall=float3(-.66,2.02,.55)-room;
+        float bounce=1/(.45+dot(toLamp,toLamp))+.76/(.45+dot(toHall,toHall));
+        diffuse+=float3(1,.48,.18)*bounce*(g_SunDir.w>1.5 ? 298 : (g_SunDir.w<.5 ? 120 : 17));
+    }
+    // RT already resolves part of the occlusion. Retain tight contacts.
     float skyVisibility=1-blocked*(g_ExtraParams.x>1.5 ? .52 : .87);
     float3 fill=EvalShadowFill(N,sh,ndl,1)*(structure ? .65 : 1.0);
-    float3 ambient=c*(diffuse+fill)*skyVisibility+EvalNightLights(wp,N,c)+emission;
+    float3 ambient=c*(diffuse+fill)*skyVisibility+EvalNightLights(wp,N,c);
     SceneMRT o;
     o.direct=float4(max(direct,0.0.xxx),1);
     o.ambient=float4(max(ambient,0.0.xxx),1);
@@ -88,6 +100,9 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
         SetRtSurface(o,geomN,sh,false);
         if(structure) o.ambient.a=-1.0-o.ambient.a;
     }
+    // Reserve +2048 (the packed normal range ends at +2047) for lamp
+    // radiance, which must not be multiplied by solar visibility or AO.
+    if(id==5) o.direct=float4(emission,2048.0);
     return o;
 }
 

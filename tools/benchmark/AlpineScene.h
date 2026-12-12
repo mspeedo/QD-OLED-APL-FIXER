@@ -3,7 +3,7 @@
 // Distances in metres, lake level Y=0. The terrain, trail, vegetation masks
 // and buildings all use the same local coordinates. No per-frame mesh work.
 namespace alpine {
-constexpr float lodgeX = -11.0f, lodgeZ = 21.0f, apron = 2.15f;
+#include "AlpinePanes.h"
 inline float pathX(float z) {
     float t = ClampF((z+23.0f)/39.0f,0,1);
     return LerpF(-4.7f,lodgeX,t)+std::sin(12.56637f*t)*1.32f;

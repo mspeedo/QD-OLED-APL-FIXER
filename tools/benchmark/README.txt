@@ -10,8 +10,10 @@ Both render the same procedurally generated valley at native display scale.
 A winding trail crosses the meadow to a stone and cedar chalet. A split
 rail fence, roof slates, window muntins and the planks of the landing add
 fine geometry at different depths. The static mesh participates in shadow
-maps, camera motion vectors and the DXR scene. The chalet windows glow at
-sunset and illuminate the porch at night.
+maps, camera motion vectors and the DXR scene. Transparent panes reveal
+curtains, lamps and shelving. The panes reflect the environment at grazing
+angles. DXR adds reflections of nearby geometry. The depth buffer retains
+the surfaces visible through the glass.
 
 The foreground contains wind-driven grasses, trail-side wildflowers and
 broadleaf trees. The higher slopes carry small groups of static spruce.
@@ -46,9 +48,11 @@ Primary visibility is rasterized in every preset.
 
 The scene uses mesh normals at secondary hits, a slope-aware material
 approximation, and one wave field for the lake, reflected sky and geometry.
-Grass and flowers cast shadow-map shadows. Wind-driven vegetation uses
-animated shadow maps for direct lighting. Trees in the acceleration
-structure retain their rest pose for indirect rays and reflections.
+Wind-driven vegetation casts animated shadows. Grass cards use their alpha
+masks in both shadow cascades. In RT modes, the denoiser also estimates
+local occlusion from visible grass depths. Moving blades stay outside the
+static ray tracing geometry. Trees in the acceleration structure retain
+their rest pose for indirect rays and reflections.
 The static acceleration structure is reused. Async compute overlaps the
 sky pass and finishes before compositing. No synthetic probe dispatch
 runs during ReShade. The optional --flush-l2 stress test remains separate.

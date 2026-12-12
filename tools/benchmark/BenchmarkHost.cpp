@@ -516,7 +516,7 @@ struct SceneMRT
 };
 
 // Two spare FP16 MRT channels carry an octahedral normal (8+8 bits), CSM
-// visibility (6 bits) and signs for wind (direct) and structures (ambient). All integers
+// visibility (6 bits) and signs for animated surfaces and subtypes (structure or grass). All integers
 // through 2048 are exact in half precision. Decode only with point loads.
 void SetRtSurface(inout SceneMRT o, float3 N, float visibility, bool animated)
 {
@@ -933,6 +933,33 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     o.worldPos = v.pos; o.worldNrm = v.norm; o.uv = v.uv; o.meta = v.meta;
     o.pos = mul(float4(v.pos, 1.0), g_ViewProj);
     return o;
+}
+
+// A single transparent layer over the actual room. Leave the room depth
+// and motion buffers intact for TAA, Streamline and ReShade.
+float4 PSWindowMain(TerrainPSIn i) : SV_Target
+{
+    float3 N=normalize(i.worldNrm);
+    float3 V=normalize(g_CamPos.xyz-i.worldPos);
+    float3 R=reflect(-V,N);
+    float4 hit=0.0.xxxx;
+    if(g_ExtraParams.x>1.5) {
+        float4 traced=g_TexWaterRtRefl.Load(int3(i.pos.xy,0));
+        hit=float4(traced.rgb,saturate(traced.a-2.0));
+    }
+    float3 reflection=hit.rgb;
+    [branch] if(hit.a<1.0) {
+        float3 sky=EvalSkyNits(i.worldPos,normalize(float3(R.x,max(.015,R.y),R.z)),10,3);
+        float3 ground=g_HorizonNits.rgb*float3(.16,.22,.11);
+        reflection=lerp(lerp(ground,sky,smoothstep(-.06,.08,R.y)),hit.rgb,hit.a);
+    }
+    // Combine the front and back air/glass interfaces of a thin sheet.
+    float F=.042+.958*pow(1-saturate(dot(N,V)),5);
+    float reflectance=2*F/(1+F);
+    float2 edgeDistance=min(i.uv,1-i.uv)*i.meta;
+    float rim=1-smoothstep(0,.035,min(edgeDistance.x,edgeDistance.y));
+    float opacity=reflectance+(1-reflectance)*(.075+.24*rim);
+    return float4(reflection*float3(.90,.98,1.0)*(reflectance/opacity),opacity);
 }
 
 // Three independent world-space scales retain readable distant cliffs and fine nearby grit.
@@ -1355,10 +1382,22 @@ float3 TransformGrassPos(GrassVSIn v, out float3 outNorm, out float outGust, flo
     return v.posScale.xyz + rp;
 }
 
-float4 VSGrassShadow(GrassVSIn v) : SV_Position
+struct GrassShadowPSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+GrassShadowPSIn VSGrassShadow(GrassVSIn v)
 {
     float3 n; float gust;
-    return mul(float4(TransformGrassPos(v, n, gust, g_CamPos.w), 1.0), g_LightViewProjNear);
+    float3 wp=TransformGrassPos(v,n,gust,g_CamPos.w);
+    GrassShadowPSIn o;
+    o.pos=mul(float4(wp,1),g_ExtraParams.z>.5 ? g_LightViewProjFar : g_LightViewProjNear);
+    o.uv=v.uv;
+    return o;
+}
+
+void PSGrassShadow(GrassShadowPSIn i)
+{
+    // Match the visible cutout so gaps between blades transmit sunlight.
+    // Shadow texels use the light footprint, independent of DLSS mip bias.
+    clip(g_TexGrassCardAlb.SampleBias(g_LinearClamp,i.uv,-.35).a-.36);
 }
 
 GrassPSIn VSGrassShared(GrassVSIn v)
@@ -1382,7 +1421,7 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
     float3 V   = normalize(g_CamPos.xyz - wp);
     float  tip = i.meta.x;
 
-    float sh  = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, 1.15);
+    float sh  = SampleShadowCSM(wp, float3(0.0, 1.0, 0.0), i.pos.xy, .55);
     float ndl = saturate(dot(diffN, g_SunDir.xyz) * 0.80 + 0.20);
     float ao  = lerp(0.14, 1.0, pow(tip, 0.78));
 
@@ -1394,7 +1433,9 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
     float3 direct  = albedo * (g_SunColorNits.rgb * (ndl * sh * 1.62) + g_SunColorNits.rgb * float3(1.06, 1.22, 0.40) * (backLit * 1.05))
                    + g_SunColorNits.rgb * (specTint * (specGGX * 0.78) + dewSpec * sh);
     float3 ambSky  = lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.140, tip) * ao;
-    float3 ambient = albedo * (ambSky + EvalShadowFill(diffN, sh, ndl, ao)) + EvalNightLights(wp, diffN, albedo);
+    // Indirect fill entering the clump is attenuated along with skylight.
+    float3 fill=EvalShadowFill(diffN,sh,ndl,ao)*lerp(.24,.92,ao);
+    float3 ambient = albedo * (ambSky + fill) + EvalNightLights(wp, diffN, albedo);
 
     SceneMRT o;
     o.direct  = float4(max(direct, 0.0.xxx), 1.0);
@@ -1402,7 +1443,10 @@ SceneMRT ShadeGrassPBR(GrassPSIn i, float3 albedo, float3 diffN, float3 specN, f
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,i.prevWorld); o.depth=i.pos.z;
 #endif
-    if (g_ExtraParams.x > 1.5) SetRtSurface(o, diffN, sh, true);
+    if (g_ExtraParams.x > 1.5) {
+        SetRtSurface(o,diffN,sh,true);
+        o.ambient.a=-1.0-o.ambient.a; // both signs set identify grass in the RT tile
+    }
     return o;
 }
 
@@ -2000,6 +2044,7 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     if (tracedLake)
     {
         rtRefl = g_TexWaterRtRefl.Load(int3(i.pos.xy, 0));
+        if(rtRefl.a>=2.0) rtRefl=0.0.xxxx; // pane reflection
         // Negative coverage encodes an occluded solar ray even for sky misses.
         if(rtRefl.a<0) {
             rtRefl.a=saturate(-1.0-rtRefl.a);
@@ -2334,6 +2379,7 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     }
 
     float4 sunBuffer = g_PostTex0.Load(pixel);
+    if(sunBuffer.a==2048.0) return float4(sunBuffer.rgb,1);
     float4 skyBuffer = g_PostTex1.Load(pixel);
     float3 direct = sunBuffer.rgb;
     float3 ambient = skyBuffer.rgb;
@@ -3079,7 +3125,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         }
         std::vector<uint8_t> alb, nrm;
         c.ExportWithDilation(alb, nrm);
-        mcGCardA = BuildMipChainCPU(S, S, std::move(alb), 0.36f, false);
+        mcGCardA = BuildMipChainCPU(S, S, std::move(alb), 0.36f, false, .50f);
         mcGCardN = BuildMipChainCPU(S, S, std::move(nrm), 0.0f, true);
     });
 
@@ -3107,7 +3153,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
 
 #include "AlpineMesh.h"
 
-static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint32_t> &indices)
+static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint32_t> &indices, std::vector<TerrainVertex>& panes)
 {
     const int N = 512;
     const float span = 270.0f, half = span * 0.5f;
@@ -3140,7 +3186,7 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
         }
     alpine::Mesh scenery{verts,indices};
     size_t firstStructure=verts.size();
-    scenery.chalet();
+    scenery.chalet(panes);
     scenery.landing();
     scenery.bake(firstStructure);
 }
@@ -4659,6 +4705,7 @@ static int RunBenchmark(int argc, char **argv)
             const Entry entries[] = {
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainShadow",      "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainMain",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWindowMain",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTerrainMain",        "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderShadow",      "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderMain",        "vs_5_0" },
@@ -4671,6 +4718,7 @@ static int RunBenchmark(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSFlowerMain",         "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSFlowerMain",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShadow",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSGrassShadow",       "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShared",        "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSNearGrassMain",      "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",       "ps_5_0" },
@@ -4921,15 +4969,16 @@ static int RunBenchmark(int argc, char **argv)
     std::fprintf(stderr,"[BenchmarkHost] Compiling landscape graphics shaders.\n");
     // --- Compile graphics shaders ---
     ComPtr<ID3DBlob> bVsFlowerSh,bVsFlower,bPsFlower;
-    ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bVsBldSh, bVsBld, bPsBld;
+    ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bPsWindow, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
-    ComPtr<ID3DBlob> bVsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
+    ComPtr<ID3DBlob> bVsGrassSh, bPsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
     ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWindowMain",         "ps_5_0", bPsWindow))   return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow",      "vs_5_0", bVsBldSh))     return 23;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderMain",        "vs_5_0", bVsBld))       return 24;
@@ -4939,6 +4988,7 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTreeMain",           "vs_5_0", bVsTree))      return 28;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTreeMain",           "ps_5_0", bPsTree))      return 29;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSGrassShadow",        "vs_5_0", bVsGrassSh))   return 30;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSGrassShadow",        "ps_5_0", bPsGrassSh))   return 30;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSGrassShared",        "vs_5_0", bVsGrass))     return 31;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSNearGrassMain",      "ps_5_0", bPsNearGrass)) return 32;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
@@ -4964,10 +5014,11 @@ static int RunBenchmark(int argc, char **argv)
        FAILED(device->CreateVertexShader(bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),nullptr,&vsFlower)) ||
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
     ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
-    ComPtr<ID3D11PixelShader>  psTer, psBld, psTreeSh, psTree, psNearGrass, psMidGrass, psSky, psWater;
+    ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psWater;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
+    if(FAILED(device->CreatePixelShader(bPsWindow->GetBufferPointer(),bPsWindow->GetBufferSize(),nullptr,&psWindow))) return 49;
     device->CreatePixelShader( bPsTer->GetBufferPointer(),       bPsTer->GetBufferSize(),       nullptr, &psTer);
     device->CreateVertexShader(bVsBldSh->GetBufferPointer(),     bVsBldSh->GetBufferSize(),     nullptr, &vsBldSh);
     device->CreateVertexShader(bVsBld->GetBufferPointer(),       bVsBld->GetBufferSize(),       nullptr, &vsBld);
@@ -4978,6 +5029,7 @@ static int RunBenchmark(int argc, char **argv)
     device->CreatePixelShader( bPsTree->GetBufferPointer(),      bPsTree->GetBufferSize(),      nullptr, &psTree);
     device->CreateVertexShader(bVsGrassSh->GetBufferPointer(),   bVsGrassSh->GetBufferSize(),   nullptr, &vsGrassSh);
     device->CreateVertexShader(bVsGrass->GetBufferPointer(),     bVsGrass->GetBufferSize(),     nullptr, &vsGrass);
+    if(FAILED(device->CreatePixelShader(bPsGrassSh->GetBufferPointer(),bPsGrassSh->GetBufferSize(),nullptr,&psGrassSh))) return 30;
     device->CreatePixelShader( bPsNearGrass->GetBufferPointer(), bPsNearGrass->GetBufferSize(), nullptr, &psNearGrass);
     device->CreatePixelShader( bPsMidGrass->GetBufferPointer(),  bPsMidGrass->GetBufferSize(),  nullptr, &psMidGrass);
     device->CreateVertexShader(bVsSky->GetBufferPointer(),       bVsSky->GetBufferSize(),       nullptr, &vsSky);
@@ -5050,10 +5102,10 @@ static int RunBenchmark(int argc, char **argv)
     // Keep shader names in the native wrapper so a failed PSO identifies the
     // exact pair, even on installations without the optional debug layer.
 #define NAME_SHADER(s) if(s)s->name=#s
-    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);
+    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);NAME_SHADER(psWindow);
     NAME_SHADER(vsBldSh);NAME_SHADER(vsBld);NAME_SHADER(psBld);
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
-    NAME_SHADER(vsGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
+    NAME_SHADER(vsGrassSh);NAME_SHADER(psGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
     NAME_SHADER(vsFlowerSh);NAME_SHADER(vsFlower);NAME_SHADER(psFlower);
     NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
     NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
@@ -5163,7 +5215,7 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     BakedTextures tex = BakeAllTexturesParallel(device.Get());
 
-    std::vector<TerrainVertex> terV;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV, terI);
+    std::vector<TerrainVertex> terV,panes;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV,terI,panes);
     std::vector<BoulderVertex> bldV;  std::vector<uint32_t> bldI;  BuildBoulderMesh(bldV, bldI);
     std::vector<TreeVertex>    bhV;   std::vector<uint32_t> bhI;   BuildBroadleafTreeMesh(bhV, bhI, true);
     std::vector<TreeVertex>    bfV;   std::vector<uint32_t> bfI;   BuildBroadleafTreeMesh(bfV, bfI, false);
@@ -5190,6 +5242,8 @@ static int RunBenchmark(int argc, char **argv)
     }
     std::printf("[BenchmarkHost] Wildflowers: %zu\n",inst.flowers[0].size()+inst.flowers[1].size()+inst.flowers[2].size());
 
+    auto vbPanes=CreateImmutableBuffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,panes);
+    if(!vbPanes) return 49;
     auto vbTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, terV);
     auto ibTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  terI);
     auto vbBld  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, bldV);
@@ -6118,6 +6172,30 @@ static int RunBenchmark(int argc, char **argv)
             }
         };
 
+        auto drawGrassShadows=[&](const std::array<CullPlane,6>& planes,bool nearCascade) {
+            UINT strides[2]={sizeof(GrassVertex),sizeof(GrassInstance)},offs[2]={0,0};
+            context->RSSetState(rsShadowFoliage.Get());
+            context->IASetInputLayout(ilGrass.Get());
+            context->VSSetShader(vsGrassSh.Get(),nullptr,0);
+            if(nearCascade) {
+                ID3D11Buffer *blades[2]={vbNG.Get(),vbNGI.Get()};
+                context->IASetVertexBuffers(0,2,blades,strides,offs);
+                context->IASetIndexBuffer(ibNG.Get(),DXGI_FORMAT_R32_UINT,0);
+                context->PSSetShader(nullptr,nullptr,0);
+                drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,planes);
+            }
+            ID3D11ShaderResourceView *mask=tex.grassCardAlb.Get();
+            context->PSSetShaderResources(10,1,&mask);
+            context->PSSetShader(psGrassSh.Get(),nullptr,0);
+            context->IASetIndexBuffer(ibMG.Get(),DXGI_FORMAT_R32_UINT,0);
+            ID3D11Buffer *cards[2]={vbMG.Get(),vbMGI.Get()};
+            context->IASetVertexBuffers(0,2,cards,strides,offs);
+            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,planes);
+            cards[1]=vbFGI.Get();
+            context->IASetVertexBuffers(0,2,cards,strides,offs);
+            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,planes);
+        };
+
         gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
         gpuProfiler.Begin(context.Get());
         if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode)
@@ -6148,14 +6226,6 @@ static int RunBenchmark(int argc, char **argv)
                 context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
             }
             {
-                UINT strides[2] = { sizeof(GrassVertex), sizeof(GrassInstance) }, offs[2] = { 0, 0 };
-                ID3D11Buffer *vbsN[2] = { vbNG.Get(), vbNGI.Get() };
-                context->IASetInputLayout(ilGrass.Get()); context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
-                context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
-                context->VSSetShader(vsGrassSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-                drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,nearPlanes);
-            }
-            {
                 ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
                 ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
                 context->PSSetShaderResources(6, 1, shLeaf); context->PSSetShaderResources(8, 1, shConif);
@@ -6167,6 +6237,7 @@ static int RunBenchmark(int argc, char **argv)
             }
     
             drawFlowers(true,nearPlanes);
+            drawGrassShadows(nearPlanes,true);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
     
             // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
@@ -6204,6 +6275,7 @@ static int RunBenchmark(int argc, char **argv)
             }
     
             drawFlowers(true,farPlanes);
+            drawGrassShadows(farPlanes,false);
             shadowsValid=true;shadowTime=fcb.camPos[3];shadowLighting=winState.lightingMode;
             fcb.extraParams[2]=0.0f;
             uploadCB(fcb);
@@ -6385,7 +6457,7 @@ static int RunBenchmark(int argc, char **argv)
 
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
         }
-        // --- PASS 2f: Depth-Aware Alpine Lake Water ---
+        // --- PASS 2f: Transparent glazing and depth-aware lake water ---
         context->OMSetBlendState(bsAlpha.Get(), nullptr, 0xFFFFFFFF);
         {
             context->PSSetShaderResources(0, 14, sceneSrvs);
@@ -6398,6 +6470,20 @@ static int RunBenchmark(int argc, char **argv)
                 context->PSSetShaderResources(15, 1, wRt);
             }
 #endif
+            // Blend glass into color only, preserving interior depth and motion.
+            ID3D11RenderTargetView *windowOut=sceneRtv.Get();
+            context->OMSetRenderTargets(1,&windowOut,depthDsvRO.Get());
+            context->RSSetState(rsSolidBack.Get());
+            UINT paneStride=sizeof(TerrainVertex),paneOffset=0;
+            ID3D11Buffer *paneBuffer=vbPanes.Get();
+            context->IASetInputLayout(ilTer.Get());
+            context->IASetVertexBuffers(0,1,&paneBuffer,&paneStride,&paneOffset);
+            context->VSSetShader(vsTer.Get(),nullptr,0);
+            context->PSSetShader(psWindow.Get(),nullptr,0);
+            context->Draw(static_cast<UINT>(panes.size()),0);
+            ID3D11RenderTargetView *waterOut[]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+            context->OMSetRenderTargets(useSL?3:1,waterOut,depthDsvRO.Get());
+            context->RSSetState(rsSolidNone.Get());
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
             context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibWat.Get(), DXGI_FORMAT_R32_UINT, 0);

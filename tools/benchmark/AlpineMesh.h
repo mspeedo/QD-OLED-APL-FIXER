@@ -2,7 +2,7 @@
 // Static scenery shares the indexed terrain draw, both shadow cascades,
 // motion output, and terrain acceleration structure. No new render passes.
 namespace alpine {
-enum Material { Cedar=1, Trim, Slate, Masonry, Glass, Metal, Plank, Needles, Trunk, Shutter };
+enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen };
 struct Mesh {
     std::vector<TerrainVertex>& v;
     std::vector<uint32_t>& idx;
@@ -106,17 +106,62 @@ struct Mesh {
         Vec3 side=Normalize(Cross(d,{0,1,0}));
         solid((a+b)*0.5f,d,Normalize(Cross(side,d))*(height*0.5f),side*(width*0.5f),mat,tint);
     }
-    void chalet() {
+    void chalet(std::vector<TerrainVertex>& panes) {
         auto local=[&](float x,float y,float z,float w,float h,float d,Material mat,float tint=1.f) {
             box({lodgeX+x,apron+y,lodgeZ+z},w,h,d,mat,tint);
         };
-        local(0,0.11f,0,8.36f,0.82f,5.96f,Masonry);
-        local(0,2.01f,0,8,3.0f,5.7f,Cedar);
-        // Gable walls built from sawn courses, exposed roof beams and
-        // overhanging pitched slate panels. The ridge runs front to back.
-        for(int i=0;i<12;++i)
-            local(0,3.60f+i*.19f,0,8.0f-(i+.5f)*.65f,.193f,5.69f,Cedar,.85f+.14f*Hash21CPU(i,7));
         auto P=[](float x,float y,float z){return Vec3{lodgeX+x,apron+y,lodgeZ+z};};
+        // The pane is only in the transparent draw. Shadow maps and the
+        // acceleration structure both see the actual opening and interior.
+        auto pane=[&](Vec3 center,Vec3 normal,float width,float height) {
+            Vec3 up={0,1,0},right=Cross(up,normal);
+            for(int corner:{0,1,2,0,2,3}) {
+                float u=(corner==1 || corner==2)?1.f:0.f,t=corner>=2?1.f:0.f;
+                Vec3 pos=center+right*((u-.5f)*width)+up*((t-.5f)*height);
+                panes.push_back({{pos.x,pos.y,pos.z},{normal.x,normal.y,normal.z},{u,t},{width,height}});
+            }
+        };
+        // Openings are shared by all four jambs, the glass and mullions.
+        auto frame=[&](Vec3 center,Vec3 normal,float width,float height,float trim) {
+            auto part=[&](float x,float y,float w,float h,float depth,float d) {
+                Vec3 pos=center+Cross({0,1,0},normal)*x+Vec3{0,y,0}+normal*d;
+                if(normal.x==0) box(pos,w,h,depth,Trim);
+                else box(pos,depth,h,w,Trim);
+            };
+            for(float sign:{-1.f,1.f}) {
+                part(sign*(width+trim)*.5f,0,trim,height,.24f,-.07f);
+                part(0,sign*(height+trim)*.5f,width+2*trim,trim,.24f,-.07f);
+            }
+            if(width>.7f) {
+                part(0,0,.055f,height,.069f,.025f);
+                part(0,0,width,.055f,.069f,.025f);
+            }
+            pane(center,normal,width,height);
+        };
+        local(0,0.11f,0,8.36f,.82f,5.96f,Masonry);
+        local(0,2.01f,2.75f,8,3,.20f,Cedar);
+        local(0,3.46f,0,7.64f,.10f,5.33f,Plank);
+        // Split the front wall at both windows and at the door.
+        for(float s:{-1.f,1.f}) {
+            local(s*3.5225f,2.01f,-2.75f,.955f,3,.20f,Cedar);
+            local(s*1.2625f,2.01f,-2.75f,1.145f,3,.20f,Cedar);
+            local(s*2.44f,.9525f,-2.75f,1.21f,.885f,.20f,Cedar);
+            local(s*2.44f,3.0575f,-2.75f,1.21f,.905f,.20f,Cedar);
+            local(s*3.90f,.9375f,0,.20f,.855f,5.30f,Cedar);
+            local(s*3.90f,3.0725f,0,.20f,.875f,5.30f,Cedar);
+            local(s*3.90f,2,0,.20f,1.27f,1.80f,Cedar);
+            for(float z:{-1.f,1.f})
+                local(s*3.90f,2,z*2.295f,.20f,1.27f,.71f,Cedar);
+        }
+        local(0,3.1575f,-2.75f,1.38f,.705f,.20f,Cedar);
+        // Separate gables leave an open loft behind the upper window.
+        for(int i=0;i<12;++i) {
+            float y=3.60f+i*.19f,w=8.0f-(i+.5f)*.65f,tint=.85f+.14f*Hash21CPU(i,7);
+            local(0,y,2.745f,w,.193f,.2f,Cedar,tint);
+            if(i>=2 && i<=6) {
+                for(float s:{-1.f,1.f}) local(s*(w+.83f)*.25f,y,-2.745f,(w-.83f)*.5f,.193f,.2f,Cedar,tint);
+            } else local(0,y,-2.745f,w,.193f,.2f,Cedar,tint);
+        }
         for(float s:{-1.f,1.f}) {
             beam(P(0,5.94f,0),P(s*4.86f,3.09f,0),7.66f,.18f,Slate);
             for(float z:{-3.85f,3.85f})
@@ -127,10 +172,9 @@ struct Mesh {
             }
             local(s*3.92f,1.98f,-2.89f,.23f,3.1f,.20f,Trim);
             for(float z:{-1.42f,1.42f}) {
-                local(s*4.02f,2.0f,z,.08f,1.43f,1.21f,Trim);
-                local(s*4.07f,2.0f,z,.04f,1.27f,1.04f,Glass);
-                local(s*4.11f,2.0f,z,.07f,1.30f,.065f,Trim);
-                local(s*4.11f,2.0f,z,.07f,.065f,1.10f,Trim);
+                local(s*4.06f,1.29f,z,.31f,.10f,1.34f,Plank);
+                for(float edge:{-1.f,1.f})
+                    local(s*3.63f,2,z+edge*.46f,.07f,1.53f,.29f,Linen);
             }
         }
         local(0,5.99f,0,.32f,.18f,7.86f,Metal);
@@ -138,10 +182,8 @@ struct Mesh {
         local(2.36f,6.52f,.92f,.98f,.15f,.99f,Slate);
         local(2.36f,6.73f,.92f,.49f,.31f,.49f,Metal);
         auto window=[&](float x,float y,float size) {
-            local(x,y,-2.89f,size+.23f,size+.25f,.12f,Trim);
-            local(x,y,-2.97f,size,size,.06f,Glass,.88f+.22f*Hash21CPU(x,y));
-            local(x,y,-3.02f,.064f,size,.07f,Trim);
-            local(x,y,-3.02f,size,.067f,.07f,Trim);
+            for(float side:{-1.f,1.f})
+                local(x+side*size*.43f,y,-2.55f,size*.26f,size+.29f,.08f,Linen,.85f+.12f*side);
             local(x,y-size*.5f-.125f,-3.04f,size+.37f,.12f,.33f,Plank);
             for(float s:{-1.f,1.f}) {
                 float edge=x+s*(size*.72f+.14f);
@@ -150,9 +192,37 @@ struct Mesh {
             }
         };
         window(-2.44f,2.00f,1.21f); window(2.44f,2.00f,1.21f); window(0,4.35f,.83f);
-        local(0,1.66f,-2.92f,1.38f,2.29f,.19f,Trim);
-        local(0,1.61f,-3.025f,1.10f,2.14f,.06f,Shutter);
-        local(0,2.18f,-3.07f,.61f,.54f,.06f,Glass);
+        // A glazed upper door panel, with solid stiles and rails.
+        for(float s:{-1.f,1.f}) {
+            local(s*.615f,1.66f,-2.92f,.15f,2.29f,.19f,Trim);
+            local(s*.4225f,2.18f,-3.00f,.235f,.54f,.12f,Shutter);
+        }
+        local(0,1.21f,-3.00f,1.08f,1.40f,.12f,Shutter);
+        local(0,2.6275f,-3.00f,1.08f,.355f,.12f,Shutter);
+        for(const auto& g:glazing)
+            frame(P(g.x,g.y,g.z),{g.nx,0,g.nz},g.width,g.height,g.trim);
+
+        // Freestanding lamps, cabinets and shelving give the openings
+        // several depth layers and an actual source for the warm light.
+        for(float s:{-1.f,1.f}) {
+            float x=s*2.44f-.32f;
+            local(x,1.02f,-1.34f,1.1f,1,.62f,Trim);
+            local(x,1.54f,-1.34f,1.21f,.09f,.69f,Plank);
+            local(x,1.76f,-1.34f,.065f,.36f,.065f,Metal);
+            local(x,1.99f,-1.34f,.39f,.32f,.33f,Lamp);
+            for(float h:{1.23f,1.89f,2.55f}) {
+                local(s*2,h,2.36f,2.90f,.084f,.43f,Plank);
+                for(int j=0;j<10;j++) {
+                    float q=Hash21CPU(j,h),height=.22f+.30f*q;
+                    local(s*2-1.28f+j*.14f,h+.043f+height*.5f,2.34f,.12f,height,.28f,
+                          j%3==0 ? Shutter : Cedar,.52f+.50f*q);
+                }
+            }
+        }
+        local(-.28f,4.65f,-1.66f,.035f,.88f,.035f,Metal);
+        local(-.28f,4.22f,-1.66f,.32f,.26f,.32f,Lamp);
+        local(-.66f,2.71f,.55f,.038f,1.46f,.038f,Metal);
+        local(-.66f,2.02f,.55f,.48f,.33f,.48f,Lamp);
         local(.38f,1.47f,-3.12f,.08f,.16f,.13f,Metal);
         local(0,.40f,-3.40f,8.64f,.24f,1.20f,Plank);
         for(int i=0;i<3;++i) local(0,.08f+.155f*i,-4.75f+.30f*i,1.92f,.18f,.31f,Masonry);

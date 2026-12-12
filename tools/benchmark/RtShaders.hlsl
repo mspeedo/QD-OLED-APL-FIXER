@@ -4,6 +4,7 @@
 // ============================================================================
 
 #include "LakeWaves.h"
+#include "AlpinePanes.h"
 
 cbuffer RtCB : register(b0)
 {
@@ -67,13 +68,15 @@ float3 ReconstructWorldPosRT(float2 uv, float d)
 float4 Surface(int2 px)
 {
     float a = g_Direct.Load(int3(px, 0)).a;
+    if(a==2048.0) return float4(0,1,0,3); // unoccluded lamp emission
     float b = g_Ambient.Load(int3(px, 0)).a;
     uint2 packed = uint2(a < 0.0 ? -1.0 - a : a, b < 0.0 ? -1.0 - b : b);
     float2 oct = float2(packed & 255u) * (2.0 / 255.0) - 1.0;
     float3 n = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
     float fold = saturate(-n.z);
     n.xy += float2(n.x < 0.0 ? fold : -fold, n.y < 0.0 ? fold : -fold);
-    return float4(normalize(n), a < 0.0 ? -1.0 : (b < 0.0 ? 2.0 : 1.0));
+    // +1 terrain, +2 structures, -1 animated foliage, -2 swaying grass.
+    return float4(normalize(n), (a < 0.0 ? -1.0 : 1.0) * (b < 0.0 ? 2.0 : 1.0));
 }
 
 float3 UnpackNormal(uint p)
@@ -180,7 +183,8 @@ float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
         if(mat==1u) return float3(.30,.122,.048);
         if(mat==3u || mat==6u) return float3(.068,.076,.085);
         if(mat==4u) return float3(.25,.23,.20);
-        if(mat==5u) return float3(.016,.028,.034);
+        if(mat==5u) return float3(.56,.36,.19);
+        if(mat==11u) return float3(.66,.49,.32);
         if(mat==7u) return float3(.27,.18,.11);
         if(mat==8u) return float3(.041,.107,.052);
         if(mat==10u)return float3(.045,.15,.115);
@@ -203,7 +207,7 @@ float3 EvaluateSceneAmbientIrradiance(float3 N)
     return lerp(g_HorizonNits.rgb * 0.042, g_ZenithNits.rgb * 0.135, up);
 }
 
-float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 N, float3 rayDir, float hitT, bool doShadowRay, inout uint rng)
+float3 ShadeReflectionHit(uint instanceId, float3 hitPos, float3 N, float3 rayDir, float hitT, bool doShadowRay, inout uint rng)
 {
     float3 alb = EstimateHitAlbedo(instanceId, hitPos, N);
     float ndl = saturate(dot(N, g_SunDir.xyz));
@@ -223,8 +227,8 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 N, float3 ra
     float3 shadowFill = alb * g_HorizonNits.rgb * (0.045 * (1.0 - ndl * sunVis));
     float3 hitCol = direct + skyAmb + shadowFill;
     if(instanceId==11u) {
-        float warm=g_SunDir.w>1.5 ? 290.0 : (g_SunDir.w<.5 ? 86.0 : 4.0);
-        hitCol+=float3(1,.44,.126)*warm;
+        float warm=g_SunDir.w>1.5 ? 420.0 : (g_SunDir.w<.5 ? 165.0 : 38.0);
+        hitCol=float3(1,.52,.21)*warm;
     }
 
     // Subtle aerial perspective toward horizon sky for distant ridges so reflections match sky luminance cleanly
@@ -276,6 +280,10 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     float3 wp0 = ReconstructWorldPosRT(uv, d0);
     float  z0  = LinearizeDepthRT(d0);
     float4 surface = Surface(px);
+    if(surface.w==3.0) {
+        g_RtLightOut[px]=1.0.xxxx;
+        return;
+    }
     bool animated = surface.w < 0.0;
     float3 N = surface.xyz;
 
@@ -418,8 +426,35 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
 }
 
 // ----------------------------------------------------------------------------
-// Kernel 2: Hardware DXR 1.1 Alpine Lake Specular Reflections
+// Kernel 2: one specular reflection target for the lake and chalet panes.
+// A conservative sphere rejects rays away from the lodge before testing
+// the same eight pane rectangles that produce the transparent triangles.
 // ----------------------------------------------------------------------------
+bool IntersectGlazing(float3 eye,float3 dir,out float distanceToPane,out float3 normal)
+{
+    float3 origin=eye-float3(lodgeX,apron, lodgeZ);
+    float3 offset=float3(0,3,0)-origin;
+    float along=dot(offset,dir);
+    distanceToPane=260.0;
+    normal=0.0.xxx;
+    if(along < -6 || dot(offset,offset)-along*along>36) return false;
+    [unroll] for(int k=0;k<8;++k)
+    {
+        AlpinePane pane=glazing[k];
+        float3 n=float3(pane.nx,0,pane.nz);
+        float3 d=origin-float3(pane.x,pane.y,pane.z);
+        float t=dot(d,n)/max(-dot(dir,n),.0001);
+        float3 p=d+t*dir;
+        if(dot(dir,n)<-.0001 && t>.1 && t<distanceToPane &&
+           abs(p.y)<=.5*pane.height && abs(p.x*n.z-p.z*n.x)<=.5*pane.width)
+        {
+            distanceToPane=t;
+            normal=n;
+        }
+    }
+    return distanceToPane<260.0;
+}
+
 [numthreads(8, 8, 1)]
 void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
 {
@@ -435,45 +470,29 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     float3 farWp  = ReconstructWorldPosRT(uv, 0.999);
     float3 rayDir = normalize(farWp - camPos);
 
-    // Intersect horizontal lake plane y = waterY (0.0)
-    float waterY = g_SunColorNits.w;
-    if (rayDir.y >= -1e-4)
+    float3 paneNormal;
+    float paneT;
+    bool glass=IntersectGlazing(camPos,rayDir,paneT,paneNormal);
+    float waterT=(g_SunColorNits.w-camPos.y)/min(rayDir.y,-1e-4);
+    bool lake=rayDir.y < -1e-4 && waterT>.1 && waterT<=260.0;
+    glass=glass && (!lake || paneT<waterT);
+    float t=glass ? paneT : waterT;
+    float3 wp=camPos+rayDir*t;
+    if(!glass && (!lake || wp.x < -90.0 || wp.x > 90.0 || wp.z < -42.0 || wp.z > 198.0))
     {
-        g_RtWaterOut[px] = float4(0.0, 0.0, 0.0, 0.0);
+        g_RtWaterOut[px]=0.0.xxxx;
         return;
     }
-
-    float tWater = (waterY - camPos.y) / rayDir.y;
-    if (tWater <= 0.1 || tWater > 260.0)
+    float d0=g_DepthCopy.Load(int3(px,0));
+    if(d0<.99995 && length(ReconstructWorldPosRT(uv,d0)-camPos)+(glass ? .006 : .15)<t)
     {
-        g_RtWaterOut[px] = float4(0.0, 0.0, 0.0, 0.0);
+        g_RtWaterOut[px]=0.0.xxxx;
         return;
     }
-
-    float3 wp = camPos + rayDir * tWater;
-    if (wp.x < -90.0 || wp.x > 90.0 || wp.z < -42.0 || wp.z > 198.0)
-    {
-        g_RtWaterOut[px] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
-
-    // Skip lake pixels occluded by foreground terrain/boulders/trees
-    float d0 = g_DepthCopy.Load(int3(px, 0));
-    if (d0 < 0.99995)
-    {
-        float3 sceneWp = ReconstructWorldPosRT(uv, d0);
-        if (length(sceneWp - camPos) + 0.15 < tWater)
-        {
-            g_RtWaterOut[px] = float4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
-    }
-
-    float3 wn = LakeNormal(wp.xz, g_CamPos.w, tWater);
-    float3 baseRefl = LakeReflection(rayDir, wn);
+    float3 baseRefl=glass ? reflect(rayDir,paneNormal) : LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t));
 
     uint rtMode = g_RtParams.x;
-    uint reflRays = (rtMode >= 2u) ? 2u : 1u;
+    uint reflRays = (!glass && rtMode >= 2u) ? 2u : 1u;
     uint rng = WangHash((tid.x * 48611u) ^ (tid.y * 9721u) ^ (g_RtParams.y * 7919u) ^ 0x517CC1B7u);
 
     float3 reflAccum = 0.0.xxx;
@@ -484,12 +503,12 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     {
         float2 u = RaySample(WangHash(tid.x + tid.y * w + 1729u), g_RtParams.y, r, reflRays);
         float3 rDir = reflRays > 1u ? SampleConeDirection(baseRefl, 0.009, u.x, u.y) : baseRefl;
-        rDir.y = max(rDir.y, 0.006);
+        if(!glass) rDir.y = max(rDir.y, 0.006);
 
         RayDesc ray;
-        ray.Origin    = wp + float3(0.0, 0.015, 0.0);
+        ray.Origin    = wp + (glass ? paneNormal*.003 : float3(0.0, 0.015, 0.0));
         ray.Direction = rDir;
-        ray.TMin      = 0.035;
+        ray.TMin      = glass ? .004 : .035;
         ray.TMax      = 260.0;
 
         RayQuery<RAY_FLAG_NONE> q;
@@ -510,7 +529,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
             uint section = q.CommittedInstanceID() + q.CommittedGeometryIndex();
             float3 hitN = HitNormal(section, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(),
                                     q.CommittedWorldToObject3x4(), rDir);
-            float3 hitRad = ShadeWaterHitRadiance(section, hitPos, hitN, rDir, hitT, rtMode >= 2u, rng);
+            float3 hitRad = ShadeReflectionHit(section, hitPos, hitN, rDir, hitT, rtMode >= 2u, rng);
             float distFade = 1.0 - smoothstep(175.0, 260.0, hitT);
             reflAccum += hitRad * distFade;
             hitWeight += distFade;
@@ -519,6 +538,11 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
 
     float cov = saturate(hitWeight / float(reflRays));
     float3 finalRefl = (hitWeight > 1e-4) ? (reflAccum / hitWeight) : 0.0.xxx;
+    // Lake coverage occupies [-2,-1] or [0,1]. Keep pane hits separate.
+    if(glass) {
+        g_RtWaterOut[px]=float4(max(finalRefl,0.0.xxx),2.0+cov);
+        return;
+    }
     // Water is drawn after the opaque resolve. Trace its own solar ray
     // once per visible pixel and pack the result alongside reflection coverage.
     bool sunVisible = TraceShadowRay(wp + float3(0,0.008,0), g_SunDir.xyz, 0.008, 300.0, rng, false);
@@ -532,6 +556,32 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
 groupshared float4 tileSurface[196];
 groupshared float4 tileLight[196];
 groupshared float tileDepth[196];
+
+// Wind-deformed grass is absent from the static TLAS. Estimate the short
+// range horizon from this frame's blade depths already in shared memory.
+// Each direction counts its nearest raised horizon once. Limit the depth
+// span to a clump so silhouettes never darken unrelated distant surfaces.
+float GrassSkyVisibility(int center, float z)
+{
+    static const int steps[8]={1,-1,14,-14,13,-13,15,-15};
+    float pixelWidth=z*g_RtDims.w*1.093; // 2*tan(vertical FOV/2)
+    float blocked=0;
+    [unroll] for(int j=0;j<8;++j)
+    {
+        float horizon=0;
+        [unroll] for(int r=1;r<=3;r+=2)
+        {
+            int k=center+steps[j]*r;
+            float dz=z-tileDepth[k];
+            float width=pixelWidth*float(r)*(j<4 ? 1.0 : 1.414);
+            float slope=saturate((dz-.006-width*.45)/max(.012,width*1.8));
+            float proximity=1-smoothstep(.10,.44,dz);
+            if(tileSurface[k].w < -1.5) horizon=max(horizon,slope*proximity);
+        }
+        blocked+=horizon;
+    }
+    return 1.0-(.76/8.0)*blocked*(1.0-smoothstep(35.0,95.0,z));
+}
 
 [numthreads(8, 8, 1)]
 void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID, uint lane : SV_GroupIndex)
@@ -587,6 +637,14 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
         }
     }
     mean /= weight; // center always contributes
+    // Keep fine blade contact out of the wide bilateral kernel. Apply it
+    // before temporal accumulation to avoid feeding it back every frame.
+    [branch] if(z<95.0 && (surf.w < -1.5 || surf.w == 1.0))
+    {
+        float visibility=GrassSkyVisibility(center,z);
+        mean.rgb*=visibility;
+        second.rgb*=visibility*visibility;
+    }
     float4 result = mean;
     if (g_RtParams.z == 0u)
     {
