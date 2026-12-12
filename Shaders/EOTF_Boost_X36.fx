@@ -3076,8 +3076,8 @@ void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID
 groupshared uint APL_RowInclude[APL_FFH_TILE_COUNT_Y];
 groupshared int APL_StripeCount[APL_FFH_REDUCE_THREADS];
 groupshared float APL_StripeOffset10[APL_FFH_REDUCE_THREADS];
-groupshared float4 APL_EvalWeightedMetrics[APL_FFH_REDUCE_THREADS];
-groupshared float APL_EvalPixelCount[APL_FFH_REDUCE_THREADS];
+groupshared float4 APL_EvalWeightedMetrics[APL_FFH_LUMA_BINS];
+groupshared float APL_EvalPixelCount[APL_FFH_LUMA_BINS];
 groupshared float APL_FrameLutGain;
 
 #define APL_REDUCE_EVAL_STAGE(S) \
@@ -3625,12 +3625,15 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         }
     }
 
-    APL_EvalWeightedMetrics[localIndex] = weighted;
-    APL_EvalPixelCount[localIndex] = pixelCount;
+    // Only the first 64 lanes produce bin metrics; all 256 lanes reach each barrier.
+    if (localIndex < APL_FFH_LUMA_BINS)
+    {
+        APL_EvalWeightedMetrics[localIndex] = weighted;
+        APL_EvalPixelCount[localIndex] = pixelCount;
+    }
     barrier();
 
-    APL_REDUCE_EVAL_STAGE(128)
-    APL_REDUCE_EVAL_STAGE(64)
+    // Reduce only the luminance bins, preserving the original nonzero addition order.
     APL_REDUCE_EVAL_STAGE(32)
     APL_REDUCE_EVAL_STAGE(16)
     APL_REDUCE_EVAL_STAGE(8)
