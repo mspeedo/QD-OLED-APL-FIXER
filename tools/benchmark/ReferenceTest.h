@@ -5,8 +5,8 @@ static const char *g_ReferenceHLSL = R"HLSL(
 float4 PSReferenceSum(FullscreenPSIn i) : SV_Target
 {
     int3 p = int3(int2(i.pos.xy), 0);
-    // Each SSAA sample already includes its own subpixel projection.
-    return float4(g_PostTex0.Load(p).rgb + LakeSunGlints(i.uv) + g_PostTex1.Load(p).rgb, 1.0);
+    // Each SSAA sample includes depth-tested water glints and its own projection.
+    return float4(g_PostTex0.Load(p).rgb + g_PostTex1.Load(p).rgb, 1.0);
 }
 float4 PSReferenceOutput(FullscreenPSIn i) : SV_Target
 {

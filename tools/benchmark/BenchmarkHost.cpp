@@ -2017,6 +2017,42 @@ SceneMRT PSBalloon(BalloonPSIn i, out float sceneDepth : SV_Depth)
     return o;
 }
 )HLSL";
+static const char *g_LakeSunHLSL = R"HLSL(
+// Evaluate directional highlights in the depth-tested water draw so opaque
+// grass coverage and specular radiance enter the same temporal sample.
+float3 LakeSunGlints(float3 N,float3 V,float2 roughness,float visibility)
+{
+    [branch] if(visibility<=0) return 0.0.xxx;
+    float3 L=g_SunDir.xyz;
+    float nl=dot(N,L);
+    float nv=dot(N,V);
+    if(min(nl,nv)<=0) return 0.0.xxx;
+
+    // Anisotropic GGX in the tangent frame of the actual wave. The same
+    // normal directs the sky and traced reflections. No extra slope gain.
+    float2 windAxis=LakeWindAxis();
+    float3 windDir=float3(windAxis.x,0,windAxis.y);
+    float3 T=normalize(windDir-N*dot(windDir,N));
+    float3 B=cross(N,T);
+    float3 H=normalize(V+L);
+    float2 h=float2(dot(H,T),dot(H,B))/roughness;
+    float nh=saturate(dot(N,H));
+    float d=dot(h,h)+nh*nh;
+    float distribution=rcp(3.14159265*roughness.x*roughness.y*d*d);
+
+    // Height-correlated Smith visibility, including the incident cosine.
+    float2 v=roughness*float2(dot(V,T),dot(V,B));
+    float2 l=roughness*float2(dot(L,T),dot(L,B));
+    float masking=.5*nl/max(.0001,nl*sqrt(nv*nv+dot(v,v))+nv*sqrt(nl*nl+dot(l,l)));
+    float fresnel=.0204+.9796*pow(1-saturate(dot(V,H)),5);
+    // Lift well-aligned facets without brightening the whole lake.
+    float specular=distribution*masking*fresnel;
+    float peakGain=lerp(1.0,3.8,smoothstep(.025,.34,specular));
+    float3 glint=g_SunColorNits.rgb*(visibility*specular*peakGain);
+    return all(isfinite(glint)) ? glint : 0.0.xxx;
+}
+)HLSL";
+
 static const char *g_SkyWaterHLSL = R"HLSL(
 
 // World-anchored artifact stress rig, sampled BEFORE TAA/SSAA and HDR
@@ -2213,7 +2249,8 @@ LakeOutput PSWaterMain(WaterPSIn i)
 
     float range=length(g_CamPos.xyz-wp);
     float path=waterThickness*range/max(myDepth,.01);
-    float3 wn=LakeNormal(wp.xz,t,range,V,g_ScreenParams.w);
+    float2 roughness;
+    float3 wn=LakeSurface(wp.xz,t,range,V,g_ScreenParams.w,roughness);
     float3 reflDir=LakeReflection(-V,wn);
     float fresnel=.0204+.9796*pow(1-saturate(dot(V,wn)),5);
     bool tracedLake=g_ExtraParams.x>1.5;
@@ -2245,8 +2282,8 @@ LakeOutput PSWaterMain(WaterPSIn i)
         reflSky=lerp(sky*(.62+.38*sh),rtRefl.rgb,rtRefl.a);
     }
 
-    // The sky already includes the broad solar halo. Add the directional
-    // sun response once at output resolution. Keep moonlight in history.
+    // The sky already includes the broad solar halo. Keep the existing
+    // moon response; daylight GGX is added below after computing foam.
     float3 glint=0.0.xxx;
     if(g_SunDir.w>1.5) {
         float nh=saturate(dot(wn,normalize(g_SunDir.xyz+V)));
@@ -2269,6 +2306,11 @@ LakeOutput PSWaterMain(WaterPSIn i)
     float3 radiance=scatter*opacity*(1-fresnel)+reflSky*fresnel+glint;
     // Convert premultiplied terms to the host's SRC_ALPHA blend convention.
     float3 colNits=lerp(radiance,bubbles,foam*.54);
+    // Previously this was added after TAA/DLSS using a single jittered
+    // visibility mask. Thin grass could toggle bright glints over already
+    // resolved foreground pixels. Depth-tested radiance now enters AA.
+    [branch] if(g_SunDir.w<1.5)
+        colNits+=LakeSunGlints(wn,V,roughness,sh*smoothstep(.06,.32,path)*(1-.54*foam));
     alpha=lerp(alpha,1.0,foam*.54);
     colNits/=max(alpha,.02);
     LakeOutput o;
@@ -2664,55 +2706,7 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
 }
 )HLSL";
 
-static const char *g_LakeSunHLSL = R"HLSL(
-// The lake mask is in jittered render coordinates. Evaluate the continuous
-// water plane at the output pixel centre, keeping glints out of history.
-float3 LakeSunGlints(float2 sceneUV)
-{
-    [branch] if(g_SunDir.w>1.5) return 0.0.xxx;
-    float2 mask=g_PostTex2.SampleLevel(g_LinearClamp,sceneUV,0).rg;
-    [branch] if(mask.x<=0 || mask.y<=.5) return 0.0.xxx;
-    float3 ray=ReconstructWorldPos(sceneUV,.98)-g_CamPos.xyz;
-    float3 V=-normalize(ray);
-    // The upscaled mask can straddle the horizon/shore. Never evaluate
-    // a fictitious plane intersection on the wrong side of the horizon.
-    if(V.y<=.001) return 0.0.xxx;
-    float range=g_CamPos.y/V.y;
-    float2 p=g_CamPos.xz-V.xz*range;
-    if(range<=0 || p.x < -90 || p.x > 90 || p.y < -42 || p.y > 198) return 0.0.xxx;
-    float t=g_CamPos.w;
-    float2 roughness;
-    float3 N=LakeSurface(p,t,range,V,g_ScreenParams.w,roughness);
-    float3 L=g_SunDir.xyz;
-    float nl=dot(N,L);
-    float nv=dot(N,V);
-    if(min(nl,nv)<=0) return 0.0.xxx;
 
-    // Anisotropic GGX in the tangent frame of the actual wave. The same
-    // normal directs the sky and traced reflections. No extra slope gain.
-    float2 windAxis=LakeWindAxis();
-    float3 windDir=float3(windAxis.x,0,windAxis.y);
-    float3 T=normalize(windDir-N*dot(windDir,N));
-    float3 B=cross(N,T);
-    float3 H=normalize(V+L);
-    float2 h=float2(dot(H,T),dot(H,B))/roughness;
-    float nh=saturate(dot(N,H));
-    float d=dot(h,h)+nh*nh;
-    float distribution=rcp(3.14159265*roughness.x*roughness.y*d*d);
-
-    // Height-correlated Smith visibility, including the incident cosine.
-    float2 v=roughness*float2(dot(V,T),dot(V,B));
-    float2 l=roughness*float2(dot(L,T),dot(L,B));
-    float masking=.5*nl/max(.0001,nl*sqrt(nv*nv+dot(v,v))+nv*sqrt(nl*nl+dot(l,l)));
-    float fresnel=.0204+.9796*pow(1-saturate(dot(V,H)),5);
-    // Lift well-aligned facets without brightening the whole lake.
-    float specular=distribution*masking*fresnel;
-    float peakGain=lerp(1.0,3.8,smoothstep(.025,.34,specular));
-    float visibility=mask.x*smoothstep(.50,.96,mask.y);
-    float3 glint=g_SunColorNits.rgb*(visibility*specular*peakGain);
-    return all(isfinite(glint)) ? glint : 0.0.xxx;
-}
-)HLSL";
 
 static const char *g_PostHLSL_Part2 = R"HLSL(
 float3 RGBToYCoCg(float3 c)
@@ -2962,7 +2956,6 @@ float4 PSPresent(FullscreenPSIn i) : SV_Target
     else
     {
         nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-        nits += LakeSunGlints(i.uv+g_TemporalParams.zw*float2(.5,-.5));
         if (g_HorizonNits.w > 0.5)
             nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * ((g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.32 : 0.40);
         if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
@@ -5066,8 +5059,8 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudParamsHLSL + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_BalloonHLSL + g_SkyWaterHLSL + g_SceneHLSL_Flowers;
-    std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + kLakeHlsl + g_LakeSunHLSL + g_PostHLSL_Part2;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudParamsHLSL + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_BalloonHLSL + g_LakeSunHLSL + g_SkyWaterHLSL + g_SceneHLSL_Flowers;
+    std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
 
