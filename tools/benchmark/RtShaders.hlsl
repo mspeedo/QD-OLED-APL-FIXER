@@ -159,7 +159,9 @@ bool TraceShadowRay(float3 origin, float3 dir, float tMin, float tMax, inout uin
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    // All scene BLASes contain triangles only. Keep non-opaque foliage
+    // callbacks while excluding procedural hit handling from ray state.
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
     while (q.Proceed())
     {
@@ -270,11 +272,8 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
 
     int2 px = int2(tid.xy);
     float d0 = g_DepthCopy.Load(int3(px, 0));
-    if (d0 >= 0.99995)
-    {
-        g_RtLightOut[px] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
+    // The filter substitutes sky samples from depth before accessing raw light.
+    if (d0 >= 0.99995) return;
 
     float2 uv = (float2(px) + 0.5) * g_RtDims.zw;
     float3 wp0 = ReconstructWorldPosRT(uv, d0);
@@ -345,7 +344,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         ray.TMin      = tMin;
         ray.TMax      = 90.0;
 
-        RayQuery<RAY_FLAG_NONE> q;
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
         while (q.Proceed())
         {
@@ -377,7 +376,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
                 ray2.Direction = b2Dir;
                 ray2.TMin      = 0.06;
                 ray2.TMax      = 45.0;
-                RayQuery<RAY_FLAG_NONE> q2;
+                RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q2;
                 q2.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray2);
                 while (q2.Proceed())
                 {
@@ -437,7 +436,7 @@ bool IntersectGlazing(float3 eye,float3 dir,out float distanceToPane,out float3 
     float along=dot(offset,dir);
     distanceToPane=260.0;
     normal=0.0.xxx;
-    if(along < -6 || dot(offset,offset)-along*along>36) return false;
+    [branch] if(along < -6 || dot(offset,offset)-along*along>36) return false;
     [unroll] for(int k=0;k<8;++k)
     {
         AlpinePane pane=glazing[k];
@@ -489,7 +488,9 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         g_RtWaterOut[px]=0.0.xxxx;
         return;
     }
-    float3 baseRefl=glass ? reflect(rayDir,paneNormal) : LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t));
+    float3 baseRefl;
+    [branch] if(glass) baseRefl=reflect(rayDir,paneNormal);
+    else baseRefl=LakeReflection(rayDir,LakeNormal(wp.xz,g_CamPos.w,t));
 
     uint rtMode = g_RtParams.x;
     uint reflRays = (!glass && rtMode >= 2u) ? 2u : 1u;
@@ -511,7 +512,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         ray.TMin      = glass ? .004 : .035;
         ray.TMax      = 260.0;
 
-        RayQuery<RAY_FLAG_NONE> q;
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(g_SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
         while (q.Proceed())
         {
@@ -551,11 +552,16 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
 
 // ----------------------------------------------------------------------------
 // Kernel 3: tiled joint bilateral filter + depth-validated temporal resolve.
-// 8x8 output, 3-pixel apron. No thread exits before the workgroup barrier.
-// ----------------------------------------------------------------------------
-groupshared float4 tileSurface[196];
-groupshared float4 tileLight[196];
-groupshared float tileDepth[196];
+// A 16x16 output tile needs 484 input pixels including the three-pixel
+// border. Four 8x8 tiles needed 784. Keep the original reprojection depth.
+static const int RT_TILE=16;
+static const int RT_BORDER=3;
+static const int RT_STRIDE=RT_TILE+2*RT_BORDER;
+static const int RT_PIXELS=RT_STRIDE*RT_STRIDE;
+groupshared float4 tileSurface[RT_PIXELS];
+groupshared float4 tileLight[RT_PIXELS];
+groupshared float tileDepth[RT_PIXELS];
+groupshared float tileRawDepth[RT_PIXELS];
 
 // Wind-deformed grass is absent from the static TLAS. Estimate the short
 // range horizon from this frame's blade depths already in shared memory.
@@ -563,7 +569,7 @@ groupshared float tileDepth[196];
 // span to a clump so silhouettes never darken unrelated distant surfaces.
 float GrassSkyVisibility(int center, float z)
 {
-    static const int steps[8]={1,-1,14,-14,13,-13,15,-15};
+    static const int steps[8]={1,-1,RT_STRIDE,-RT_STRIDE,RT_STRIDE-1,1-RT_STRIDE,RT_STRIDE+1,-1-RT_STRIDE};
     float pixelWidth=z*g_RtDims.w*1.093; // 2*tan(vertical FOV/2)
     float blocked=0;
     [unroll] for(int j=0;j<8;++j)
@@ -583,23 +589,30 @@ float GrassSkyVisibility(int center, float z)
     return 1.0-(.76/8.0)*blocked*(1.0-smoothstep(35.0,95.0,z));
 }
 
-[numthreads(8, 8, 1)]
+[numthreads(RT_TILE, RT_TILE, 1)]
 void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID, uint lane : SV_GroupIndex)
 {
     int2 size = int2(g_RtDims.xy);
     int2 px = int2(tid.xy);
-    int2 tileOrigin = px - int2(lid.xy) - 3;
-    for (uint k = lane; k < 196; k += 64)
+    int2 tileOrigin = px - int2(lid.xy) - RT_BORDER;
+    for (int k = int(lane); k < RT_PIXELS; k += RT_TILE*RT_TILE)
     {
-        int2 p = clamp(tileOrigin + int2(k % 14, k / 14), int2(0,0), size - 1);
+        int2 p = clamp(tileOrigin + int2(k % RT_STRIDE, k / RT_STRIDE), int2(0,0), size - 1);
         float d = g_DepthCopy.Load(int3(p,0));
-        tileDepth[k] = d < 0.99995 ? LinearizeDepthRT(d) : 0.0;
+        tileRawDepth[k] = d;
+        [branch] if(d >= 0.99995) {
+            tileDepth[k]=0.0;
+            tileSurface[k]=0.0.xxxx;
+            tileLight[k]=float4(0,0,0,1);
+            continue;
+        }
+        tileDepth[k] = LinearizeDepthRT(d);
         tileSurface[k] = Surface(p);
         tileLight[k] = g_RawInput.Load(int3(p,0));
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(px >= size)) return;
-    int center = (int(lid.y) + 3) * 14 + int(lid.x) + 3;
+    int center = (int(lid.y) + RT_BORDER) * RT_STRIDE + int(lid.x) + RT_BORDER;
     float z = tileDepth[center];
     if (z == 0.0)
     {
@@ -611,6 +624,7 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
     float4 mean = 0.0.xxxx;
     float4 second = 0.0.xxxx;
     float weight = 0.0;
+    float minClass=surf.w;
     float invDepthWidth = rcp(max(0.018 * z, 0.035));
     static const int offsets[5] = {-3, -1, 0, 1, 3};
     static const float kernel[5] = {0.24, 0.80, 1.0, 0.80, 0.24};
@@ -620,8 +634,10 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
         [unroll]
         for (int i = 0; i < 5; ++i)
         {
-            int k = center + offsets[j] * 14 + offsets[i];
+            int k = center + offsets[j] * RT_STRIDE + offsets[i];
             float4 s = tileSurface[k];
+            // The bilateral footprint includes every grass horizon tap.
+            minClass=min(minClass,s.w);
             float facing = saturate(dot(surf.xyz, s.xyz));
             // Broadleaf and grass normals fluctuate across adjacent blades.
             // Relax only within the animated class, never across silhouettes.
@@ -639,7 +655,7 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
     mean /= weight; // center always contributes
     // Keep fine blade contact out of the wide bilateral kernel. Apply it
     // before temporal accumulation to avoid feeding it back every frame.
-    [branch] if(z<95.0 && (surf.w < -1.5 || surf.w == 1.0))
+    [branch] if(minClass < -1.5 && z<95.0 && (surf.w < -1.5 || surf.w == 1.0))
     {
         float visibility=GrassSkyVisibility(center,z);
         mean.rgb*=visibility;
@@ -649,7 +665,7 @@ void CS_RtDenoise(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID,
     if (g_RtParams.z == 0u)
     {
         float2 uv = (float2(px) + 0.5) * g_RtDims.zw;
-        float3 wp = ReconstructWorldPosRT(uv, g_DepthCopy.Load(int3(px, 0)));
+        float3 wp = ReconstructWorldPosRT(uv, tileRawDepth[center]);
         float4 clipPos = mul(float4(wp, 1.0), g_PrevViewProjJit);
         float2 prevUv = clipPos.xy / max(clipPos.w, 1e-5) * float2(0.5, -0.5) + 0.5;
         if (clipPos.w > 0.0 && all(prevUv >= 0.0) && all(prevUv < 1.0))

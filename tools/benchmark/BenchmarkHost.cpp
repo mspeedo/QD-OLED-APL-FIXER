@@ -726,6 +726,8 @@ static const float CLOUD_TOP = 100.0;
 static const float CLOUD_EXTINCTION = 0.16;
 static const float2 CLOUD_WIND = float2(0.65,0.24);
 
+)HLSL";
+static const char *g_CloudHLSL = R"HLSL(
 float4 CloudHash4(float4 n)
 {
 #ifdef BENCH_SAFE_CLOUDS
@@ -749,8 +751,23 @@ float CloudNoise3D(float3 p)
     float3 f = frac(p);
     f = f * f * (3.0 - 2.0 * f);
     float n = dot(ip, float3(1.0, 157.0, 113.0));
-    float4 a = CloudHash4(n + float4(0.0, 1.0, 157.0, 158.0));
-    float4 b = CloudHash4(n + float4(113.0, 114.0, 270.0, 271.0));
+    float4 a,b;
+#ifdef BENCH_CLOUD_TABLE
+    // The safe D3D12 sky pass reuses t0 for two exact XY lattice faces.
+    // Avoid wrapping the noise field on very long animation runs.
+    uint addr=uint(int(n)+131072);
+    [branch] if(addr < 262144u-113u)
+    {
+        uint nextAddr=addr+113u;
+        a=g_TexGrassAlbedo.Load(int3(addr&1023u,addr>>10u,0));
+        b=g_TexGrassAlbedo.Load(int3(nextAddr&1023u,nextAddr>>10u,0));
+    }
+    else
+#endif
+    {
+        a = CloudHash4(n + float4(0.0, 1.0, 157.0, 158.0));
+        b = CloudHash4(n + float4(113.0, 114.0, 270.0, 271.0));
+    }
     float4 z = lerp(a, b, f.z);
     return lerp(lerp(z.x, z.y, f.x), lerp(z.z, z.w, f.x), f.y);
 }
@@ -772,9 +789,17 @@ float CloudDensity(float3 p, bool detailed)
     float cover = lerp(0.41, 0.56, weather);
     float profile = smoothstep(0.0, 0.13, h) * (1.0 - smoothstep(0.60, 1.0, h));
     float3 q = float3(advected.x * 0.028, (p.y - CLOUD_BASE) * 0.048, advected.y * 0.028);
-    float shape = 0.64 * CloudNoise3D(q)
-                + 0.26 * CloudNoise3D(q * 2.07 + float3(7.2, 3.4, 9.1))
-                + 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
+    // Noise is in [0,1]. Stop only when even the maximum contribution
+    // from all remaining octaves leaves the sample below cloud cover.
+    float shape = 0.64 * CloudNoise3D(q);
+#ifdef BENCH_CLOUD_TABLE
+    [branch] if(shape+.36001 < cover) return 0;
+#endif
+    shape += 0.26 * CloudNoise3D(q * 2.07 + float3(7.2, 3.4, 9.1));
+#ifdef BENCH_CLOUD_TABLE
+    [branch] if(shape+.10001 < cover) return 0;
+#endif
+    shape += 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
     float density = saturate((shape - cover) * 4.2) * profile;
     // High-frequency erosion breaks up the cloud edges instead of adding
     // artificial contrast to the opaque cloud core.
@@ -2788,6 +2813,34 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
     return srv;
 }
 
+// CloudNoise3D hashes integer corners. The wind and viewing direction
+// change the interpolation weights, but the corner values are immutable.
+// Keep the float rounding boundaries of the strict D3D12 CloudHash4.
+static ComPtr<ID3D11ShaderResourceView> CreateCloudLattice(ID3D11Device* dev)
+{
+    constexpr UINT width=1024,height=256,count=width*height;
+    std::vector<float> hashes(count+158);
+    for(UINT i=0;i<hashes.size();++i) {
+        float a=Fract(float(int(i)-int(count/2))*.1031f);
+        float b=a*(a+33.33f);
+        hashes[i]=Fract(b*(b+b));
+    }
+    std::vector<std::array<float,4>> faces(count);
+    for(UINT i=0;i<count;++i)
+        faces[i]={hashes[i],hashes[i+1],hashes[i+157],hashes[i+158]};
+    D3D11_TEXTURE2D_DESC td={};
+    td.Width=width;td.Height=height;td.MipLevels=1;td.ArraySize=1;
+    td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
+    td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data={};
+    data.pSysMem=faces.data();data.SysMemPitch=width*sizeof(faces[0]);
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if(FAILED(dev->CreateTexture2D(&td,&data,&texture)) ||
+       FAILED(dev->CreateShaderResourceView(texture.Get(),nullptr,&view))) return nullptr;
+    return view;
+}
+
 struct BotanicalCanvas
 {
     UINT S;
@@ -3152,8 +3205,9 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
 // ============================================================================
 
 #include "AlpineMesh.h"
+#include "SceneCulling.h"
 
-static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint32_t> &indices, std::vector<TerrainVertex>& panes)
+static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint32_t> &indices, std::vector<TerrainVertex>& panes, std::vector<DrawRange>& blocks)
 {
     const int N = 512;
     const float span = 270.0f, half = span * 0.5f;
@@ -3176,19 +3230,23 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
         }
     }
     indices.reserve(static_cast<size_t>(N) * N * 6);
-    for (int j = 0; j < N; ++j)
-        for (int i = 0; i < N; ++i)
-        {
-            uint32_t a = static_cast<uint32_t>(j * (N + 1) + i);
-            uint32_t b = a + 1, c = a + (N + 1), d = c + 1;
-            indices.push_back(a); indices.push_back(c); indices.push_back(b);
-            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+    constexpr int tile=32;
+    static_assert(N%tile==0);
+    for(int z=0;z<N;z+=tile) for(int x=0;x<N;x+=tile) {
+        UINT first=UINT(indices.size());
+        for(int j=z;j<z+tile;++j) for(int i=x;i<x+tile;++i) {
+            uint32_t a=uint32_t(j*(N+1)+i),b=a+1,c=a+N+1,d=c+1;
+            indices.insert(indices.end(),{a,c,b,b,c,d});
         }
+        blocks.push_back(IndexRange(verts,indices,first,UINT(indices.size())-first));
+    }
+    UINT sceneryStart=UINT(indices.size());
     alpine::Mesh scenery{verts,indices};
     size_t firstStructure=verts.size();
     scenery.chalet(panes);
     scenery.landing();
     scenery.bake(firstStructure);
+    blocks.push_back(IndexRange(verts,indices,sceneryStart,UINT(indices.size())-sceneryStart));
 }
 
 static void BuildBoulderMesh(std::vector<BoulderVertex> &verts, std::vector<uint32_t> &indices)
@@ -4054,7 +4112,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
 }
 
 static void AddAlpineGroves(std::vector<TerrainVertex>& terrain, std::vector<uint32_t>& indices,
-                            const SceneInstances& sc)
+                            const SceneInstances& sc,std::vector<DrawRange>& blocks)
 {
     alpine::Mesh mesh{terrain,indices};
     std::vector<Vec3> planted;
@@ -4077,7 +4135,9 @@ static void AddAlpineGroves(std::vector<TerrainVertex>& terrain, std::vector<uin
         if(overlap)continue;
         float seed=Hash21CPU(i*3.1f,j*4.2f);
         Vec3 base={x,y-.24f,z};
+        UINT first=UINT(indices.size());
         mesh.spruce(base,(6.3f+7.6f*seed)*(1-.46f*SmoothstepF(16,28,y)),seed*90);
+        blocks.push_back(IndexRange(terrain,indices,first,UINT(indices.size())-first));
         planted.push_back(base);
     }
 }
@@ -4476,10 +4536,10 @@ static TreeMeshBounds MeasureTreeBounds(const std::vector<TreeVertex>& mesh)
     }
     return b;
 }
-struct TreeSphere { Vec3 center; float radius; };
-static std::vector<TreeSphere> BuildTreeSpheres(const std::vector<TreeInstance>& instances,const TreeMeshBounds& b)
+struct InstanceSphere { Vec3 center; float radius; };
+static std::vector<InstanceSphere> BuildTreeSpheres(const std::vector<TreeInstance>& instances,const TreeMeshBounds& b)
 {
-    std::vector<TreeSphere> result; result.reserve(instances.size());
+    std::vector<InstanceSphere> result; result.reserve(instances.size());
     for(const auto& t:instances)
     {
         float s=std::fabs(t.posScale[3]), sy=t.posScale[3]*t.rotTint[1];
@@ -4490,42 +4550,13 @@ static std::vector<TreeSphere> BuildTreeSpheres(const std::vector<TreeInstance>&
     }
     return result;
 }
-struct CullPlane { float x,y,z,w,normalLength; };
-static std::array<CullPlane,6> MakeCullPlanes(const Mat4& m)
-{
-    // Row-vector D3D clip convention: -w<=x,y<=w, 0<=z<=w.
-    std::array<CullPlane,6> p={};
-    for(int k=0;k<6;++k)
-    {
-        float a[4]={};
-        for(int j=0;j<4;++j)
-        {
-            if(k<4) a[j]=m.m[j][3]+((k&1)?-1.0f:1.0f)*m.m[j][k/2];
-            else a[j]=k==4?m.m[j][2]:m.m[j][3]-m.m[j][2];
-        }
-        p[k]={a[0],a[1],a[2],a[3],std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2])};
-    }
-    return p;
-}
-static bool TreeIntersects(const TreeSphere& s,const std::array<CullPlane,6>& planes)
-{
-    for(const auto& p:planes)
-        if(p.x*s.center.x+p.y*s.center.y+p.z*s.center.z+p.w < -s.radius*p.normalLength) return false;
-    return true;
-}
-
-struct VegetationTile
-{
-    UINT first,count;
-    Vec3 center,extent;
-};
-static std::vector<VegetationTile> BuildVegetationTiles(std::vector<GrassInstance>& instances,float cellSize,float radiusScale,float heightScale,bool flowers=false)
+static std::vector<DrawRange> BuildVegetationTiles(std::vector<GrassInstance>& instances,float cellSize,float radiusScale,float heightScale,bool flowers=false)
 {
     auto key=[&](const GrassInstance& a){
         return std::make_pair(int(std::floor(a.posScale[2]/cellSize)),int(std::floor(a.posScale[0]/cellSize)));
     };
     std::stable_sort(instances.begin(),instances.end(),[&](const GrassInstance& a,const GrassInstance& b){return key(a)<key(b);});
-    std::vector<VegetationTile> tiles;
+    std::vector<DrawRange> tiles;
     for(size_t first=0;first<instances.size();)
     {
         size_t last=first;
@@ -4549,16 +4580,6 @@ static std::vector<VegetationTile> BuildVegetationTiles(std::vector<GrassInstanc
     }
     return tiles;
 }
-static bool TileIntersects(const VegetationTile& t,const std::array<CullPlane,6>& planes)
-{
-    for(const auto& p:planes)
-    {
-        float radius=std::fabs(p.x)*t.extent.x+std::fabs(p.y)*t.extent.y+std::fabs(p.z)*t.extent.z;
-        if(p.x*t.center.x+p.y*t.center.y+p.z*t.center.z+p.w < -radius-0.02f*p.normalLength)return false;
-    }
-    return true;
-}
-
 static void ComputeCamera(int cameraMode, float timeSec, Vec3 &eye, Vec3 &lookAt)
 {
     const float baseX = -3.0f, baseZ = -24.0f;
@@ -4692,7 +4713,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + kLakeHlsl + g_AlpineMaterials + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudHLSL + kLakeHlsl + g_AlpineMaterials + g_SceneHLSL_Part2 + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
@@ -4993,7 +5014,10 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSNearGrassMain",      "ps_5_0", bPsNearGrass)) return 32;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
-    const std::string skyHLSL=safeClouds?"#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL:sceneHLSL;
+    ComPtr<ID3D11ShaderResourceView> cloudLattice;
+    if(safeClouds && !checkMotionPipelines) cloudLattice=CreateCloudLattice(device.Get());
+    std::string skyHLSL=safeClouds?"#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL:sceneHLSL;
+    if(cloudLattice) skyHLSL="#define BENCH_CLOUD_TABLE 1\n"+skyHLSL;
     const UINT skyFlags=safeClouds?(D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS):D3DCOMPILE_OPTIMIZATION_LEVEL3;
     std::printf("[BenchmarkHost] Sky shader: %s.\n",safeClouds?"strict FP / masked cloud loops":"original");
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
@@ -5215,7 +5239,9 @@ static int RunBenchmark(int argc, char **argv)
 #endif
     BakedTextures tex = BakeAllTexturesParallel(device.Get());
 
-    std::vector<TerrainVertex> terV,panes;  std::vector<uint32_t> terI;  BuildTerrainMesh(terV,terI,panes);
+    std::vector<DrawRange> terrainBlocks;
+    std::vector<TerrainVertex> terV,panes;  std::vector<uint32_t> terI;
+    BuildTerrainMesh(terV,terI,panes,terrainBlocks);
     std::vector<BoulderVertex> bldV;  std::vector<uint32_t> bldI;  BuildBoulderMesh(bldV, bldI);
     std::vector<TreeVertex>    bhV;   std::vector<uint32_t> bhI;   BuildBroadleafTreeMesh(bhV, bhI, true);
     std::vector<TreeVertex>    bfV;   std::vector<uint32_t> bfI;   BuildBroadleafTreeMesh(bfV, bfI, false);
@@ -5223,11 +5249,11 @@ static int RunBenchmark(int argc, char **argv)
     std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
     std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
     SceneInstances inst = GenerateSceneInstances(TreeCrownRadius(bhV), TreeCrownRadius(bfV));
-    AddAlpineGroves(terV,terI,inst);
+    AddAlpineGroves(terV,terI,inst,terrainBlocks);
     const auto nearGrassTiles=BuildVegetationTiles(inst.nearGrass,4.0f,1.25f,1.0f);
     const auto midGrassTiles=BuildVegetationTiles(inst.midGrass,8.0f,1.35f,1.0f);
     const auto farGrassTiles=BuildVegetationTiles(inst.farGrass,12.0f,1.35f,1.0f);
-    std::array<std::vector<VegetationTile>,3> flowerTiles;
+    std::array<std::vector<DrawRange>,3> flowerTiles;
     for(int f=0;f<3;++f)flowerTiles[f]=BuildVegetationTiles(inst.flowers[f],8.0f,0.55f,1.0f,true);
     std::array<ComPtr<ID3D11Buffer>,3> vbFlower,ibFlower,vbFlowerInst;
     std::array<UINT,3> flowerIndexCount={};
@@ -5255,10 +5281,17 @@ static int RunBenchmark(int argc, char **argv)
     auto vbBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, bfV);
     auto ibBF   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  bfI);
     auto vbBFI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.broadFar);
-    // Two small streaming buffers are reused with WRITE_DISCARD for each
+    // Small streaming buffers are reused with WRITE_DISCARD for each
     // pass. Original immutable instance buffers remain a safe fallback.
     const auto heroSpheres=BuildTreeSpheres(inst.broadHero,MeasureTreeBounds(bhV));
     const auto farSpheres=BuildTreeSpheres(inst.broadFar,MeasureTreeBounds(bfV));
+    float rockRadius=0;
+    for(const auto& v:bldV)
+        rockRadius=std::max(rockRadius,Length({v.pos[0],v.pos[1],v.pos[2]}));
+    std::vector<InstanceSphere> rockSpheres;
+    for(const auto& b:inst.boulders)
+        rockSpheres.push_back({{b.posScale[0],b.posScale[1],b.posScale[2]},rockRadius*b.posScale[3]+.02f});
+    static_assert(sizeof(TreeInstance)==sizeof(BoulderInstance));
     auto makeCullBuffer=[&](size_t count) {
         ComPtr<ID3D11Buffer> result;
         if(count)
@@ -5273,6 +5306,9 @@ static int RunBenchmark(int argc, char **argv)
     };
     auto vbHeroVisible=makeCullBuffer(inst.broadHero.size());
     auto vbFarVisible=makeCullBuffer(inst.broadFar.size());
+    auto vbRockVisible=makeCullBuffer(inst.boulders.size());
+    std::vector<BoulderInstance> visibleRocks;
+    visibleRocks.reserve(inst.boulders.size());
     std::vector<TreeInstance> visibleTrees;
     visibleTrees.reserve(std::max(inst.broadHero.size(),inst.broadFar.size()));
     auto vbNG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, ngV);
@@ -5282,6 +5318,20 @@ static int RunBenchmark(int argc, char **argv)
     auto ibMG   = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  mgI);
     auto vbMGI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.midGrass);
     auto vbFGI  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, inst.farGrass);
+    // The light looks toward -Z in all three presets. Use a separate,
+    // sun-first order for the alpha casters so early depth rejects hidden
+    // texels. Keep the camera buffers in their original order.
+    std::vector<DrawRange> cardShadowTiles;
+    ComPtr<ID3D11Buffer> vbCardShadows;
+    {
+        std::vector<GrassInstance> cards=inst.midGrass;
+        cards.insert(cards.end(),inst.farGrass.begin(),inst.farGrass.end());
+        cardShadowTiles=BuildVegetationTiles(cards,6.f,1.35f,1.f);
+        std::reverse(cards.begin(),cards.end());
+        std::reverse(cardShadowTiles.begin(),cardShadowTiles.end());
+        for(auto& t:cardShadowTiles) t.first=UINT(cards.size())-t.first-t.count;
+        vbCardShadows=CreateImmutableBuffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,cards);
+    }
     auto vbWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, watV);
     auto ibWat  = CreateImmutableBuffer(device.Get(), D3D11_BIND_INDEX_BUFFER,  watI);
 
@@ -5591,6 +5641,7 @@ static int RunBenchmark(int argc, char **argv)
     bool shadowsValid=false;
     float shadowTime=0.0f;
     int shadowLighting=-1;
+    Mat4 shadowView{};
 
     if (cfg.fpsLimit > 0) timeBeginPeriod(1);
 
@@ -6094,8 +6145,6 @@ static int RunBenchmark(int argc, char **argv)
 #endif
         uploadCB(fcb);
 
-        // Always draw the complete high-quality instance populations.
-        UINT nBld = static_cast<UINT>(inst.boulders.size());
 
         ID3D11Buffer *cbs[1] = { cb.Get() };
         ID3D11SamplerState *samps[3] = { sampAniso.Get(), sampLinear.Get(), sampShadow.Get() };
@@ -6105,59 +6154,53 @@ static int RunBenchmark(int argc, char **argv)
         context->PSSetSamplers(0, 3, samps);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-        auto drawTreeBatch = [&](ID3D11Buffer *vbMesh, ID3D11Buffer *ibMesh, UINT idxCount, ID3D11Buffer *vbInst, UINT instCount) {
-            if (instCount == 0) return;
-            UINT strides[2] = { sizeof(TreeVertex), sizeof(TreeInstance) }, offs[2] = { 0, 0 };
-            ID3D11Buffer *vbs[2] = { vbMesh, vbInst };
-            context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-            context->IASetIndexBuffer(ibMesh, DXGI_FORMAT_R32_UINT, 0);
-            context->DrawIndexedInstanced(idxCount, instCount, 0, 0, 0);
-        };
-
-        auto drawCulledTrees=[&](const std::array<CullPlane,6>& planes) {
-            auto draw=[&](const std::vector<TreeInstance>& instances,const std::vector<TreeSphere>& spheres,
-                          ID3D11Buffer* mesh,ID3D11Buffer* indices,UINT indexCount,ID3D11Buffer* original,ID3D11Buffer* filtered) {
-                visibleTrees.clear();
-                for(size_t i=0;i<instances.size();++i)
-                    if(TreeIntersects(spheres[i],planes)) visibleTrees.push_back(instances[i]);
-                if(visibleTrees.empty()) return;
-                if(filtered && visibleTrees.size()!=instances.size())
-                {
-                    D3D11_MAPPED_SUBRESOURCE mapped={};
-                    if(SUCCEEDED(context->Map(filtered,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))
-                    {
-                        std::memcpy(mapped.pData,visibleTrees.data(),visibleTrees.size()*sizeof(TreeInstance));
-                        context->Unmap(filtered,0);
-                        drawTreeBatch(mesh,indices,indexCount,filtered,static_cast<UINT>(visibleTrees.size()));
-                        return;
-                    }
-                }
-                drawTreeBatch(mesh,indices,indexCount,original,static_cast<UINT>(instances.size()));
-            };
-            draw(inst.broadHero,heroSpheres,vbBH.Get(),ibBH.Get(),static_cast<UINT>(bhI.size()),vbBHI.Get(),vbHeroVisible.Get());
-            draw(inst.broadFar,farSpheres,vbBF.Get(),ibBF.Get(),static_cast<UINT>(bfI.size()),vbBFI.Get(),vbFarVisible.Get());
-        };
-        // Merge contiguous visible tiles into a single instance range;
-        // no per-frame instance upload, density reduction or distance LOD.
-        auto drawTiles=[&](UINT indexCount,const std::vector<VegetationTile>& tiles,const std::array<CullPlane,6>& planes){
-            UINT first=0,count=0;
-            for(const auto& tile:tiles)
-            {
-                if(TileIntersects(tile,planes))
-                {
-                    if(!count)first=tile.first;
-                    count+=tile.count;
-                }
-                else if(count)
-                {
-                    context->DrawIndexedInstanced(indexCount,count,0,0,first);
-                    count=0;
+        const auto receivers=MakeCullPlanes(vpNoJit,2.f/curW,2.f/curH);
+        const DrawVolume cameraVolume{MakeCullPlanes(vpJit)};
+        const DrawVolume nearVolume{MakeCullPlanes(lightVPNear),&receivers,sunDir};
+        const DrawVolume farVolume{MakeCullPlanes(lightVPFar),&receivers,sunDir,&lightVPNear};
+        auto drawInstances=[&](const DrawVolume& volume,const auto& instances,const auto& bounds,
+                               auto& visible,ID3D11Buffer* mesh,UINT vertexStride,ID3D11Buffer* indices,
+                               UINT indexCount,ID3D11Buffer* original,ID3D11Buffer* filtered) {
+            visible.clear();
+            for(size_t i=0;i<instances.size();++i)
+                if(volume.visible(bounds[i].center,{},bounds[i].radius)) visible.push_back(instances[i]);
+            if(visible.empty()) return;
+            UINT count=UINT(instances.size());
+            ID3D11Buffer *vbs[2]={mesh,original};
+            if(filtered && visible.size()!=instances.size()) {
+                D3D11_MAPPED_SUBRESOURCE mapped={};
+                if(SUCCEEDED(context->Map(filtered,0,D3D11_MAP_WRITE_DISCARD,0,&mapped))) {
+                    std::memcpy(mapped.pData,visible.data(),visible.size()*sizeof(instances[0]));
+                    context->Unmap(filtered,0);
+                    vbs[1]=filtered;
+                    count=UINT(visible.size());
                 }
             }
-            if(count)context->DrawIndexedInstanced(indexCount,count,0,0,first);
+            UINT strides[2]={vertexStride,sizeof(instances[0])},offs[2]={0,0};
+            context->IASetVertexBuffers(0,2,vbs,strides,offs);
+            context->IASetIndexBuffer(indices,DXGI_FORMAT_R32_UINT,0);
+            context->DrawIndexedInstanced(indexCount,count,0,0,0);
         };
-        const auto cameraPlanes=MakeCullPlanes(vpJit), nearPlanes=MakeCullPlanes(lightVPNear), farPlanes=MakeCullPlanes(lightVPFar);
-        auto drawFlowers=[&](bool shadow,const std::array<CullPlane,6>& planes){
+        auto drawCulledTrees=[&](const DrawVolume& volume) {
+            drawInstances(volume,inst.broadHero,heroSpheres,visibleTrees,vbBH.Get(),sizeof(TreeVertex),
+                          ibBH.Get(),UINT(bhI.size()),vbBHI.Get(),vbHeroVisible.Get());
+            drawInstances(volume,inst.broadFar,farSpheres,visibleTrees,vbBF.Get(),sizeof(TreeVertex),
+                          ibBF.Get(),UINT(bfI.size()),vbBFI.Get(),vbFarVisible.Get());
+        };
+        auto drawRocks=[&](const DrawVolume& volume) {
+            context->IASetInputLayout(ilBld.Get());
+            context->VSSetShader(volume.receivers?vsBldSh.Get():vsBld.Get(),nullptr,0);
+            context->PSSetShader(volume.receivers?nullptr:psBld.Get(),nullptr,0);
+            drawInstances(volume,inst.boulders,rockSpheres,visibleRocks,vbBld.Get(),sizeof(BoulderVertex),
+                          ibBld.Get(),UINT(bldI.size()),vbBldI.Get(),vbRockVisible.Get());
+        };
+        auto drawTerrain=[&](const DrawVolume& volume){
+            DrawVisibleRanges(terrainBlocks,volume,[&](UINT first,UINT count){context->DrawIndexed(count,first,0);});
+        };
+        auto drawTiles=[&](UINT indexCount,const std::vector<DrawRange>& tiles,const DrawVolume& volume){
+            DrawVisibleRanges(tiles,volume,[&](UINT first,UINT count){context->DrawIndexedInstanced(indexCount,count,0,0,first);});
+        };
+        auto drawFlowers=[&](bool shadow,const DrawVolume& volume){
             context->IASetInputLayout(ilFlower.Get());
             context->VSSetShader(shadow?vsFlowerSh.Get():vsFlower.Get(),nullptr,0);
             context->PSSetShader(shadow?nullptr:psFlower.Get(),nullptr,0);
@@ -6168,11 +6211,11 @@ static int RunBenchmark(int argc, char **argv)
                 ID3D11Buffer *buffers[2]={vbFlower[f].Get(),vbFlowerInst[f].Get()};
                 context->IASetVertexBuffers(0,2,buffers,strides,offs);
                 context->IASetIndexBuffer(ibFlower[f].Get(),DXGI_FORMAT_R32_UINT,0);
-                drawTiles(flowerIndexCount[f],flowerTiles[f],planes);
+                drawTiles(flowerIndexCount[f],flowerTiles[f],volume);
             }
         };
 
-        auto drawGrassShadows=[&](const std::array<CullPlane,6>& planes,bool nearCascade) {
+        auto drawGrassShadows=[&](const DrawVolume& volume,bool nearCascade) {
             UINT strides[2]={sizeof(GrassVertex),sizeof(GrassInstance)},offs[2]={0,0};
             context->RSSetState(rsShadowFoliage.Get());
             context->IASetInputLayout(ilGrass.Get());
@@ -6182,23 +6225,30 @@ static int RunBenchmark(int argc, char **argv)
                 context->IASetVertexBuffers(0,2,blades,strides,offs);
                 context->IASetIndexBuffer(ibNG.Get(),DXGI_FORMAT_R32_UINT,0);
                 context->PSSetShader(nullptr,nullptr,0);
-                drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,planes);
+                drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,volume);
             }
             ID3D11ShaderResourceView *mask=tex.grassCardAlb.Get();
             context->PSSetShaderResources(10,1,&mask);
             context->PSSetShader(psGrassSh.Get(),nullptr,0);
             context->IASetIndexBuffer(ibMG.Get(),DXGI_FORMAT_R32_UINT,0);
+            if(vbCardShadows) {
+                ID3D11Buffer *sorted[2]={vbMG.Get(),vbCardShadows.Get()};
+                context->IASetVertexBuffers(0,2,sorted,strides,offs);
+                drawTiles(UINT(mgI.size()),cardShadowTiles,volume);
+                return;
+            }
             ID3D11Buffer *cards[2]={vbMG.Get(),vbMGI.Get()};
             context->IASetVertexBuffers(0,2,cards,strides,offs);
-            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,planes);
+            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,volume);
             cards[1]=vbFGI.Get();
             context->IASetVertexBuffers(0,2,cards,strides,offs);
-            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,planes);
+            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,volume);
         };
 
         gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
         gpuProfiler.Begin(context.Get());
-        if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode)
+        if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode ||
+           std::memcmp(&shadowView,&vpNoJit,sizeof(Mat4))!=0)
         {
             // --- PASS 1a: 4096x4096 CASCADE 0 SHADOW MAP (Terrain + Boulders + 1.2M Swaying Grass Blades + Real 3D Leaf Trees!) ---
             context->PSSetShaderResources(0, 15, nullSrvs);
@@ -6215,16 +6265,9 @@ static int RunBenchmark(int argc, char **argv)
                 context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
                 context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
                 context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-                context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+                drawTerrain(nearVolume);
             }
-            {
-                UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
-                ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-                context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-                context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-                context->VSSetShader(vsBldSh.Get(), nullptr, 0);
-                context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
-            }
+            drawRocks(nearVolume);
             {
                 ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
                 ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
@@ -6232,12 +6275,12 @@ static int RunBenchmark(int argc, char **argv)
                 context->RSSetState(rsShadowFoliage.Get());
                 context->IASetInputLayout(ilTree.Get());
                 context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
-                // Cull against the LIGHT frustum, not the camera: offscreen casters remain.
-                drawCulledTrees(MakeCullPlanes(lightVPNear));
+                // Include offscreen casters whose shadows can reach the view.
+                drawCulledTrees(nearVolume);
             }
     
-            drawFlowers(true,nearPlanes);
-            drawGrassShadows(nearPlanes,true);
+            drawFlowers(true,nearVolume);
+            drawGrassShadows(nearVolume,true);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
     
             // --- PASS 1b: 8192x8192 CASCADE 1 SHADOW MAP (4096 fallback) (Full 290m Mountain Range + Valley Outcrops + All Trees) ---
@@ -6254,16 +6297,9 @@ static int RunBenchmark(int argc, char **argv)
                 context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
                 context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
                 context->VSSetShader(vsTerSh.Get(), nullptr, 0); context->PSSetShader(nullptr, nullptr, 0);
-                context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+                drawTerrain(farVolume);
             }
-            {
-                UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
-                ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-                context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-                context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-                context->VSSetShader(vsBldSh.Get(), nullptr, 0);
-                context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
-            }
+            drawRocks(farVolume);
             {
                 ID3D11ShaderResourceView *shLeaf[1] = { tex.singleLeafAlb.Get() };
                 ID3D11ShaderResourceView *shConif[1] = { tex.coniferAlb.Get() };
@@ -6271,11 +6307,12 @@ static int RunBenchmark(int argc, char **argv)
                 context->RSSetState(rsShadowFoliage.Get());
                 context->IASetInputLayout(ilTree.Get());
                 context->VSSetShader(vsTreeSh.Get(), nullptr, 0); context->PSSetShader(psTreeSh.Get(), nullptr, 0);
-                drawCulledTrees(MakeCullPlanes(lightVPFar));
+                drawCulledTrees(farVolume);
             }
     
-            drawFlowers(true,farPlanes);
-            drawGrassShadows(farPlanes,false);
+            drawFlowers(true,farVolume);
+            drawGrassShadows(farVolume,false);
+            shadowView=vpNoJit;
             shadowsValid=true;shadowTime=fcb.camPos[3];shadowLighting=winState.lightingMode;
             fcb.extraParams[2]=0.0f;
             uploadCB(fcb);
@@ -6314,22 +6351,15 @@ static int RunBenchmark(int argc, char **argv)
             context->IASetInputLayout(ilTer.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibTer.Get(), DXGI_FORMAT_R32_UINT, 0);
             context->VSSetShader(vsTer.Get(), nullptr, 0); context->PSSetShader(psTer.Get(), nullptr, 0);
-            context->DrawIndexed(static_cast<UINT>(terI.size()), 0, 0);
+            drawTerrain(cameraVolume);
         }
-        {
-            UINT strides[2] = { sizeof(BoulderVertex), sizeof(BoulderInstance) }, offs[2] = { 0, 0 };
-            ID3D11Buffer *vbs[2] = { vbBld.Get(), vbBldI.Get() };
-            context->IASetInputLayout(ilBld.Get()); context->IASetVertexBuffers(0, 2, vbs, strides, offs);
-            context->IASetIndexBuffer(ibBld.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context->VSSetShader(vsBld.Get(), nullptr, 0); context->PSSetShader(psBld.Get(), nullptr, 0);
-            context->DrawIndexedInstanced(static_cast<UINT>(bldI.size()), nBld, 0, 0, 0);
-        }
+        drawRocks(cameraVolume);
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
         context->RSSetState(rsSolidNone.Get());
         {
             context->IASetInputLayout(ilTree.Get());
             context->VSSetShader(vsTree.Get(), nullptr, 0); context->PSSetShader(psTree.Get(), nullptr, 0);
-            drawCulledTrees(MakeCullPlanes(vpJit));
+            drawCulledTrees(cameraVolume);
         }
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Trees);
         {
@@ -6340,21 +6370,21 @@ static int RunBenchmark(int argc, char **argv)
             context->IASetVertexBuffers(0, 2, vbsN, strides, offs);
             context->IASetIndexBuffer(ibNG.Get(), DXGI_FORMAT_R32_UINT, 0);
             context->PSSetShader(psNearGrass.Get(), nullptr, 0);
-            drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,cameraPlanes);
+            drawTiles(static_cast<UINT>(ngI.size()),nearGrassTiles,cameraVolume);
 
             context->PSSetShader(psMidGrass.Get(), nullptr, 0);
             ID3D11Buffer *vbsM[2] = { vbMG.Get(), vbMGI.Get() };
             context->IASetVertexBuffers(0, 2, vbsM, strides, offs);
             context->IASetIndexBuffer(ibMG.Get(), DXGI_FORMAT_R32_UINT, 0);
-            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,cameraPlanes);
+            drawTiles(static_cast<UINT>(mgI.size()),midGrassTiles,cameraVolume);
 
             ID3D11Buffer *vbsF[2] = { vbMG.Get(), vbFGI.Get() };
             context->IASetVertexBuffers(0, 2, vbsF, strides, offs);
-            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,cameraPlanes);
+            drawTiles(static_cast<UINT>(mgI.size()),farGrassTiles,cameraVolume);
         }
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
-        drawFlowers(false,cameraPlanes);
+        drawFlowers(false,cameraVolume);
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
 
         // --- PASS 2.5a-e: Either DXR 1.1 Async Compute RT (overlapped with Sky) OR Screen-Space GTAO -> Composite -> Sky ---
@@ -6388,6 +6418,7 @@ static int RunBenchmark(int argc, char **argv)
             context->OMSetRenderTargets(useSL ? 3 : 1, skyOut, depthDsvRO.Get());
             context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
             context->VSSetShader(vsSky.Get(), nullptr, 0);
+            if(cloudLattice) context->PSSetShaderResources(0,1,cloudLattice.GetAddressOf());
             context->PSSetShader(psSky.Get(), nullptr, 0);
             context->Draw(3, 0);
 
@@ -6452,6 +6483,7 @@ static int RunBenchmark(int argc, char **argv)
             context->OMSetRenderTargets(useSL?3:1, skyOut, depthDsvRO.Get());
             context->OMSetDepthStencilState(dsReadOnly.Get(), 0);
             context->VSSetShader(vsSky.Get(), nullptr, 0);
+            if(cloudLattice) context->PSSetShaderResources(0,1,cloudLattice.GetAddressOf());
             context->PSSetShader(psSky.Get(), nullptr, 0);
             context->Draw(3, 0);
 

@@ -81,7 +81,7 @@ inline int TestRtFilter() {
         core.list->SetComputeRootDescriptorTable(2,core.gpu(base));
         core.list->SetComputeRootDescriptorTable(3,core.gpu(base+6));
         core.list->SetPipelineState(pso.Get());
-        core.list->Dispatch((w+7)/8,(h+7)/8,1);
+        core.list->Dispatch((w+15)/16,(h+15)/16,1);
         ctx->CopyResource(staging.Get(),out.Get());
         D3D11_MAPPED_SUBRESOURCE m = {};
         check(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"RT test readback");

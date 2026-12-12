@@ -338,11 +338,13 @@ independently of HDR readback; H toggles the statistics window.
 
 Performance optimizations (full high quality)
 --------------------------------------------
-Conservative animated tree bounds cull instances independently for the camera
-and each light frustum. Offscreen shadow casters are retained if they intersect
-the light volume. Visible instance order, geometry, LODs, shadow map sizes and
-filter taps are unchanged. Small dynamic instance buffers fall back to original
-immutable buffers if allocation or mapping fails. The tree shaders evaluate only
+Terrain blocks, spruce trees, rocks and vegetation use separate camera
+and shadow bounds. Shadow passes keep offscreen casters whose shadows can
+reach visible surfaces. The far cascade skips groups fully covered by the
+near-only region. Grass cards use a separate sun-first shadow buffer.
+Geometry density, LODs, shadow map sizes and filter taps are unchanged.
+Dynamic instance buffers fall back to the original immutable buffers if
+allocation or mapping fails. The tree shaders evaluate only
 the active bark/broadleaf material, with explicit texture gradients preserving
 anisotropic sampling. The removed conifer geometry is no longer shaded.
 The clear solar opening skips cloud noise when density is exactly zero; detailed
@@ -350,7 +352,13 @@ noise is skipped at exactly unit density. Cloud sample counts remain unchanged.
 TAA skips depth reprojection when the unjittered view matrix is identical to the
 previous frame, retaining the temporal filter and all neighborhood samples.
 AO-disabled mode skips both AO passes; animation-paused frames reuse identical
-shadow maps until lighting or animation time changes.
+shadow maps until lighting, camera view or animation time changes.
+
+The DXR denoiser shares a 22x22 input region among 16x16 output pixels.
+It reuses the loaded depth for reprojection and skips grass horizon work
+when the bilateral filter finds no blades nearby. Sky pixels bypass raw
+lighting reads and writes. The filter keeps all 25 taps and the original
+ray counts.
 
 Vegetation tiles cull only fully clipped grass/flower groups in each camera or
 light frustum, using conservative wind/lean-expanded bounds. Visible groups
@@ -440,13 +448,15 @@ Compare with the same output dimensions, scene time and AA settings; to
 separate D3D12 rasterization from temporal reconstruction, run native D3D12
 with both DLSS and FG off first.
 
-Native D3D12 cloud rendering: the confirmed correction is enabled by
-default (validated visually on RTX 4080 in native D3D12 without DLSS/FG).
+Native D3D12 cloud rendering uses strict arithmetic by default.
 The combined sky pixel shader uses strict floating-point compilation,
 FXC optimization level 1, the original lattice hash with explicit
 rounding boundaries and masked cloud ray loops rather than divergent
 breaks. Sample positions, thresholds, cloud density and lighting are
-retained. The unsuccessful split-pass experiment has been removed.
+retained. A 4 MiB FP32 texture caches lattice faces. Out-of-range
+coordinates or a missing texture fall back to the arithmetic hash.
+The sky skips later noise octaves when their maximum possible contribution
+cannot raise a sample above the coverage threshold.
 D3D11 and other shaders retain their original compilation options.
 --legacy-cloud-shader remains available for diagnostic A/B comparisons.
 The individual cause and performance cost have not been isolated.

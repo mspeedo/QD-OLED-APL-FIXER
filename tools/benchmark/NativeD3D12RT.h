@@ -755,7 +755,7 @@ public:
         mainList_->SetComputeRootDescriptorTable(2, { heapGpu.ptr + UINT64(8) * stride });
         mainList_->SetComputeRootDescriptorTable(3, { heapGpu.ptr + UINT64(14) * stride });
         mainList_->SetPipelineState(psoDenoise_.Get());
-        mainList_->Dispatch(gx, gy, 1);
+        mainList_->Dispatch((width_+15u)/16u, (height_+15u)/16u, 1);
 
         // Explicit UAV -> COMMON transitions before handing results back to Direct Queue
         D3D12_RESOURCE_BARRIER endBar[] = {
