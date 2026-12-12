@@ -2,7 +2,7 @@
 
 Based on the original [QD-OLED-APL-FIXER](https://github.com/DespairArdor/QD-OLED-APL-FIXER) by **DespairArdor**.
 
-This ReShade shader compensates for the X36’s HDR brightness dimming, improving brightness accuracy while preserving highlight detail. It also offers optional HDR neural sharpening with built-in anti-halo protection, saturation adjustment and support for a custom HDR calibration LUT.
+This ReShade shader compensates for the X36’s HDR brightness dimming, improving brightness accuracy while preserving highlight detail. It also offers optional HDR neural sharpening with built-in anti-halo protection, and saturation adjustment.
 
 ## Getting started
 
@@ -39,7 +39,6 @@ The Advanced category is collapsed by default.
 | Boost Roll-Off Shape | 1.25 | Higher values reduce boost earlier in bright highlights. |
 | Boost Smoothing Time (s) | 0.15 | Controls how gradually the brightness boost changes. Set to 0 for immediate adjustment. |
 | Boost Drop Smoothing Scale | 0.65 | Lower values reduce boost more quickly during bright-to-dark transitions. |
-| Color Protection | Disabled | Disabled leaves color protection off. Preserve Color by Reducing Boost reduces boost when necessary to preserve saturated highlight colors. |
 | scRGB Signal Reference (nits) | 80 | Sets the reference brightness for scRGB input. |
 | Show APL Stats | Off | Displays input and estimated output APL, peak input brightness and the active input mode. |
 | OSD Brightness | 0.5 | Adjusts the brightness of the stats overlay and debug graph. |
@@ -52,15 +51,6 @@ Advanced recovery is compiled out by default. Set `ADVANCED_CONTRAST_RECOVERY=1`
 | --- | --- | --- |
 | `0` (default) | Off, Basic (fast) | Basic (fast) |
 | `1` | Off, Advanced (slow) | Advanced (slow) |
-
-## Optional calibration LUT
-
-Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the controls under **Advanced**. Place your Rec.2020 PQ calibration file, `PQHDRLUT.cube`, in a ReShade texture search path.
-
-| ReShade option | Default | What it does |
-| --- | --- | --- |
-| Enable PQ HDR LUT | On | Applies your HDR calibration LUT. |
-| LUT Input Color Space | Auto | Automatically detects the HDR input format. Select HDR10 PQ / Rec.2020 or scRGB / linear Rec.709 to override it. |
 
 ## Optional EOTF debug graph & motion mask
 
@@ -84,9 +74,6 @@ Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advance
 | Definition | Default | What it does |
 | --- | --- | --- |
 | `ADVANCED_CONTRAST_RECOVERY` | 0 | Compiles Advanced (slow) multigrid contrast recovery instead of Basic (fast). |
-| `PQHDRLUT_ENABLE` | 0 | Enables optional HDR calibration LUT support. |
-| `PQHDRLUT_SIZE` | 65 | Match to the calibration LUT's `LUT_3D_SIZE`. |
-| `PQHDRLUT_FILE` | `"PQHDRLUT.cube"` | Sets the calibration LUT filename. |
 | `APL_DEBUG_GRAPHS` | 0 | Enables the optional EOTF debug graph and Motion Boost mask overlay. |
 | `UI_TOOLTIPS_ENABLE` | 0 | Enables descriptions when hovering over controls. |
 | `SDR_MANUAL_OVERRIDE` | 0 | Allows manual HDR input selection even if ReShade reports SDR. |
@@ -94,7 +81,7 @@ Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advance
 
 ## Performance
 
-Measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 183 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
+Baseline v10.0 RC measurements (before this feature-removal experiment), measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 183 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
 
 | Feature | Added GPU time | Added FPS cost (vs. 183 FPS) |
 | --- | :---: | :---: |
