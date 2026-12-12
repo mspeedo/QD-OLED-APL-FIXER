@@ -824,7 +824,9 @@ float CloudDensity(float3 p, bool detailed, out float filaments)
 #endif
     // The last octave is non-negative. If the previous two already
     // saturate the density, it cannot change the profile or erosion.
+#ifndef BENCH_WATER_REFLECTION
     [branch] if(shape-cover<.23810)
+#endif
         shape += 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
     float density = saturate((shape - cover) * 4.2) * profile;
     // High-frequency erosion breaks up the cloud edges instead of adding
@@ -1012,7 +1014,7 @@ TerrainPSIn VSWindowMain(TerrainVSIn v)
         float radius=max(.145,7.5*o.pos.w*g_ScreenParams.w);
         o.pos.xy+=v.uv*radius*float2(g_ScreenParams.y*g_ScreenParams.z,1);
         float beat=sin(t*(1.68+.72*seed)+phase*3.1+.36*sin(a));
-        o.meta.y=(.045+.955*smoothstep(-.32,.93,beat))*(.74+.26*cos(b));
+        o.meta.y=.045+.955*smoothstep(-.32,.85,beat);
     }
     return o;
 }
@@ -1087,10 +1089,12 @@ float4 PSWindowMain(TerrainPSIn i) : SV_Target
     [branch] if(i.meta.x< -1.5)
     {
         float r2=dot(i.uv,i.uv);
-        float core=exp2(-47*r2);
+        // A tiny flat-topped core reaches the HDR shoulder endpoint at
+        // full flash; keep the outer halo faint despite the higher peak.
+        float core=exp2(-47*max(0.0,r2-.026));
         float halo=exp2(-6.5*r2)*(1-smoothstep(.55,1,r2));
-        float alpha=i.meta.y*(.94*core+.022*halo);
-        return float4(float3(.21,1,.047)*940,alpha);
+        float alpha=i.meta.y*saturate(core+.002*halo);
+        return float4(float3(.21,1,.047)*10000.0,alpha);
     }
     [branch] if(i.meta.x<0) return ChimneySmoke(i);
     float3 N=normalize(i.worldNrm);
@@ -2202,8 +2206,8 @@ LakeOutput PSWaterMain(WaterPSIn i)
     float3 V  = normalize(g_CamPos.xyz - wp);
     float  t  = g_CamPos.w;
 
-    float2 screenUV = i.pos.xy * g_ScreenParams.zw;
-    float bgDepth = LinearizeDepth(g_TexSceneDepth.SampleLevel(g_LinearClamp, screenUV, 0).r);
+    // Depth is a discontinuous geometry buffer, not a filterable colour map.
+    float bgDepth = LinearizeDepth(g_TexSceneDepth.Load(int3(i.pos.xy,0)).r);
     float myDepth = LinearizeDepth(i.pos.z);
     float waterThickness = max(bgDepth - myDepth, 0.0);
 
@@ -2221,7 +2225,8 @@ LakeOutput PSWaterMain(WaterPSIn i)
     if (tracedLake)
     {
         rtRefl = g_TexWaterRtRefl.Load(int3(i.pos.xy, 0));
-        if(rtRefl.a>=2.0) rtRefl=0.0.xxxx; // pane reflection
+        // Reject non-finite samples, invalid rays and pane reflections.
+        if(!all(isfinite(rtRefl)) || rtRefl.a>=2.0 || rtRefl.a < -2.0) rtRefl=0.0.xxxx;
         // Negative coverage encodes an occluded solar ray even for sky misses.
         if(rtRefl.a<0) {
             rtRefl.a=saturate(-1.0-rtRefl.a);
@@ -2229,11 +2234,12 @@ LakeOutput PSWaterMain(WaterPSIn i)
         }
     }
     // A fully covered mountain or tree reflection needs no cloud ray march.
-    float3 reflSky = rtRefl.rgb;
+    float3 reflSky = max(rtRefl.rgb,0.0.xxx);
     [branch] if (rtRefl.a < 1.0)
     {
         float2 unused;
         float3 sky=EvalSkyNitsWithCloudInfo(wp,reflDir,reflClouds,reflLightSteps,sh,g_SunDir.w>1.5,unused);
+        if(!all(isfinite(sky))) sky=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,pow(saturate(reflDir.y),.46));
         // Keep indirect sky light in shade. Reflected geometry carries
         // its own lighting, independent of visibility at the lake surface.
         reflSky=lerp(sky*(.62+.38*sh),rtRefl.rgb,rtRefl.a);
@@ -2668,8 +2674,12 @@ float3 LakeSunGlints(float2 sceneUV)
     [branch] if(mask.x<=0 || mask.y<=.5) return 0.0.xxx;
     float3 ray=ReconstructWorldPos(sceneUV,.98)-g_CamPos.xyz;
     float3 V=-normalize(ray);
-    float range=g_CamPos.y/max(V.y,.001);
+    // The upscaled mask can straddle the horizon/shore. Never evaluate
+    // a fictitious plane intersection on the wrong side of the horizon.
+    if(V.y<=.001) return 0.0.xxx;
+    float range=g_CamPos.y/V.y;
     float2 p=g_CamPos.xz-V.xz*range;
+    if(range<=0 || p.x < -90 || p.x > 90 || p.y < -42 || p.y > 198) return 0.0.xxx;
     float t=g_CamPos.w;
     float2 roughness;
     float3 N=LakeSurface(p,t,range,V,g_ScreenParams.w,roughness);
@@ -2697,7 +2707,8 @@ float3 LakeSunGlints(float2 sceneUV)
     float specular=distribution*masking*fresnel;
     float peakGain=lerp(1.0,3.8,smoothstep(.025,.34,specular));
     float visibility=mask.x*smoothstep(.50,.96,mask.y);
-    return g_SunColorNits.rgb*(visibility*specular*peakGain);
+    float3 glint=g_SunColorNits.rgb*(visibility*specular*peakGain);
+    return all(isfinite(glint)) ? glint : 0.0.xxx;
 }
 )HLSL";
 
@@ -3896,22 +3907,11 @@ static void BuildMidGrassCardMesh(std::vector<GrassVertex> &verts, std::vector<u
 
 static void BuildWaterMesh(std::vector<Vec3> &verts, std::vector<uint32_t> &indices)
 {
-    const int N = 48;
-    verts.resize(static_cast<size_t>(N + 1) * (N + 1));
-    for (int j = 0; j <= N; ++j)
-    {
-        float z = -42.0f + (static_cast<float>(j) / N) * 240.0f;
-        for (int i = 0; i <= N; ++i)
-            verts[static_cast<size_t>(j) * (N + 1) + i] = { -90.0f + (static_cast<float>(i) / N) * 180.0f, 0.0f, z };
-    }
-    for (int j = 0; j < N; ++j)
-        for (int i = 0; i < N; ++i)
-        {
-            uint32_t a = static_cast<uint32_t>(j * (N + 1) + i);
-            uint32_t b = a + 1, c = a + (N + 1), d = c + 1;
-            indices.push_back(a); indices.push_back(c); indices.push_back(b);
-            indices.push_back(b); indices.push_back(c); indices.push_back(d);
-        }
+    // The surface is flat; all waves are evaluated in world space.
+    // A single quad avoids thousands of unnecessary coplanar edges.
+    verts={{-90.0f,0.0f,-42.0f},{90.0f,0.0f,-42.0f},
+           {-90.0f,0.0f,198.0f},{90.0f,0.0f,198.0f}};
+    indices={0,2,1,1,2,3};
 }
 
 // Instanced geometry: tapered stem, two folded leaves, cupped individual petals and raised pollen disk.
@@ -5364,9 +5364,10 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSBalloon", "ps_5_0", bPsBalloon,skyFlags)) return 35;
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
-    // The water shader uses analytic ripples, leaving t0 free for the same
-    // cloud lattice as the sky. Retain the normal water compilation flags.
-    const std::string waterHLSL=cloudLattice?"#define BENCH_CLOUD_TABLE 1\n"+sceneHLSL:sceneHLSL;
+    // Keep the known-good analytic cloud path for water reflections. The
+    // sky retains its lattice optimization; the water path has different
+    // ray directions and uses the original FXC optimization flags.
+    const std::string waterHLSL="#define BENCH_WATER_REFLECTION 1\n"+sceneHLSL;
     if (!CompileShader(waterHLSL.c_str(), "Scene.hlsl", "PSWaterMain", "ps_5_0", bPsWater)) return 37;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "VSFullscreen",         "vs_5_0", bVsFs))        return 38;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSAoAndContactShadow", "ps_5_0", bPsAo))        return 39;
@@ -5621,13 +5622,13 @@ static int RunBenchmark(int argc, char **argv)
     }
     std::printf("[BenchmarkHost] Wildflowers: %zu\n",inst.flowers[0].size()+inst.flowers[1].size()+inst.flowers[2].size());
 
-    // Append two small groups over the shaded grass at the left of the
+    // Append two small groups over the grass to the camera-right of the
     // chalet. Only submit this tail at night. Keep it out of the TLAS.
     const UINT paneCount=static_cast<UINT>(panes.size());
     for(int k=0;k<23;++k) {
         float u=Hash21CPU(k+11.f,7.2f),v=Hash21CPU(8.7f,k+29.f);
-        float x=alpine::lodgeX+(k<14 ? -7.8f+2.6f*u : -5.3f+3.1f*u);
-        float z=alpine::lodgeZ+(k<14 ? -5.9f+5.6f*v : -7.8f+3.5f*v);
+        float x=alpine::lodgeX+(k<14 ? 6.1f+2.0f*u : 5.9f+1.9f*u);
+        float z=alpine::lodgeZ+(k<14 ? -3.2f+4.0f*v : .9f+3.8f*v);
         float y=TerrainHeightCPU(x,z)+.61f+1.12f*Hash21CPU(2.7f,k+1.f);
         float seed=Hash21CPU(k+1.f,39.4f);
         for(int corner:{0,1,2,0,2,3}) {
@@ -6901,7 +6902,6 @@ static int RunBenchmark(int argc, char **argv)
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
             context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibWat.Get(), DXGI_FORMAT_R32_UINT, 0);
-            if(cloudLattice) context->PSSetShaderResources(0,1,cloudLattice.GetAddressOf());
             context->VSSetShader(vsWater.Get(), nullptr, 0); context->PSSetShader(psWater.Get(), nullptr, 0);
             context->DrawIndexed(static_cast<UINT>(watI.size()), 0, 0);
         }

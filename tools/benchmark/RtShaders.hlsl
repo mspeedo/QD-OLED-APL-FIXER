@@ -520,7 +520,7 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
     {
         float2 u = RaySample(WangHash(tid.x + tid.y * w + 1729u), g_RtParams.y, r, reflRays);
         float3 rDir = reflRays > 1u ? SampleConeDirection(baseRefl, 0.009, u.x, u.y) : baseRefl;
-        if(!glass) rDir.y = max(rDir.y, 0.006);
+        if(!glass) { rDir.y = max(rDir.y, 0.006); rDir=normalize(rDir); }
 
         RayDesc ray;
         ray.Origin    = wp + (glass ? paneNormal*.003 : float3(0.0, 0.015, 0.0));
@@ -547,9 +547,13 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
             float3 hitN = HitNormal(section, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(),
                                     q.CommittedWorldToObject3x4(), rDir);
             float3 hitRad = ShadeReflectionHit(section, hitPos, hitN, rDir, hitT, rng);
-            float distFade = 1.0 - smoothstep(175.0, 260.0, hitT);
-            reflAccum += hitRad * distFade;
-            hitWeight += distFade;
+            // Invalid reflected radiance must not contribute coverage:
+            // otherwise the raster pass replaces valid sky with black.
+            if(all(isfinite(hitRad))) {
+                float distFade = 1.0 - smoothstep(175.0, 260.0, hitT);
+                reflAccum += clamp(hitRad,0.0.xxx,10000.0.xxx) * distFade;
+                hitWeight += distFade;
+            }
         }
     }
 

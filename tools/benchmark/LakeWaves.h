@@ -10,7 +10,7 @@ LAKE_HLSL(
 // metres along the view yet resolve centimetres across it.
 float4 LakeWaveFilter(float4 kx,float4 kz,float3 V,float range,float invHeight)
 {
-    float2 along=normalize(V.xz);
+    float2 along=V.xz*rsqrt(max(dot(V.xz,V.xz),1e-8));
     float2 across=float2(-along.y,along.x);
     float width=1.0926*range*invHeight; // 2*tan(vertical FOV/2)
     float4 axial=(kx*along.x+kz*along.y)*(width/max(.01,V.y));
@@ -39,7 +39,7 @@ float2 LakeRippleSlope(float2 p)
     bits^=bits>>15;
     float3 gx=float3(bits&65535u)-32767.5;
     float3 gz=float3(bits>>16)-32767.5;
-    float3 invLen=rsqrt(gx*gx+gz*gz);
+    float3 invLen=rsqrt(max(gx*gx+gz*gz,1.0));
     gx*=invLen;
     gz*=invLen;
     float3 w=max(0.0,.5-x*x-z*z);
@@ -62,7 +62,16 @@ float3 LakeSurface(float2 p,float t,float range,float3 V,float invHeight,
     float4 slope = cos(phase - t * float4(3.666, 5.031, 7.211, 9.954));
     slope *= float4(0.044, 0.027, 0.016, 0.009);
     slope*=wind*LakeWaveFilter(along*frequency,across*frequency,V,range,invHeight);
-    float2 tilt=float2(dot(slope,along),dot(slope,across))+swell*.014;
+    // The last coherent sinusoids form a crossed lattice once the finer
+    // waves are filtered out. Replace them progressively with broad,
+    // non-periodic wavelets instead of blurring the distant lake flat.
+    float distant=smoothstep(32.0,100.0,range);
+    float2 tilt=(float2(dot(slope,along),dot(slope,across))+swell*.014)*(1-distant);
+    [branch] if(distant>0) {
+        float2 broad=LakeRippleSlope(float2(dot(p,float2(.19,.07)),dot(p,float2(-.04,.29)))-t*float2(.21,.12));
+        float4 lowFilter=LakeWaveFilter(float4(1.3,-.25,0,0),float4(.48,1.95,0,0),V,range,invHeight);
+        tilt+=broad*(.014*distant*lowFilter.x*lowFilter.y);
+    }
 
     // Stretch the short ripples along the crests and advect them with
     // the swell. Filter both axes of each band at the projected footprint.
@@ -90,7 +99,9 @@ float3 LakeNormal(float2 p,float t,float range,float3 V,float invHeight)
 float3 LakeReflection(float3 incident, float3 normal)
 {
     float3 r = reflect(incident, normal);
-    r.y = max(abs(r.y), 0.006);
+    // Do not fold below-horizon directions back onto the sky: the fold
+    // creates mirrored bands and sharp changes in distant reflections.
+    r.y = max(r.y, 0.006);
     return normalize(r);
 }
 )
