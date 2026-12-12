@@ -1090,10 +1090,9 @@ float4 PSWindowMain(TerrainPSIn i) : SV_Target
     {
         float r2=dot(i.uv,i.uv);
         // A tiny flat-topped core reaches the HDR shoulder endpoint at
-        // full flash; keep the outer halo faint despite the higher peak.
+        // full flash. Keep the soft core edge for AA, but no sprite halo.
         float core=exp2(-47*max(0.0,r2-.026));
-        float halo=exp2(-6.5*r2)*(1-smoothstep(.55,1,r2));
-        float alpha=i.meta.y*saturate(core+.002*halo);
+        float alpha=i.meta.y*core;
         return float4(float3(.21,1,.047)*10000.0,alpha);
     }
     [branch] if(i.meta.x<0) return ChimneySmoke(i);
@@ -2815,13 +2814,28 @@ float4 PSTaaResolve(FullscreenPSIn i) : SV_Target
     return float4(max(InvTonemapTAA(max(YCoCgToRGB(lerp(histTM, currTM, alpha)), 0.0.xxx)), 0.0.xxx), 1.0);
 }
 
+// Night fireflies are deliberately near-pure green HDR test emitters.
+// Exclude their signature from bloom only, never from scene colour.
+// Test each tap before downsampling so isolated flashes cannot seed a halo.
+float3 NightBloomTap(float3 c)
+{
+    float other=max(c.r,c.b);
+    return c*smoothstep(.40,.72,other/max(c.g,1e-4));
+}
+
 float4 PSBloomExtract(FullscreenPSIn i) : SV_Target
 {
     float2 px = g_ScreenParams.zw * 2.0;
-    float3 c = (g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(-px.x, -px.y), 0).rgb
-              + g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2( px.x, -px.y), 0).rgb
-              + g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(-px.x,  px.y), 0).rgb
-              + g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2( px.x,  px.y), 0).rgb) * 0.25;
+    float3 a = g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(-px.x, -px.y), 0).rgb;
+    float3 b = g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2( px.x, -px.y), 0).rgb;
+    float3 d = g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2(-px.x,  px.y), 0).rgb;
+    float3 e = g_PostTex0.SampleLevel(g_LinearClamp, i.uv + float2( px.x,  px.y), 0).rgb;
+    [branch] if(g_SunDir.w>1.5)
+    {
+        a=NightBloomTap(a); b=NightBloomTap(b);
+        d=NightBloomTap(d); e=NightBloomTap(e);
+    }
+    float3 c = (a+b+d+e)*.25;
     float lum = dot(c, float3(0.2627, 0.6780, 0.0593));
     float3 bloom = c * smoothstep(380.0, 1100.0, lum) * 0.30;
 
