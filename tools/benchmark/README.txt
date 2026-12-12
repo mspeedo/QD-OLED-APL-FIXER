@@ -460,7 +460,8 @@ The combined sky pixel shader uses strict floating-point compilation,
 FXC optimization level 1, the original lattice hash with explicit
 rounding boundaries and masked cloud ray loops rather than divergent
 breaks. Sample positions, thresholds, cloud density and lighting are
-retained. A 4 MiB FP32 texture caches lattice faces. Out-of-range
+retained. The sky and lake reflections share a 4.25 MiB FP32 texture that
+caches lattice faces and the four hash values per weather cell. Out-of-range
 coordinates or a missing texture fall back to the arithmetic hash.
 The sky skips later noise octaves when their maximum possible contribution
 cannot raise a sample above the coverage threshold.

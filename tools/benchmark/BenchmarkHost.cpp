@@ -775,6 +775,25 @@ float CloudNoise3D(float3 p)
     return lerp(lerp(z.x, z.y, f.x), lerp(z.z, z.w, f.x), f.y);
 }
 
+// Adjacent volume and sunlight samples repeatedly hit the same weather
+// cell. Cache the four fixed corner values, retaining full FP32 interpolation.
+float CloudWeather(float2 p)
+{
+#ifdef BENCH_CLOUD_TABLE
+    int2 cell=int2(floor(p))+32;
+    [branch] if(all(uint2(cell)<128u))
+    {
+        int addr=cell.y*128+cell.x;
+        float4 corners=g_TexGrassAlbedo.Load(int3(addr&1023,256+(addr>>10),0));
+        float2 f=frac(p);
+        float2 u=f*f*(3.0-2.0*f);
+        float2 row=lerp(corners.xz,corners.yw,u.x);
+        return lerp(row.x,row.y,u.y);
+    }
+#endif
+    return Noise2D(p);
+}
+
 float CloudDensity(float3 p, bool detailed, out float filaments)
 {
     filaments = 0.0;
@@ -789,7 +808,7 @@ float CloudDensity(float3 p, bool detailed, out float filaments)
     }
     float2 wind = CLOUD_WIND * g_CamPos.w;
     float2 advected = p.xz + wind;
-    float weather = Noise2D(advected * 0.009 + float2(13.1, 8.7));
+    float weather = CloudWeather(advected * 0.009 + float2(13.1, 8.7));
     float cover = lerp(0.41, 0.56, weather);
     float profile = smoothstep(0.0, 0.13, h) * (1.0 - smoothstep(0.60, 1.0, h));
     float3 q = float3(advected.x * 0.028, (p.y - CLOUD_BASE) * 0.048, advected.y * 0.028);
@@ -803,7 +822,10 @@ float CloudDensity(float3 p, bool detailed, out float filaments)
 #ifdef BENCH_CLOUD_TABLE
     [branch] if(shape+.10001 < cover) return 0;
 #endif
-    shape += 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
+    // The last octave is non-negative. If the previous two already
+    // saturate the density, it cannot change the profile or erosion.
+    [branch] if(shape-cover<.23810)
+        shape += 0.10 * CloudNoise3D(q * 4.13 + float3(3.1, 11.7, 2.5));
     float density = saturate((shape - cover) * 4.2) * profile;
     // High-frequency erosion breaks up the cloud edges instead of adding
     // artificial contrast to the opaque cloud core.
@@ -831,7 +853,7 @@ float CloudSunTransmittance(float3 p, int lightSteps)
         float3 sp = p + g_SunDir.xyz * ((float(j) + 0.5) * ds);
 #ifdef BENCH_SAFE_CLOUDS
         // Same termination threshold, without a divergent loop exit.
-        if(opticalDepth<=7.0)opticalDepth+=CloudDensity(sp,false,unused)*ds*CLOUD_EXTINCTION;
+        [branch] if(opticalDepth<=7.0)opticalDepth+=CloudDensity(sp,false,unused)*ds*CLOUD_EXTINCTION;
 #else
         opticalDepth += CloudDensity(sp, false, unused) * ds * CLOUD_EXTINCTION;
         if (opticalDepth > 7.0) break;
@@ -908,13 +930,14 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
             for (int i = 0; i < cloudSteps; ++i)
             {
                 float3 cp = origin + rd * (t0 + (float(i) + 0.5) * dt);
-                float filaments;
-                float dens = CloudDensity(cp, true, filaments);
+                float filaments=0, dens=0;
 #ifdef BENCH_SAFE_CLOUDS
-                if (dens > 0.002 && trans>=0.012)
-#else
-                if (dens > 0.002)
+                // Keep the fixed loop trip count, but mask density fetches
+                // as well as lighting once the stop threshold is reached.
+                [branch] if(trans>=.012)
 #endif
+                    dens = CloudDensity(cp, true, filaments);
+                if (dens > 0.002)
                 {
                     float sunT = CloudSunTransmittance(cp, lightSteps);
                     // Broad multiple-scattering approximation keeps shaded
@@ -968,6 +991,29 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     TerrainPSIn o;
     o.worldPos = v.pos; o.worldNrm = v.norm; o.uv = v.uv; o.meta = v.meta;
     o.pos = mul(float4(v.pos, 1.0), g_ViewProj);
+    return o;
+}
+
+// Night-only sprites share the depth-tested transparent draw. Each seed
+// determines its own looping flight and a slow, intermittent flash.
+TerrainPSIn VSWindowMain(TerrainVSIn v)
+{
+    TerrainPSIn o=VSTerrainMain(v);
+    if(v.meta.x< -1.5)
+    {
+        float seed=v.meta.y;
+        float t=g_CamPos.w;
+        float phase=seed*6.2831853;
+        float a=t*(.69+.38*seed)+phase;
+        float b=t*1.41+4.3*phase;
+        o.worldPos+=float3(.43*sin(a)+.11*sin(b),.18*cos(b)+.08*sin(2.4*a),.37*cos(a*.87+phase));
+        o.pos=mul(float4(o.worldPos,1),g_ViewProj);
+        // Keep the tiny emitter visible even at DLSS input size.
+        float radius=max(.145,7.5*o.pos.w*g_ScreenParams.w);
+        o.pos.xy+=v.uv*radius*float2(g_ScreenParams.y*g_ScreenParams.z,1);
+        float beat=sin(t*(1.68+.72*seed)+phase*3.1+.36*sin(a));
+        o.meta.y=(.045+.955*smoothstep(-.32,.93,beat))*(.74+.26*cos(b));
+    }
     return o;
 }
 
@@ -1038,6 +1084,14 @@ float4 ChimneySmoke(TerrainPSIn i)
 // and motion buffers intact for TAA, Streamline and ReShade.
 float4 PSWindowMain(TerrainPSIn i) : SV_Target
 {
+    [branch] if(i.meta.x< -1.5)
+    {
+        float r2=dot(i.uv,i.uv);
+        float core=exp2(-47*r2);
+        float halo=exp2(-6.5*r2)*(1-smoothstep(.55,1,r2));
+        float alpha=i.meta.y*(.94*core+.022*halo);
+        return float4(float3(.21,1,.047)*940,alpha);
+    }
     [branch] if(i.meta.x<0) return ChimneySmoke(i);
     float3 N=normalize(i.worldNrm);
     float3 V=normalize(g_CamPos.xyz-i.worldPos);
@@ -1910,7 +1964,7 @@ SceneMRT PSBalloon(BalloonPSIn i, out float sceneDepth : SV_Depth)
                   g_SunColorNits.rgb*float3(0.025,0.040,0.018);
     float up=saturate(N.y*0.5+0.5);
     float3 surface;
-    [branch] if(id==0 && part==0)
+    [branch] if((id==0 || id==1) && part==0)
     {
         // Matte nylon integrates a whole hemisphere of skylight. Diffuse
         // light inside the envelope reaches even the side facing away
@@ -1918,7 +1972,9 @@ SceneMRT PSBalloon(BalloonPSIn i, out float sceneDepth : SV_Depth)
         float3 skyFill=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,.38);
         float3 diffuse=lerp(ground,skyFill,.34+.61*up);
         float skirt=smoothstep(-1.26,-.70,p.y);
-        float through=lerp(.035,.105,skirt)*(.82+.18*N.y);
+        // The blue canopy has an opaque lining. Its sewn panels remain
+        // visible even in direct alignment with the low sun or moon.
+        float through=id==0 ? lerp(.035,.105,skirt)*(.82+.18*N.y) : 0.0;
         float3 sunlight=g_SunColorNits.rgb*sunT*(through+.78*ndl);
         surface=albedo*seamShade*(diffuse+sunlight);
     }
@@ -1938,10 +1994,12 @@ SceneMRT PSBalloon(BalloonPSIn i, out float sceneDepth : SV_Depth)
         surface=albedo*seamShade*(ambient+direct+g_SunColorNits.rgb*transmission+sheen)
                 +g_SunColorNits.rgb*(spec*sunT*0.38);
     }
-    // A very small finite-distance clear-air contribution helps tie the
-    // distant colors to the sky; the landscape remains entirely unchanged.
+    // Only the air between the eye and the opaque hit contributes haze.
+    // Sampling the background here projected the sun, moon and stars
+    // through the envelope even though the depth test was correct.
     float trans=exp(-nearestWorld*0.00032);
-    float3 radiance=max(lerp(EvalSkyNits(origin,rd,0,0),surface,trans),0.0.xxx);
+    float3 air=lerp(g_HorizonNits.rgb,g_ZenithNits.rgb,pow(saturate(rd.y),.46));
+    float3 radiance=max(lerp(air,surface,trans),0.0.xxx);
     float4 projected=mul(float4(hit,1),g_ViewProj);
     sceneDepth=projected.z/projected.w;
     // The material is already lit. Use the same composite bypass as lamps.
@@ -2605,8 +2663,9 @@ static const char *g_LakeSunHLSL = R"HLSL(
 // water plane at the output pixel centre, keeping glints out of history.
 float3 LakeSunGlints(float2 sceneUV)
 {
+    [branch] if(g_SunDir.w>1.5) return 0.0.xxx;
     float2 mask=g_PostTex2.SampleLevel(g_LinearClamp,sceneUV,0).rg;
-    [branch] if(mask.x<=0 || mask.y<=.5 || g_SunDir.w>1.5) return 0.0.xxx;
+    [branch] if(mask.x<=0 || mask.y<=.5) return 0.0.xxx;
     float3 ray=ReconstructWorldPos(sceneUV,.98)-g_CamPos.xyz;
     float3 V=-normalize(ray);
     float range=g_CamPos.y/max(V.y,.001);
@@ -2634,8 +2693,11 @@ float3 LakeSunGlints(float2 sceneUV)
     float2 l=roughness*float2(dot(L,T),dot(L,B));
     float masking=.5*nl/max(.0001,nl*sqrt(nv*nv+dot(v,v))+nv*sqrt(nl*nl+dot(l,l)));
     float fresnel=.0204+.9796*pow(1-saturate(dot(V,H)),5);
+    // Lift well-aligned facets without brightening the whole lake.
+    float specular=distribution*masking*fresnel;
+    float peakGain=lerp(1.0,3.8,smoothstep(.025,.34,specular));
     float visibility=mask.x*smoothstep(.50,.96,mask.y);
-    return g_SunColorNits.rgb*(visibility*distribution*masking*fresnel);
+    return g_SunColorNits.rgb*(visibility*specular*peakGain);
 }
 )HLSL";
 
@@ -3016,11 +3078,18 @@ static ComPtr<ID3D11ShaderResourceView> CreateCloudLattice(ID3D11Device* dev)
         float b=a*(a+33.33f);
         hashes[i]=Fract(b*(b+b));
     }
-    std::vector<std::array<float,4>> faces(count);
+    // Append 128x128 weather cells to the existing SRV. CloudWeather
+    // falls back to the original hash for long-running wind offsets.
+    constexpr UINT weatherSide=128,weatherCount=weatherSide*weatherSide;
+    std::vector<std::array<float,4>> faces(count+weatherCount);
     for(UINT i=0;i<count;++i)
         faces[i]={hashes[i],hashes[i+1],hashes[i+157],hashes[i+158]};
+    for(UINT i=0;i<weatherCount;++i) {
+        float x=float(i%weatherSide)-32.f,y=float(i/weatherSide)-32.f;
+        faces[count+i]={Hash21CPU(x,y),Hash21CPU(x+1,y),Hash21CPU(x,y+1),Hash21CPU(x+1,y+1)};
+    }
     D3D11_TEXTURE2D_DESC td={};
-    td.Width=width;td.Height=height;td.MipLevels=1;td.ArraySize=1;
+    td.Width=width;td.Height=height+weatherCount/width;td.MipLevels=1;td.ArraySize=1;
     td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
     td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA data={};
@@ -4992,6 +5061,7 @@ static int RunBenchmark(int argc, char **argv)
             const Entry entries[] = {
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainShadow",      "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainMain",        "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWindowMain",           "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWindowMain",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTerrainMain",        "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderShadow",      "vs_5_0" },
@@ -5267,6 +5337,8 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
+    ComPtr<ID3DBlob> bVsWindow;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWindowMain", "vs_5_0", bVsWindow)) return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWindowMain",         "ps_5_0", bPsWindow))   return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow",      "vs_5_0", bVsBldSh))     return 23;
@@ -5292,7 +5364,10 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSBalloon", "ps_5_0", bPsBalloon,skyFlags)) return 35;
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
+    // The water shader uses analytic ripples, leaving t0 free for the same
+    // cloud lattice as the sky. Retain the normal water compilation flags.
+    const std::string waterHLSL=cloudLattice?"#define BENCH_CLOUD_TABLE 1\n"+sceneHLSL:sceneHLSL;
+    if (!CompileShader(waterHLSL.c_str(), "Scene.hlsl", "PSWaterMain", "ps_5_0", bPsWater)) return 37;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "VSFullscreen",         "vs_5_0", bVsFs))        return 38;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSAoAndContactShadow", "ps_5_0", bPsAo))        return 39;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSAoBlur",             "ps_5_0", bPsAoBlur))    return 40;
@@ -5307,10 +5382,11 @@ static int RunBenchmark(int argc, char **argv)
     if(FAILED(device->CreateVertexShader(bVsFlowerSh->GetBufferPointer(),bVsFlowerSh->GetBufferSize(),nullptr,&vsFlowerSh)) ||
        FAILED(device->CreateVertexShader(bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),nullptr,&vsFlower)) ||
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
-    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
+    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsWindow, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psBalloon, psWater;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
+    if(FAILED(device->CreateVertexShader(bVsWindow->GetBufferPointer(),bVsWindow->GetBufferSize(),nullptr,&vsWindow))) return 49;
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
     if(FAILED(device->CreatePixelShader(bPsWindow->GetBufferPointer(),bPsWindow->GetBufferSize(),nullptr,&psWindow))) return 49;
     device->CreatePixelShader( bPsTer->GetBufferPointer(),       bPsTer->GetBufferSize(),       nullptr, &psTer);
@@ -5398,7 +5474,7 @@ static int RunBenchmark(int argc, char **argv)
     // Keep shader names in the native wrapper so a failed PSO identifies the
     // exact pair, even on installations without the optional debug layer.
 #define NAME_SHADER(s) if(s)s->name=#s
-    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);NAME_SHADER(psWindow);
+    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);NAME_SHADER(vsWindow);NAME_SHADER(psWindow);
     NAME_SHADER(vsBldSh);NAME_SHADER(vsBld);NAME_SHADER(psBld);
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
     NAME_SHADER(vsGrassSh);NAME_SHADER(psGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
@@ -5450,6 +5526,7 @@ static int RunBenchmark(int argc, char **argv)
         test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsBalloon.Get(),psBalloon.Get(),nullptr,4,opaque,depth.Get(),depthWrite.Get());
         test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
+        test(vsWindow.Get(),psWindow.Get(),ilTer.Get(),1,out,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsWater.Get(),psWater.Get(),ilWater.Get(),4,lake,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
         test(vsFs.Get(),psAoBlur.Get(),nullptr,1,ao,nullptr,nullptr);
@@ -5544,6 +5621,21 @@ static int RunBenchmark(int argc, char **argv)
     }
     std::printf("[BenchmarkHost] Wildflowers: %zu\n",inst.flowers[0].size()+inst.flowers[1].size()+inst.flowers[2].size());
 
+    // Append two small groups over the shaded grass at the left of the
+    // chalet. Only submit this tail at night. Keep it out of the TLAS.
+    const UINT paneCount=static_cast<UINT>(panes.size());
+    for(int k=0;k<23;++k) {
+        float u=Hash21CPU(k+11.f,7.2f),v=Hash21CPU(8.7f,k+29.f);
+        float x=alpine::lodgeX+(k<14 ? -7.8f+2.6f*u : -5.3f+3.1f*u);
+        float z=alpine::lodgeZ+(k<14 ? -5.9f+5.6f*v : -7.8f+3.5f*v);
+        float y=TerrainHeightCPU(x,z)+.61f+1.12f*Hash21CPU(2.7f,k+1.f);
+        float seed=Hash21CPU(k+1.f,39.4f);
+        for(int corner:{0,1,2,0,2,3}) {
+            float dx=(corner==1 || corner==2) ? -1.f : 1.f;
+            float dy=corner>=2 ? 1.f : -1.f;
+            panes.push_back({{x,y,z},{0,0,-1},{dx,dy},{-2,seed}});
+        }
+    }
     auto vbPanes=CreateImmutableBuffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,panes);
     if(!vbPanes) return 49;
     auto vbTer  = CreateImmutableBuffer(device.Get(), D3D11_BIND_VERTEX_BUFFER, terV);
@@ -6788,7 +6880,7 @@ static int RunBenchmark(int argc, char **argv)
                 context->PSSetShaderResources(15, 1, wRt);
             }
 #endif
-            // Blend glass and smoke into color only, preserving scene depth and motion.
+            // Glass, smoke and fireflies blend into colour without replacing solid depth or motion.
             ID3D11RenderTargetView *windowOut=sceneRtv.Get();
             context->OMSetRenderTargets(1,&windowOut,depthDsvRO.Get());
             context->RSSetState(rsSolidBack.Get());
@@ -6796,9 +6888,9 @@ static int RunBenchmark(int argc, char **argv)
             ID3D11Buffer *paneBuffer=vbPanes.Get();
             context->IASetInputLayout(ilTer.Get());
             context->IASetVertexBuffers(0,1,&paneBuffer,&paneStride,&paneOffset);
-            context->VSSetShader(vsTer.Get(),nullptr,0);
+            context->VSSetShader(vsWindow.Get(),nullptr,0);
             context->PSSetShader(psWindow.Get(),nullptr,0);
-            context->Draw(static_cast<UINT>(panes.size()),0);
+            context->Draw(winState.lightingMode==2 ? static_cast<UINT>(panes.size()) : paneCount,0);
             // The first AO buffer is dead after opaque composition. Reuse
             // it for solar visibility and coverage, including with AO off.
             context->ClearRenderTargetView(aoRtv[0].Get(),clearZero);
@@ -6809,6 +6901,7 @@ static int RunBenchmark(int argc, char **argv)
             UINT stride = sizeof(Vec3), off = 0; ID3D11Buffer *vb = vbWat.Get();
             context->IASetInputLayout(ilWater.Get()); context->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             context->IASetIndexBuffer(ibWat.Get(), DXGI_FORMAT_R32_UINT, 0);
+            if(cloudLattice) context->PSSetShaderResources(0,1,cloudLattice.GetAddressOf());
             context->VSSetShader(vsWater.Get(), nullptr, 0); context->PSSetShader(psWater.Get(), nullptr, 0);
             context->DrawIndexed(static_cast<UINT>(watI.size()), 0, 0);
         }
