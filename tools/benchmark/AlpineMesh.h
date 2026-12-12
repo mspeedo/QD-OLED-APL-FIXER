@@ -308,7 +308,7 @@ struct Mesh {
     void flagstones(Ground ground) {
         constexpr int rows=107;
         constexpr float dz=37.f/rows,dx=.43f;
-        auto seed=[](int x,int z) {
+        auto seed=[dx,dz](int x,int z) {
             return Vec2{dx*(x-1+.66f*(Hash21CPU(x+19,z+3)-.5f)),
                         dz*(z+.5f+.68f*(Hash21CPU(z+11,x+7)-.5f))-21.f};
         };
