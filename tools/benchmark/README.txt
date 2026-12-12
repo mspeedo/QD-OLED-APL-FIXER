@@ -1,33 +1,31 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time native-DPI D3D11 or native D3D12 hybrid 3D HDR Alpine Valley landscape:
-  - BenchmarkHost12.exe: native D3D12 with optional NVIDIA Streamline DLSS and Frame Generation (see setup below)
-  - BenchmarkHost.exe / BenchmarkHost11.exe: legacy D3D11 renderer
-  - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
-  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and embedded 3D boulders and sparse shelf scree
-  - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
-      * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
-      * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
-  - Deterministic size-aware tree spacing across both LODs: at least 4.25 m between trunks, or 72% of both measured crown radii plus 0.15 m, whichever is larger. Hand-placed foreground trees have priority; overlapping groups are thinned without moving retained trees.
-  - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
-  - 2-Cascade Directional Shadow Maps:
-      * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
-      * Cascade 1 (8192x8192, 4096 fallback): full 290m mountain amphitheater, valley outcrops & all trees; tighter foliage bias and sharper filtering
-  - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
-  - Daylight/sunset shadows use material-colored indirect skylight and subtle ground bounce; less aggressive compounded ambient occlusion preserves canopy and grass detail without lifting the output black level. Night, direct sunlight, shadow maps, specular BRDF and peak mapping are unchanged.
-  - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
-  - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained. A gentle additional 1.2-3.2 m left shoulder (tapered by terrain masks) restores relief without closing the skyline.
-  - A continuous distant granite range spans the left skyline, joining the original massif (x=-103 m, z=112 m) with outer-left and inner-left ridges using a smooth terrain envelope. The existing 25-45 m peak-rise scale, central meadow and foreground remain open. It uses the same detailed rock material and continuous terrain geometry, without protruding rock instances.
-  - Static daylight is the default in interactive and automated mode. The sole moving camera is a smooth, horizontal figure-eight pan: fixed eye, no roll, 12-second loop, about +/-39 degrees yaw and +/-9 degrees pitch around the static view. Spherical arc-length timing keeps angular speed nearly constant, including the vertical outer turns. Select with C or --camera pan (figure-eight and old apl-sweep/sweep aliases also work).
-  - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
-  - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
-  - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
-  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.56-0.90 m near, 0.68-1.02 m mid, 0.78-1.16 m far), with smooth spatial transitions. Bloom diameter is unchanged. Flowers grow in irregular colonies of 1-3 stems with coherent species/color patches, varied heights and natural lean. All instances are rendered at the original high quality.
-  - Three distant animated hot-air balloons below the cloud layer, separated in altitude, depth and azimuth, with two colored envelopes and a silver satin envelope with an antialiased alpine emblem, concentric rings, fine engraving-like lines and mixed-contrast printed artwork, fabric gores, horizontal sewn seams, subtle ripstop weave, patterned bands, baskets and suspension cables. Cloud-filtered direct light, sky/cloud ambient radiance, soft cloth specular and restrained backlighting; no change to global lighting, bloom or peak mapping. Deterministic gentle wind drift, bob and sway follow the scene clock. Toggle with I or --no-balloons. Analytic world-space geometry in the sky pass; no extra draw calls/textures, no balloon terrain shadows or water reflections. Conventional TAA retains its camera-only reprojection; Streamline receives individual per-surface balloon motion and depth.
-  - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
-  - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
-    Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
+Alpine lake scene
+-----------------
+BenchmarkHost12.exe runs the native D3D12 renderer with optional DXR, DLSS
+and Frame Generation. BenchmarkHost11.exe and BenchmarkHost.exe run D3D11.
+Both render the same procedurally generated valley at native display scale.
+
+A winding trail crosses the meadow to a stone and cedar chalet. A split
+rail fence, roof slates, window muntins and the planks of the landing add
+fine geometry at different depths. The static mesh participates in shadow
+maps, camera motion vectors and the DXR scene. The chalet windows glow at
+sunset and illuminate the porch at night.
+
+The foreground contains wind-driven grasses, trail-side wildflowers and
+broadleaf trees. The higher slopes carry small groups of static spruce.
+Exposed rock, snow pockets and a distant cirque frame the central valley.
+Daylight and sunset use aerial perspective beyond 50 metres. The lake
+uses the underlying bed in shallow water and blends into deeper water
+with distance along the view ray. Wind, fine ripples and foam are animated
+from the same scene clock as the foliage. DXR adds geometry reflections.
+
+The scene retains the original static view and 12-second figure-eight pan,
+volumetric clouds, animated balloons, HDR bloom and PQ / scRGB output.
+Press C to switch cameras, 1 / 2 / 3 for sunset, daylight or night, and I
+to toggle the balloons. Use the same scene revision for both sides of a
+ReShade comparison. The new scene changes luminance and GPU workload.
 
 D3D12 hybrid ray tracing
 ------------------------

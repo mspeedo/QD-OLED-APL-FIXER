@@ -449,6 +449,17 @@ public:
         RtNormals normals;
         normals.records.reserve(6 + (terI.size() + bldI.size() + bhI.size() + bfI.size()) / 3);
         normals.append(0, terV, terI);
+        // Each XYZ10 normal leaves two high bits free. Store the static
+        // material id in the first two words of the triangle, without
+        // changing the BLAS ordering or adding another GPU resource.
+        for (size_t t=0; t<terI.size()/3; ++t) {
+            float tag=terV[terI[3*t]].meta[0];
+            if (tag>=0) continue;
+            uint32_t material=uint32_t(-tag);
+            auto& tri=normals.records[normals.records[0][0]+t];
+            tri[0]|=(material&3u)<<30;
+            tri[1]|=((material>>2)&3u)<<30;
+        }
         normals.append(1, bldV, bldI);
         const UINT terICount = UINT(terI.size()), bldICount = UINT(bldI.size());
         blasTerrain_  = buildBlas(cl4.Get(), vbTer->native.Get(), UINT(terV.size()), sizeof(TerrainT), ibTer->native.Get(), terICount, scratchKeep);

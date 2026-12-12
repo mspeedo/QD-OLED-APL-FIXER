@@ -82,9 +82,13 @@ float3 UnpackNormal(uint p)
 
 // Interpolate in object space and apply inverse transpose, including the
 // nonuniform tree height scale. Orient two-sided geometry toward the ray.
-float3 HitNormal(uint section, uint primitive, float2 b, float3x4 worldToObject, float3 dir)
+float3 HitNormal(inout uint section, uint primitive, float2 b, float3x4 worldToObject, float3 dir)
 {
     uint3 v = g_Normals[g_Normals[section].x + primitive];
+    // Index sections 0..5 describe the original scene meshes. Values
+    // 7..16 identify static alpine materials packed by buildSceneAS.
+    uint material=(v.x>>30) | ((v.y>>30)<<2);
+    if(section==0u && material!=0u) section=6u+material;
     float3 n = UnpackNormal(v.x) * (1.0 - b.x - b.y) + UnpackNormal(v.y) * b.x + UnpackNormal(v.z) * b.y;
     n = mul(n, (float3x3)worldToObject);
     n = dot(n,n) > 1e-12 ? normalize(n) : -dir;
@@ -170,6 +174,17 @@ bool TraceShadowRay(float3 origin, float3 dir, float tMin, float tMax, inout uin
 
 float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
 {
+    if (section>6u) {
+        uint mat=section-6u;
+        if(mat==1u) return float3(.30,.122,.048);
+        if(mat==3u || mat==6u) return float3(.068,.076,.085);
+        if(mat==4u) return float3(.25,.23,.20);
+        if(mat==5u) return float3(.016,.028,.034);
+        if(mat==7u) return float3(.27,.18,.11);
+        if(mat==8u) return float3(.041,.107,.052);
+        if(mat==10u)return float3(.045,.15,.115);
+        return float3(.104,.048,.022);
+    }
     if (section >= 2u)
         return (section & 1u) != 0u ? float3(0.16, 0.30, 0.09) : float3(0.14, 0.10, 0.07);
 
@@ -206,6 +221,10 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 N, float3 ra
     float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(N) * 1.60;
     float3 shadowFill = alb * g_HorizonNits.rgb * (0.045 * (1.0 - ndl * sunVis));
     float3 hitCol = direct + skyAmb + shadowFill;
+    if(instanceId==11u) {
+        float warm=g_SunDir.w>1.5 ? 290.0 : (g_SunDir.w<.5 ? 86.0 : 4.0);
+        hitCol+=float3(1,.44,.126)*warm;
+    }
 
     // Subtle aerial perspective toward horizon sky for distant ridges so reflections match sky luminance cleanly
     float aerial = 1.0 - exp(-hitT * 0.0042);
@@ -456,9 +475,9 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
         rDir.y = max(rDir.y, 0.006);
 
         RayDesc ray;
-        ray.Origin    = wp + float3(0.0, 0.14, 0.0);
+        ray.Origin    = wp + float3(0.0, 0.015, 0.0);
         ray.Direction = rDir;
-        ray.TMin      = 0.25;
+        ray.TMin      = 0.035;
         ray.TMax      = 260.0;
 
         RayQuery<RAY_FLAG_NONE> q;
