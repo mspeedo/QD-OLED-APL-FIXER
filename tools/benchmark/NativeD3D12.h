@@ -411,6 +411,8 @@ struct Context:Ref{
         if(indexed){if(!ib)throw std::runtime_error("missing index buffer");ib->barrier(D3D12_RESOURCE_STATE_INDEX_BUFFER);core->retain(ib->dynamic);D3D12_INDEX_BUFFER_VIEW view={ib->address()+ibOffset,ib->buf.ByteWidth-ibOffset,ibFormat};cl->IASetIndexBuffer(&view);}
     }
     void Draw(UINT n,UINT first){prepare(false);core->list->DrawInstanced(n,1,first,0);}
+    // Valid only for consecutive indexed draws with identical bindings.
+    ID3D12GraphicsCommandList* BeginIndexedBatch(){prepare(true);return core->list.Get();}
     void DrawIndexed(UINT n,UINT first,INT base){DrawIndexedInstanced(n,1,first,base,0);}
     void DrawIndexedInstanced(UINT n,UINT count,UINT first,INT base,UINT start){prepare(true);core->list->DrawIndexedInstanced(n,count,first,base,start);}
     void Dispatch(UINT x,UINT y,UINT z){

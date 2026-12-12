@@ -6195,10 +6195,10 @@ static int RunBenchmark(int argc, char **argv)
                           ibBld.Get(),UINT(bldI.size()),vbBldI.Get(),vbRockVisible.Get());
         };
         auto drawTerrain=[&](const DrawVolume& volume){
-            DrawVisibleRanges(terrainBlocks,volume,[&](UINT first,UINT count){context->DrawIndexed(count,first,0);});
+            DrawVisibleRanges(context.Get(),terrainBlocks,volume);
         };
         auto drawTiles=[&](UINT indexCount,const std::vector<DrawRange>& tiles,const DrawVolume& volume){
-            DrawVisibleRanges(tiles,volume,[&](UINT first,UINT count){context->DrawIndexedInstanced(indexCount,count,0,0,first);});
+            DrawVisibleRanges(context.Get(),tiles,volume,indexCount);
         };
         auto drawFlowers=[&](bool shadow,const DrawVolume& volume){
             context->IASetInputLayout(ilFlower.Get());

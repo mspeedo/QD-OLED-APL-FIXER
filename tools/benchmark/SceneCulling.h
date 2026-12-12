@@ -90,9 +90,23 @@ static DrawRange IndexRange(const std::vector<TerrainVertex>& v,const std::vecto
     return {first,count,(mn+mx)*.5f,(mx-mn)*.5f};
 }
 
-template<class Draw>
-static void DrawVisibleRanges(const std::vector<DrawRange>& ranges,const DrawVolume& volume,Draw draw)
+static void DrawVisibleRanges(ID3D11DeviceContext* ctx, const std::vector<DrawRange>& ranges,
+                              const DrawVolume& volume, UINT indicesPerInstance=0)
 {
+    // Only the offsets and counts vary within this batch. Bind D3D12 state
+    // on the first visible range and reuse it until this function returns.
+#ifdef BENCH_NATIVE_D3D12
+    ID3D12GraphicsCommandList* batch=nullptr;
+#else
+    auto* batch=ctx;
+#endif
+    auto draw=[&](UINT offset,UINT length) {
+#ifdef BENCH_NATIVE_D3D12
+        if(!batch) batch=ctx->BeginIndexedBatch();
+#endif
+        if(indicesPerInstance) batch->DrawIndexedInstanced(indicesPerInstance,length,0,0,offset);
+        else batch->DrawIndexedInstanced(length,1,offset,0,0);
+    };
     UINT first=0,count=0;
     for(const auto& r:ranges) {
         if(volume.visible(r.center,r.extent)) {
