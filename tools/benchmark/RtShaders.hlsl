@@ -102,7 +102,7 @@ float3 HitNormal(inout uint section, uint primitive, float2 b, float3x4 worldToO
 {
     uint3 v = g_Normals[g_Normals[section].x + primitive];
     // Index sections 0..5 describe the original scene meshes. Values
-    // 7..18 identify static alpine materials packed by buildSceneAS.
+    // 7..19 identify static alpine materials packed by buildSceneAS.
     uint material=(v.x>>30) | ((v.y>>30)<<2);
     if(section==0u && material!=0u) section=6u+material;
     float3 n = UnpackNormal(v.x) * (1.0 - b.x - b.y) + UnpackNormal(v.y) * b.x + UnpackNormal(v.z) * b.y;
@@ -203,6 +203,7 @@ float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
         if(mat==8u) return float3(.041,.107,.052);
         if(mat==10u) return float3(.145,.065,.028);
         if(mat==12u) return float3(.20,.17,.13);
+        if(mat==13u) return float3(.43,.32,.195);
         return float3(.104,.048,.022);
     }
     if (section >= 2u)

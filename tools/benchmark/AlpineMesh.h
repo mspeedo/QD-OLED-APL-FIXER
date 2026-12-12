@@ -2,7 +2,7 @@
 // Static scenery shares the indexed terrain draw, both shadow cascades,
 // motion output, and terrain acceleration structure. No new render passes.
 namespace alpine {
-enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen, Flagstone };
+enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen, Flagstone, Rope };
 // Sculpt the exposed right wall in the shared grid before building draw
 // bounds and the DXR mesh. Leave the walkable shelves and shoreline fixed.
 inline void carveCliff(std::vector<TerrainVertex>& grid,int stride) {
@@ -401,6 +401,31 @@ struct Mesh {
             }
         }
     }
+    // A hanging rope follows a catenary between equal-height holes in
+    // adjacent posts. Sink the end rings into the wood to hide the cuts.
+    void dockRope(float left,float right,float z,float tension) {
+        constexpr int spans=14, sides=8;
+        constexpr float radius=.033f, anchor=1.16f;
+        const float half=.5f*(right-left)-.075f;
+        const float mid=.5f*(right+left);
+        const float end=std::cosh(half/tension);
+        for(int i=0;i<=spans;++i) {
+            float x=half*(2.f*i/spans-1.f);
+            float slope=std::sinh(x/tension);
+            Vec3 center={mid+x,anchor+tension*(std::cosh(x/tension)-end),z};
+            Vec3 up=Normalize({-slope,1,0});
+            float arc=tension*slope;
+            for(int j=0;j<=sides;++j) {
+                float turn=float(j)/sides, a=turn*6.2831853f;
+                Vec3 n=up*std::cos(a)+Vec3{0,0,std::sin(a)};
+                uint32_t k=vertex(center+n*radius,n,arc,turn,Rope,1.f);
+                if(i && j) {
+                    uint32_t prev=k-(sides+1);
+                    idx.insert(idx.end(),{prev-1,prev,k,prev-1,k,k-1});
+                }
+            }
+        }
+    }
     void landing() {
         for(int i=0;i<43;++i) {
             float x=3.12f+i*.244f;
@@ -408,8 +433,10 @@ struct Mesh {
         }
         for(float s:{-1.f,1.f}) {
             box({8.24f,.46f,16+s*.74f},10.53f,.29f,.16f,Trim);
+            constexpr float spacing=1.94f;
             for(int j=0;j<=5;++j) {
-                float x=3.4f+j*1.94f,z=16+s*1.04f;
+                float x=3.4f+j*spacing,z=16+s*1.04f;
+                if(j) dockRope(x-spacing,x,z,1.77f+.66f*Hash21CPU(j,3+s));
                 box({x,-.65f,z},.21f,3.97f,.21f,Plank);
                 box({x,1.32f,z},.24f,.09f,.24f,Metal);
                 box({x,.98f,z},.218f,.08f,.218f,Trim);

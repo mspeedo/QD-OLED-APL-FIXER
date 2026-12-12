@@ -62,6 +62,15 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
             c*=1.0-.54*wet; gloss=lerp(.56,.23,wet);
         }
     }
+    else if(id==13)
+    {
+        // Three twisted hemp strands. Fade to the average fibre colour
+        // when the pitch is smaller than the projected pixel footprint.
+        float phase=18.849556*(uv.y-uv.x/.22);
+        float resolved=1-smoothstep(1.0,3.14,fwidth(phase));
+        c=float3(.43,.32,.195)*(1+.22*resolved*cos(phase));
+        gloss=.84;
+    }
     else if(id==12)
     {
         float2 p=uv*.38;
