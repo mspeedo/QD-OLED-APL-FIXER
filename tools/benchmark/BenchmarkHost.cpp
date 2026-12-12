@@ -3666,33 +3666,6 @@ static void BuildBroadleafTreeMesh(std::vector<TreeVertex> &verts, std::vector<u
         }
     }
 
-    // Weathered limbs projecting through gaps in the crown. Each fork
-    // starts on a ring of the parent tube and shares its wind deformation.
-    if(heroLod) {
-        Vec3 root=trunkPts[7];
-        Vec3 elbow={.48f,4.87f,1.63f}, fork={.27f,5.12f,3.20f};
-        Vec3 wrist={.56f,5.76f,4.19f}, tip={.51f,5.88f,4.94f};
-        AppendWoodTube(verts,indices,{root,elbow,fork,wrist,tip,{.88f,6.20f,5.42f}},
-                       {.15f,.114f,.081f,.049f,.024f,.006f},6,maxH);
-        Vec3 split={-.51f,5.79f,3.95f}, spur={-.63f,6.62f,4.27f};
-        AppendWoodTube(verts,indices,{fork,split,spur,{-.38f,6.98f,4.57f}},
-                       {.064f,.044f,.021f,.005f},5,maxH);
-        AppendWoodTube(verts,indices,{split,{-1.14f,5.94f,4.26f},{-1.42f,6.32f,4.79f}},
-                       {.032f,.018f,.006f},4,maxH);
-        AppendWoodTube(verts,indices,{wrist,{1.14f,6.08f,4.40f},{1.59f,6.56f,4.42f}},
-                       {.031f,.020f,.005f},4,maxH);
-        AppendWoodTube(verts,indices,{tip,{.24f,6.17f,5.13f},{.16f,6.54f,5.12f}},
-                       {.017f,.012f,.004f},4,maxH);
-        Vec3 bend={-1.42f,5.98f,-2.61f}, joint={-2.12f,6.42f,-3.39f};
-        AppendWoodTube(verts,indices,{trunkPts[8],{-.41f,5.70f,-1.23f},bend,joint,
-                                      {-2.15f,6.98f,-4.13f},{-2.51f,7.23f,-4.52f}},
-                       {.108f,.084f,.064f,.042f,.019f,.005f},5,maxH);
-        AppendWoodTube(verts,indices,{joint,{-2.83f,6.49f,-3.62f},{-3.41f,6.82f,-4.04f}},
-                       {.036f,.018f,.006f},4,maxH);
-        AppendWoodTube(verts,indices,{bend,{-1.04f,6.59f,-3.45f},{-.73f,6.72f,-4.18f}},
-                       {.041f,.021f,.005f},4,maxH);
-    }
-
     // Lush 3D leafy crown apex dome
     int apexPts = heroLod ? 22 : 10;
     for (int s = 0; s < apexPts; ++s)
@@ -3905,10 +3878,8 @@ static bool HasTreeSoil(const std::vector<TerrainVertex>& grid,
 static float TreeCrownRadius(const std::vector<TreeVertex> &vertices)
 {
     float radiusSq = 0.0f;
-    for (const auto &v : vertices) {
-        if(v.part[0]<.5f) continue; // Bare tips can extend past the leaf canopy.
+    for (const auto &v : vertices)
         radiusSq = std::max(radiusSq, v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]);
-    }
     return 0.72f * std::sqrt(radiusSq);
 }
 
@@ -3977,9 +3948,11 @@ static SceneInstances GenerateSceneInstances(const std::vector<TerrainVertex>& t
 
     // 1. Hand-placed Hero Foreground Broadleaf Trees (10,800 REAL 3D leaves + 307 branches each!)
     struct HeroSpec { float x, z, scale, tint; };
+    // Keep the original slot as it seeds the rotation, height and sway.
+    const HeroSpec rightMeadowTree = { 10.2f, -11.0f, 1.34f, 0.28f };
     const HeroSpec heroes[] = {
         { -13.0f, -12.5f, 1.28f, 0.84f },
-        {  10.2f, -11.0f, 1.34f, 0.28f },
+        rightMeadowTree,
         { -16.8f,  -4.5f, 1.26f, 0.22f },
         {  14.2f,  -2.0f, 1.30f, 0.78f },
         { -19.0f,   5.5f, 1.13f, 0.42f },
@@ -4310,11 +4283,22 @@ static SceneInstances GenerateSceneInstances(const std::vector<TerrainVertex>& t
     // doesn't re-seed the forest. DXR and raster share the filtered lists.
     auto onRock=[&](const TreeInstance& tree) {
         const auto& p=tree.posScale;
+        // Reserve the original foreground tree on the grassy near bank.
+        if(p[0]==rightMeadowTree.x && p[2]==rightMeadowTree.z) return false;
         return !HasTreeSoil(terrain,sc.boulders,p[0],TerrainHeightCPU(p[0],p[2]),p[2],
                             std::max(.82f,1.08f*p[3]));
     };
     for(auto trees:{&sc.broadHero,&sc.broadFar})
         trees->erase(std::remove_if(trees->begin(),trees->end(),onRock),trees->end());
+
+    // Clear loose stones from its roots after filtering all other trees,
+    // so the rest of the forest keeps exactly the same rock exclusions.
+    auto atRoots=[&](const BoulderInstance& b) {
+        float dx=b.posScale[0]-rightMeadowTree.x, dz=b.posScale[2]-rightMeadowTree.z;
+        float radius=1.08f*rightMeadowTree.scale+1.38f*b.posScale[3];
+        return dx*dx+dz*dz<radius*radius;
+    };
+    sc.boulders.erase(std::remove_if(sc.boulders.begin(),sc.boulders.end(),atRoots),sc.boulders.end());
     return sc;
 }
 
