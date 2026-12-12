@@ -3,7 +3,7 @@
 // Native D3D12 optionally enables DXR 1.1 and NVIDIA Streamline.
 //
 // Interactive hotkeys (double-click without --bench):
-//   Home = ReShade overlay | F11 = Fullscreen | Space = Freeze/Resume image
+//   Home = ReShade overlay | F11 = Fullscreen | Space = Freeze/Resume image | R = Restart scene
 //   C = Camera (Figure-eight / Static)     | 1/2/3 = Sunset / Daylight / Night
 //   T = Toggle real TAA | A = Toggle GTAO + Contact Shadows | B = Toggle Bloom | I = Toggle balloons
 //
@@ -418,7 +418,7 @@ struct WindowState
     int cameraMode = 1;
     int lightingMode = 1;
     bool titleDirty = false;
-    bool bridgeReset = false;
+    bool sceneResetPending = false;
     // Phase-indexed profiling is temporary, bounded and pointer-free.
     uint32_t bridgePhaseEpoch=0;
     ULONGLONG bridgePhaseDeadline=0;
@@ -4246,7 +4246,7 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     }
     if(st.streamline){
         wchar_t title[416];
-        std::swprintf(title,416,L"QD-OLED HDR | %ls | C:Cam %ls | 1/2/3:Light %ls | X:RT %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:FS",
+        std::swprintf(title,416,L"QD-OLED HDR | %ls | R:Restart scene | C:Cam %ls | 1/2/3:Light %ls | X:RT %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:FS",
             st.dlss?L"DLSS (T locked)":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),CameraLabel(st.cameraMode),LightingLabel(st.lightingMode),
             st.rtSupported?RtModeLabel(st.rtMode):L"N/A",
             st.enableAo?L"ON":L"OFF",st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF",st.enableArtifactStress?L"ON":L"OFF",st.patterns?L"ON":L"OFF",st.hdrStats?L"ON":L"OFF",st.gpuProfile?L"ON":L"OFF",st.paused?L"Frozen":L"Live");
@@ -4255,7 +4255,7 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     wchar_t buf[416];
     std::swprintf(
         buf, 416,
-        L"QD-OLED HDR | C:Cam %s | 1/2/3:Light %s | T:TAA %s | X:RT %s | A:AO %s | B:Bloom %s | I:Balloons %s | J:Stress %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:%s | F11:FS",
+        L"QD-OLED HDR | R:Restart scene | C:Cam %s | 1/2/3:Light %s | T:TAA %s | X:RT %s | A:AO %s | B:Bloom %s | I:Balloons %s | J:Stress %s | P:Patterns %s | H:Stats %s | G:GPU %s | Space:%s | F11:FS",
         CameraLabel(st.cameraMode), LightingLabel(st.lightingMode),
         st.enableTaa ? L"ON" : L"OFF", st.rtSupported ? RtModeLabel(st.rtMode) : L"N/A",
         st.enableAo ? L"ON" : L"OFF", st.enableBloom ? L"ON" : L"OFF",
@@ -4308,7 +4308,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 | (st->patterns ? 64 : 0) | (st->gpuProfile ? 128 : 0)
                 | (st->hdrStats ? 256 : 0) | (st->isFullscreen ? 512 : 0)
                 | (st->cameraMode << 10) | (st->lightingMode << 11)
-                | (st->benchMode ? 8192 : 0) | (st->bridgeReset ? 16384 : 0);
+                | (st->benchMode ? 8192 : 0) | (st->sceneResetPending ? 16384 : 0);
         // Optional telemetry queries (no pointers, no arbitrary data).
         // Zero dimensions until a target has been created; old hosts return 0.
         if (wParam == 14 && lParam == 0) return (st->renderWidth & 0xffffu) | (st->renderHeight << 16);
@@ -4329,11 +4329,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 st->gpuProfile||st->hdrStats||inspection_zoom::ReadView(view)||IsIconic(hwnd))return 0;
             st->bridgePhaseEpoch=static_cast<uint32_t>(lParam);
             st->bridgePhaseDeadline=GetTickCount64()+240000;
-            st->bridgeReset=true;
+            st->sceneResetPending=true;
             return 1;
         }
         if(st->bridgePhaseEpoch)return 0; // no scene mutations during a window
-        if (wParam == 1 && lParam == 0) { st->bridgeReset = true; return 1; }
+        if (wParam == 1 && lParam == 0) { st->sceneResetPending = true; return 1; }
         // Only automated benchmarks have fixed scene settings. Streamline
         // supports live controls, except disabling DLSS's temporal path.
         if (st->benchMode) return 0;
@@ -4405,6 +4405,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == VK_F11 && !(lParam & (1L<<30))) {
                 if(st->streamline){st->fullscreenTarget=!st->isFullscreen;st->fullscreenPending=true;}
                 else ToggleBorderlessFullscreen(hwnd, *st);
+                return 0;
+            }
+            if (wParam == 'R' && !(lParam & (1L << 30))) {
+                st->sceneResetPending = true;
                 return 0;
             }
             if (wParam == VK_SPACE && !(lParam & (1L << 30))) { st->paused = !st->paused; st->freezeDirty = true; st->titleDirty = true; return 0; }
@@ -5759,7 +5763,9 @@ static int RunBenchmark(int argc, char **argv)
             winState.bridgePhaseEpoch=0;winState.bridgePhaseDeadline=0;
             SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
         }
-        if (winState.bridgeReset)
+        // The interactive shortcut and bridge restart the same scene clocks
+        // and histories without changing the preset, zoom or pause state.
+        if (winState.sceneResetPending)
         {
             frameCount = 0;
             animTimeSec = prevAnimTimeSec = 0.0;
@@ -5770,7 +5776,7 @@ static int RunBenchmark(int argc, char **argv)
             frozenFrameValid = false;
             freezeFailed = false;
             winState.freezeDirty = true;
-            winState.bridgeReset = false;
+            winState.sceneResetPending = false;
         }
 #ifdef BENCH_STREAMLINE
         if(useSL&&IsIconic(hwnd)){streamline.enableFG(false);winState.fgActive=false;resetTaaHistory=true;Sleep(20);continue;}
@@ -6051,8 +6057,9 @@ static int RunBenchmark(int argc, char **argv)
         if (!winState.paused)
         {
             if (cfg.benchMode || winState.bridgePhaseEpoch) animTimeSec = static_cast<double>(frameCount) * benchDt;
-            else if(cfg.fixedSceneStep)animTimeSec += frameCount?benchDt:0.0;
-            else animTimeSec += realDt;
+            // Frame zero is the exact starting pose, even if preparing it
+            // took time after the reset request.
+            else if (frameCount != 0) animTimeSec += cfg.fixedSceneStep ? benchDt : realDt;
         }
 #ifdef BENCH_NATIVE_D3D12
         const int activeRtMode = (rtEngine.ready() && !cfg.referenceTest && !winState.patterns) ? winState.rtMode : 0;

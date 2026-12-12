@@ -229,6 +229,9 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   Drag    Left-button pan while zoomed; Z resets to 1x
   F11     Toggle borderless fullscreen
   Space   Pause / resume scene animation
+  R       Restart the scene at time zero with the current settings and zoom.
+          Press Space then R to hold the start pose for shader comparisons.
+          In reference mode R still selects the SSAA reference view.
   C       Toggle camera mode: Static <-> Figure-eight pan
   1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
   T       Toggle TAA, camera jitter and temporal AO/contact-shadow noise together.
