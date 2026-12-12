@@ -67,12 +67,13 @@ float3 ReconstructWorldPosRT(float2 uv, float d)
 float4 Surface(int2 px)
 {
     float a = g_Direct.Load(int3(px, 0)).a;
-    uint2 packed = uint2(a < 0.0 ? -1.0 - a : a, g_Ambient.Load(int3(px, 0)).a);
+    float b = g_Ambient.Load(int3(px, 0)).a;
+    uint2 packed = uint2(a < 0.0 ? -1.0 - a : a, b < 0.0 ? -1.0 - b : b);
     float2 oct = float2(packed & 255u) * (2.0 / 255.0) - 1.0;
     float3 n = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
     float fold = saturate(-n.z);
     n.xy += float2(n.x < 0.0 ? fold : -fold, n.y < 0.0 ? fold : -fold);
-    return float4(normalize(n), a < 0.0 ? -1.0 : 1.0);
+    return float4(normalize(n), a < 0.0 ? -1.0 : (b < 0.0 ? 2.0 : 1.0));
 }
 
 float3 UnpackNormal(uint p)
@@ -216,9 +217,9 @@ float3 ShadeWaterHitRadiance(uint instanceId, float3 hitPos, float3 N, float3 ra
         sunVis = 0.72;
     }
 
-    // Match PSTerrainMain / PSBoulderMain HDR sunlight + bright sky fill so reflected peaks & trees stay luminous
-    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.65 * 1.5);
-    float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(N) * 1.60;
+    // Use the same sunlight scale as the primary terrain pass.
+    float3 direct = alb * g_SunColorNits.rgb * (ndl * sunVis * 1.65);
+    float3 skyAmb = alb * EvaluateSceneAmbientIrradiance(N);
     float3 shadowFill = alb * g_HorizonNits.rgb * (0.045 * (1.0 - ndl * sunVis));
     float3 hitCol = direct + skyAmb + shadowFill;
     if(instanceId==11u) {
@@ -284,6 +285,11 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
 
     uint pixelSeed = WangHash(tid.x + tid.y * w);
     float bias = clamp(0.014 + z0 * 0.0012, 0.014, 0.22);
+    // Geometric normals on planar structures permit millimetre offsets.
+    // The terrain bias otherwise skips window mullions and dock lips.
+    bool structure = surface.w > 1.5;
+    if (structure) bias = clamp(0.003 + z0 * 0.00010, 0.003, 0.024);
+    float tMin = structure ? 0.004 : 0.04;
     float3 origin = wp0 + N * bias;
 
     // 1. Hardware RT Soft Sun Shadows (solid wood/rock/terrain + dappled alpha-tested 3D leaves)
@@ -298,7 +304,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         {
             float2 u = RaySample(pixelSeed, frameIdx, s, sunRayCount);
             float3 sDir = SampleConeDirection(g_SunDir.xyz, 0.018, u.x, u.y);
-            sunVisSum += TraceShadowRay(origin + sDir * (bias * 0.5), sDir, 0.04, 300.0, rng, true) ? 1.0 : 0.0;
+            sunVisSum += TraceShadowRay(origin + sDir * (bias * 0.5), sDir, tMin, 300.0, rng, true) ? 1.0 : 0.0;
         }
         sunVisSum /= float(sunRayCount);
     }
@@ -309,7 +315,9 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     bool doSecondaryShadow = (rtMode >= 2u);
     bool doSecondBounce = (rtMode >= 3u);
 
-    float skyLumNorm = 1.0 / max(dot(g_ZenithNits.rgb, float3(0.2126, 0.7152, 0.0722)), 1.0);
+    // Ambient already carries the sky tint. Normalize each channel to a
+    // representative sky so a bright horizon cannot overwhelm a dark zenith.
+    float3 skyNorm = rcp(max(lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, 0.60), 1.0.xxx));
     float sunLumNorm = 1.0 / max(dot(g_SunColorNits.rgb, float3(0.2126, 0.7152, 0.0722)), 1.0);
     float3 sunTintNorm = g_SunColorNits.rgb * sunLumNorm;
     float isNightSky = (g_SunDir.w > 1.5) ? 0.18 : 1.0;
@@ -326,7 +334,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
         RayDesc ray;
         ray.Origin    = origin;
         ray.Direction = giDir;
-        ray.TMin      = 0.04;
+        ray.TMin      = tMin;
         ray.TMax      = 90.0;
 
         RayQuery<RAY_FLAG_NONE> q;
@@ -389,7 +397,7 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
             // while occluded crevices (which hit geometry) receive zero -> no black-level lift.
             float skyUp = saturate(giDir.y);
             float sunScatter = pow(saturate(dot(giDir, g_SunDir.xyz)), 5.0);
-            float3 skyColNorm = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(skyUp, 0.55)) * skyLumNorm;
+            float3 skyColNorm = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(skyUp, 0.55)) * skyNorm;
             giSum += (skyColNorm * 0.24 + sunTintNorm * (sunScatter * 0.34)) * isNightSky;
             aoSum += 1.0;
         }
@@ -402,7 +410,11 @@ void CS_RtTraceScene(uint3 tid : SV_DispatchThreadID)
     // Filter the complete indirect multiplier so AO gets temporal accumulation
     // too. No mutable normal/AO UAV and no separate AO read in the composite.
     float ao = g_SunDir.w > 1.5 ? pow(rtAo, 1.45) : lerp(0.08, 1.0, pow(rtAo, 1.20));
-    g_RtLightOut[px] = float4(ao * 1.08 + max(giBounce, 0.0.xxx) * 1.15, saturate(sunVisSum));
+    // The material pass already includes hemispherical skylight. Reserve
+    // part of that budget for the directional sky and diffuse bounce.
+    float skyWeight = g_SunDir.w > 1.5 ? 0.97 : 0.80;
+    float3 indirect = ao * skyWeight + max(giBounce, 0.0.xxx) * 0.75;
+    g_RtLightOut[px] = float4(indirect, saturate(sunVisSum));
 }
 
 // ----------------------------------------------------------------------------
@@ -507,7 +519,10 @@ void CS_RtWaterRefl(uint3 tid : SV_DispatchThreadID)
 
     float cov = saturate(hitWeight / float(reflRays));
     float3 finalRefl = (hitWeight > 1e-4) ? (reflAccum / hitWeight) : 0.0.xxx;
-    g_RtWaterOut[px] = float4(max(finalRefl, 0.0.xxx), cov);
+    // Water is drawn after the opaque resolve. Trace its own solar ray
+    // once per visible pixel and pack the result alongside reflection coverage.
+    bool sunVisible = TraceShadowRay(wp + float3(0,0.008,0), g_SunDir.xyz, 0.008, 300.0, rng, false);
+    g_RtWaterOut[px] = float4(max(finalRefl, 0.0.xxx), sunVisible ? cov : -1.0 - cov);
 }
 
 // ----------------------------------------------------------------------------

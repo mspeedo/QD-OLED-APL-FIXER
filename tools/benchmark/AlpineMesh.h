@@ -10,16 +10,90 @@ struct Mesh {
         v.push_back({{p.x,p.y,p.z},{n.x,n.y,n.z},{u,w},{-float(mat),tint}});
         return uint32_t(v.size()-1);
     }
+    // Bake local sky visibility once, using the same oriented solids that
+    // generate the walls, eaves, trim and dock. Keep trees out of this bake.
+    struct Solid {
+        Vec3 c,axis[3],extent;
+        Vec3 local(Vec3 d) const { return {Dot(d,axis[0]),Dot(d,axis[1]),Dot(d,axis[2])}; }
+    };
+    std::vector<Solid> blockers;
+    static constexpr int samples=32;
+    static constexpr float reach=2.2f;
+    struct Candidate {
+        const Solid* box;
+        Vec3 inv[samples];
+    };
+    void bake(size_t first) {
+        std::vector<Candidate> nearby;
+        nearby.reserve(blockers.size());
+        Vec3 planeNormal{};
+        float planeOffset=0;
+        for(size_t i=first;i<v.size();++i) {
+            TerrainVertex& vert=v[i];
+            Vec3 n={vert.norm[0],vert.norm[1],vert.norm[2]};
+            Vec3 p=Vec3{vert.pos[0],vert.pos[1],vert.pos[2]}+n*.004f;
+            // Each planar grid has a constant normal. Reuse its ray basis
+            // and reciprocal directions across all vertices in the grid.
+            if(Dot(n,planeNormal)<.999999f || std::fabs(Dot(p,n)-planeOffset)>.0001f) {
+                planeNormal=n;
+                planeOffset=Dot(p,n);
+                nearby.clear();
+                Vec3 u=Normalize(Cross(n,std::fabs(n.y)<.9f ? Vec3{0,1,0}:Vec3{1,0,0}));
+                Vec3 w=Cross(n,u),rays[samples];
+                for(int j=0;j<samples;++j) {
+                    float t=(j+.5f)/samples,a=j*2.399963f;
+                    rays[j]=n*std::sqrt(1-t)+(u*std::cos(a)+w*std::sin(a))*std::sqrt(t);
+                }
+                auto inv=[](float d){return 1.f/(std::fabs(d)<1e-6f ? std::copysign(1e-6f,d):d);};
+                for(const Solid& box:blockers) {
+                    Vec3 h=box.extent,q=box.local(n);
+                    float radius=std::fabs(q.x)*h.x+std::fabs(q.y)*h.y+std::fabs(q.z)*h.z;
+                    float dist=Dot(box.c-p,n);
+                    if(dist+radius<=0 || dist-radius>reach) continue;
+                    nearby.emplace_back();
+                    Candidate& cand=nearby.back();
+                    cand.box=&box;
+                    for(int j=0;j<samples;++j) {
+                        Vec3 d=box.local(rays[j]);
+                        cand.inv[j]={inv(d.x),inv(d.y),inv(d.z)};
+                    }
+                }
+            }
+            float nearest[samples];
+            std::fill_n(nearest,samples,reach);
+            for(const auto& cand:nearby) {
+                Vec3 d=cand.box->local(cand.box->c-p),h=cand.box->extent;
+                if(std::fabs(d.x)>h.x+reach || std::fabs(d.y)>h.y+reach || std::fabs(d.z)>h.z+reach) continue;
+                Vec3 lo=d-h,hi=d+h;
+                for(int j=0;j<samples;++j) {
+                    Vec3 r=cand.inv[j];
+                    float a=lo.x*r.x,b=hi.x*r.x,c=lo.y*r.y,e=hi.y*r.y,f=lo.z*r.z,g=hi.z*r.z;
+                    float enter=std::max(std::max(std::min(a,b),std::min(c,e)),std::min(f,g));
+                    float exit=std::min(std::min(std::max(a,b),std::max(c,e)),std::max(f,g));
+                    if(enter>=0 && enter<=exit) nearest[j]=std::min(nearest[j],enter);
+                }
+            }
+            float blocked=0;
+            for(float d:nearest) blocked+=1-SmoothstepF(.04f,reach,d);
+            // Fractional tag preserves the integer material used for DXR.
+            vert.meta[0]-=.4f*blocked/samples;
+        }
+    }
     void face(Vec3 center,Vec3 u,Vec3 w,Material mat,float tint) {
         Vec3 n=Normalize(Cross(u,w));
         float a=Length(u)*2,b=Length(w)*2;
-        uint32_t k=vertex(center-u-w,n,0,0,mat,tint);
-        vertex(center+u-w,n,a,0,mat,tint);
-        vertex(center+u+w,n,a,b,mat,tint);
-        vertex(center-u+w,n,0,b,mat,tint);
-        idx.insert(idx.end(),{k,k+1,k+2,k,k+2,k+3});
+        int nx=mat==Trunk ? 1 : int(std::ceil(a/.15f));
+        int ny=mat==Trunk ? 1 : int(std::ceil(b/.15f));
+        uint32_t stride=uint32_t(nx+1);
+        for(int y=0;y<=ny;++y) for(int x=0;x<=nx;++x) {
+            float s=float(x)/nx,t=float(y)/ny;
+            Vec3 p=center+u*(2*s-1)+w*(2*t-1);
+            uint32_t k=vertex(p,n,s*a,t*b,mat,tint);
+            if(x && y) idx.insert(idx.end(),{k-stride-1,k-stride,k,k-stride-1,k,k-1});
+        }
     }
     void solid(Vec3 c,Vec3 u,Vec3 h,Vec3 w,Material mat,float tint=1) {
+        if(mat!=Trunk) blockers.push_back({c,{Normalize(u),Normalize(h),Normalize(w)},{Length(u),Length(h),Length(w)}});
         face(c+w,u,h,mat,tint); face(c-w,u*(-1),h,mat,tint);
         face(c+h,w,u,mat,tint); face(c-h,u,w,mat,tint);
         face(c+u,h,w,mat,tint); face(c-u,w,h,mat,tint);
@@ -127,14 +201,14 @@ struct Mesh {
             Vec3 tip=root+f*len-up*(len*(.17f+.22f*r));
             Vec3 crest=mid+up*(.23f*len),low=mid-up*(.16f*len);
             float tint=(.57f+.38f*t+.23f*r);
-            auto add=[&](Vec3 p,Vec3 n,float light) {
-                return vertex(p,Normalize(n),p.x+p.z,p.y,Needles,tint*light);
+            auto add=[&](Vec3 p,Vec3 n,float light,float u,float vCoord) {
+                return vertex(p,Normalize(n),u,vCoord,Needles,tint*light);
             };
-            uint32_t b=add(root,up,.46f);
-            add(crest,up+f,.90f); add(tip,up+f*2,1.3f);
-            add(mid-s*(len*.31f),f-s+up*.33f,.92f);
-            add(mid+s*(len*.31f),f+s+up*.33f,.92f);
-            add(low,f-up,.50f);
+            uint32_t b=add(root,up,.46f,.5f,.96f);
+            add(crest,up+f,.90f,.5f,.49f); add(tip,up+f*2,1.3f,.5f,.04f);
+            add(mid-s*(len*.31f),f-s+up*.33f,.92f,.08f,.49f);
+            add(mid+s*(len*.31f),f+s+up*.33f,.92f,.92f,.49f);
+            add(low,f-up,.50f,.5f,.49f);
             for(unsigned edge:{3u,4u}) {
                 uint32_t l=b+edge,top=b+1,bot=b+5;
                 if(edge==4)std::swap(top,bot);

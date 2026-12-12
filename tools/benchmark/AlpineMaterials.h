@@ -1,12 +1,16 @@
 #pragma once
 static const char *g_AlpineMaterials = R"HLSL(
-// Material ids follow alpine::Material. UVs are in metres along each face.
+// Material ids follow alpine::Material. Solid UVs are in metres. Spruce fans span a single shoot.
 SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixelPos)
 {
     float3 V=normalize(g_CamPos.xyz-wp);
     int id=int(-meta.x+0.5);
+    bool structure=id!=8 && id!=9;
+    float blocked=saturate((-meta.x-float(id))*2.5);
+    float3 geomN=N;
     float2 woodUV=uv*float2(0.23,1.34);
-    float grain=g_TexBarkAlbedo.Sample(g_AnisoWrap,woodUV.yx).r;
+    float2 barkUV=id==9 ? float2(wp.x+wp.z,wp.y*.75) : woodUV.yx;
+    float grain=g_TexBarkAlbedo.Sample(g_AnisoWrap,barkUV).r;
     float3 stone=g_TexRockAlbedo.Sample(g_AnisoWrap,uv*.84).rgb;
     float3 c=float3(.30,.122,.048);
     float gloss=.61;
@@ -53,25 +57,37 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     else if(id==8)
     {
         c=lerp(float3(.016,.058,.039),float3(.095,.189,.071),saturate(meta.y-.33));
-        c*=.67+2.25*grain;
-        gloss=.64;
+        // Keep a dark inner layer behind each spray so the silhouette
+        // and solid shadow geometry agree at every mip.
+        float4 shoot=g_TexConiferAlb.Sample(g_AnisoWrap,uv);
+        float4 needle=g_TexConiferNrm.Sample(g_AnisoWrap,uv);
+        c=lerp(c*.71,shoot.rgb*1.22+c*.18,shoot.a);
+        N=PerturbNormalCotangent(N,wp,uv,needle.xyz*2-1,.54*shoot.a);
+        gloss=lerp(.75,.42,needle.a*shoot.a);
     }
     else { c=float3(.065,.067,.061); gloss=.32; }
     c*=meta.y;
-    float sh=SampleShadowCSM(wp,N,pixelPos.xy,.85);
+    float sh=SampleShadowCSM(wp,geomN,pixelPos.xy,structure ? .56 : .85);
     float sun=g_ExtraParams.x>1.5 ? 1.0 : sh;
     float ndl=saturate(dot(N,g_SunDir.xyz));
     float spec=EvalGGXSpecular(N,V,g_SunDir.xyz,gloss,id==6 ? .36 : .04);
     float3 direct=(c*ndl*1.62+spec*.65)*sun*g_SunColorNits.rgb;
     float3 diffuse=lerp(g_HorizonNits.rgb*.067,g_ZenithNits.rgb*.16,saturate(N.y*.5+.5));
-    float3 ambient=c*(diffuse+EvalShadowFill(N,sh,ndl,1))+EvalNightLights(wp,N,c)+emission;
+    // RT already resolves part of the occlusion. Retain the tight contact
+    // detail lost to ray offsets and filtering without dimming lit windows.
+    float skyVisibility=1-blocked*(g_ExtraParams.x>1.5 ? .52 : .87);
+    float3 fill=EvalShadowFill(N,sh,ndl,1)*(structure ? .65 : 1.0);
+    float3 ambient=c*(diffuse+fill)*skyVisibility+EvalNightLights(wp,N,c)+emission;
     SceneMRT o;
     o.direct=float4(max(direct,0.0.xxx),1);
     o.ambient=float4(max(ambient,0.0.xxx),1);
 #ifdef BENCH_MOTION
     o.motion=BenchMotion(wp,wp); o.depth=pixelPos.z;
 #endif
-    if(g_ExtraParams.x>1.5) SetRtSurface(o,N,sh,false);
+    if(g_ExtraParams.x>1.5) {
+        SetRtSurface(o,geomN,sh,false);
+        if(structure) o.ambient.a=-1.0-o.ambient.a;
+    }
     return o;
 }
 

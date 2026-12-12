@@ -516,7 +516,7 @@ struct SceneMRT
 };
 
 // Two spare FP16 MRT channels carry an octahedral normal (8+8 bits), CSM
-// visibility (6 bits) and a flag for wind-animated receivers. All integers
+// visibility (6 bits) and signs for wind (direct) and structures (ambient). All integers
 // through 2048 are exact in half precision. Decode only with point loads.
 void SetRtSurface(inout SceneMRT o, float3 N, float visibility, bool animated)
 {
@@ -815,7 +815,7 @@ float CloudPhaseHG(float mu, float g)
     return (1.0 - g * g) / (d * sqrt(d)); // normalized relative to isotropic
 }
 
-float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int lightSteps, out float2 cloudInfo)
+float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int lightSteps, float sunVisibility, out float2 cloudInfo)
 {
     // x: representative ray distance, y: visible cloud opacity.
     // These are derived from the same extinction samples used for color.
@@ -828,10 +828,10 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
     float3 sky = lerp(g_HorizonNits.rgb, g_ZenithNits.rgb, pow(elev, 0.46)) * (isDay ? 0.86 : 1.0);
     float sunCos = dot(rd, g_SunDir.xyz);
     float mie = pow(saturate(sunCos), 10.0) * 0.42 + pow(saturate(sunCos), 80.0) * 1.85;
-    sky += g_SunColorNits.rgb * mie * (0.26 + 0.74 * exp(-elev * 3.0)) * (isDay ? 0.65 : 1.0);
+    sky += g_SunColorNits.rgb * sunVisibility * mie * (0.26 + 0.74 * exp(-elev * 3.0)) * (isDay ? 0.65 : 1.0);
 
     float discSize = isNight ? 0.99935 : 0.99905;
-    float disc = smoothstep(discSize, discSize + 0.00050, sunCos);
+    float disc = sunVisibility * smoothstep(discSize, discSize + 0.00050, sunCos);
     // A neutral daylight solar core reaches the existing 10,000-source-nit
     // shoulder endpoint even with TAA and modest extinction. Neutral RGB
     // ensures measured BT.2020 luminance Y reaches the target as well.
@@ -911,7 +911,7 @@ float3 EvalSkyNitsWithCloudInfo(float3 origin, float3 rd, int cloudSteps, int li
 float3 EvalSkyNits(float3 origin,float3 rd,int cloudSteps,int lightSteps)
 {
     float2 unused;
-    return EvalSkyNitsWithCloudInfo(origin,rd,cloudSteps,lightSteps,unused);
+    return EvalSkyNitsWithCloudInfo(origin,rd,cloudSteps,lightSteps,1.0,unused);
 }
 )HLSL";
 
@@ -1232,7 +1232,8 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
     float  kind = i.meta.x;
 
     float3 baseN = normalize(i.worldNrm);
-    float3 faceN = isFrontFace ? baseN : -baseN;
+    // Wood tubes supply outward normals. Only flip two-sided foliage.
+    float3 faceN = (kind < .5 || isFrontFace) ? baseN : -baseN;
     // Derivatives must be computed before divergent material branches.
     float3 dp1=ddx(wp), dp2=ddy(wp);
     float2 du1=ddx(i.uv), du2=ddy(i.uv);
@@ -1246,22 +1247,19 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
 
     [branch] if (kind < 0.5)
     {
-        float2 scale=float2(1.0,3.5);
-        float2 uv=i.uv*scale;
-        float3 barkAlb=g_TexBarkAlbedo.SampleGrad(g_AnisoWrap,uv,du1*scale,du2*scale).rgb;
-        float3 barkNrm=g_TexBarkNormal.SampleGrad(g_AnisoWrap,uv,du1*scale,du2*scale).xyz*2.0-1.0;
-        float3 B=bitangent*3.5;
-        float maxL=max(dot(tangent,tangent),dot(B,B));
+        float4 bark=g_TexBarkAlbedo.SampleGrad(g_AnisoWrap,i.uv,du1,du2);
+        float3 barkNrm=g_TexBarkNormal.SampleGrad(g_AnisoWrap,i.uv,du1,du2).xyz*2.0-1.0;
+        float maxL=max(dot(tangent,tangent),dot(bitangent,bitangent));
         float3 barkGeoN=faceN;
         if(maxL>=1e-10)
         {
             float invmax=rsqrt(maxL);
-            barkGeoN=normalize(faceN+(tangent*(barkNrm.x*invmax)+B*(barkNrm.y*invmax))*0.88);
+            barkGeoN=normalize(faceN+(tangent*(barkNrm.x*invmax)+bitangent*(barkNrm.y*invmax))*.78);
         }
         N = barkGeoN; specN = barkGeoN;
         float moss=smoothstep(.42,.79,Noise2D(wp.xz*1.9+wp.y*.65)+.17*baseN.z)*(1-smoothstep(.04,.37,i.meta.w));
-        albedo=lerp(barkAlb*float3(.74,.61,.49),float3(.067,.12,.028),moss*.73);
-        roughness = 0.80; specScale = 0.22;
+        albedo=lerp(bark.rgb*float3(.87,.83,.76),float3(.067,.12,.028),moss*.73);
+        roughness=lerp(.94,.64,bark.a); specScale=.12+.21*bark.a;
     }
     else // REAL INDIVIDUAL 3D GEOMETRIC LEAF!
     {
@@ -1276,7 +1274,7 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
             leafGeoN=normalize(faceN+(tangent*(mapN.x*invmax)+bitangent*(mapN.y*invmax))*0.90);
         }
         // True 3D individual leaf face + vein normal for sparkling specular & crisp self-shading!
-        N = normalize(lerp(baseN, leafGeoN, 0.65));
+        N = normalize(lerp(faceN, leafGeoN, 0.65));
         specN = leafGeoN;
         float aut = smoothstep(.60,.99,i.meta.z+.17*(i.meta.w-.6)+.14*(i.leafVar-.5));
         float lv  = i.leafVar; // unique per-leaf shade diversity!
@@ -1285,8 +1283,10 @@ SceneMRT PSTreeMain(TreePSIn i, bool isFrontFace : SV_IsFrontFace)
         albedo    = leafAlb.rgb * lerp(summerLeaf, autumnLeaf, aut) * lerp(0.74, 1.24, frac(lv * 13.7));
         albedo*=lerp(float3(.64,.81,.82),float3(1.19,1.04,.87),saturate(.64*i.meta.y+.36*i.meta.w));
         sssWeight = lerp(.48,.96,leafNrm.a);
-        roughness = lerp(0.36, 0.20, leafNrm.a);
-        specScale = 1.15;
+        // Broaden highlights when a leaf spans only a few render pixels.
+        float smallLeaf=smoothstep(.06,.32,max(length(du1),length(du2)));
+        roughness=lerp(lerp(.42,.24,leafNrm.a),.54,smallLeaf);
+        specScale=lerp(1.02,.58,smallLeaf);
     }
 
     float sh  = SampleShadowCSM(wp, baseN, i.pos.xy, 0.75);
@@ -1920,7 +1920,7 @@ BENCH_SKYWATER_TYPE SkyCore(FullscreenPSIn i,bool includeBalloons)
     const int lightSteps = 8;
 #ifdef BENCH_MOTION
     float2 cloudInfo;
-    float3 sky=EvalSkyNitsWithCloudInfo(g_CamPos.xyz,rd,cloudSteps,lightSteps,cloudInfo);
+    float3 sky=EvalSkyNitsWithCloudInfo(g_CamPos.xyz,rd,cloudSteps,lightSteps,1.0,cloudInfo);
     SkyWaterMRT o=BenchSkyWater(float4(stress.rgb+sky*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
     // Cloud density is sampled at world.xz + wind*time. A density feature
     // therefore moves in the opposite direction to the sampling offset.
@@ -1995,21 +1995,32 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 fineN=normalize(wn+float3(capillary.x+ripple.x,0,capillary.y+ripple.y)*.055);
     const int reflClouds = 20;
     const int reflLightSteps = 4;
+    float sh=SampleShadowCSM(wp,float3(0,1,0),i.pos.xy,1.0);
     float4 rtRefl = 0.0.xxxx;
     if (tracedLake)
     {
         rtRefl = g_TexWaterRtRefl.Load(int3(i.pos.xy, 0));
+        // Negative coverage encodes an occluded solar ray even for sky misses.
+        if(rtRefl.a<0) {
+            rtRefl.a=saturate(-1.0-rtRefl.a);
+            sh=0;
+        }
     }
     // A fully covered mountain or tree reflection needs no cloud ray march.
     float3 reflSky = rtRefl.rgb;
     [branch] if (rtRefl.a < 1.0)
-        reflSky = lerp(EvalSkyNits(wp, reflDir, reflClouds, reflLightSteps), rtRefl.rgb, rtRefl.a);
+    {
+        float2 unused;
+        float3 sky=EvalSkyNitsWithCloudInfo(wp,reflDir,reflClouds,reflLightSteps,sh,unused);
+        // Keep indirect sky light in shade. Reflected geometry carries
+        // its own lighting, independent of visibility at the lake surface.
+        reflSky=lerp(sky*(.62+.38*sh),rtRefl.rgb,rtRefl.a);
+    }
 
     float3 H = normalize(g_SunDir.xyz + V);
     float nh = saturate(dot(wn,H));
     float nhFine=saturate(dot(fineN,H));
     float spec=(.14*pow(nh,65)+.39*pow(nhFine,340)+.72*pow(nhFine,1120))*(1-rtRefl.a);
-    float sh=SampleShadowCSM(wp,float3(0,1,0),i.pos.xy,1.0);
     float3 glint=g_SunColorNits.rgb*(spec*sh*(g_SunDir.w>1.5 ? 3.5 : 6.4));
 
     // The existing opaque draw supplies the actual submerged rock and lake
@@ -2017,12 +2028,12 @@ BENCH_SKYWATER_TYPE PSWaterMain(WaterPSIn i) BENCH_SKYWATER_SEMANTIC
     float3 deep=g_SunDir.w>1.5 ? float3(.19,.62,1.24) : float3(1.6,9.2,15.4);
     float3 shoal=g_SunDir.w>1.5 ? float3(.56,2.4,2.5) : float3(11,46,39);
     float3 trans=exp(-path*float3(1.12,.47,.31));
-    float3 scatter=lerp(deep,shoal,trans)*(.53+.47*sh);
+    float3 scatter=lerp(deep,shoal,trans)*(.30+.70*sh);
     float opacity=1-exp(-path*.66);
     float crest=sin(dot(wp.xz,float2(2.1,3.8))-t*2.7+ripple.x*3);
     float foam=(1-smoothstep(.03,.38,path))*smoothstep(.23,.94,crest+.54*capillary.y);
     foam*=smoothstep(.0,.052,path);
-    float3 bubbles=g_SunColorNits.rgb*(.18*sh)+g_HorizonNits.rgb*.30;
+    float3 bubbles=g_SunColorNits.rgb*(.18*sh)+g_HorizonNits.rgb*(.18+.12*sh);
     float alpha=fresnel+(1-fresnel)*opacity;
     float3 radiance=scatter*opacity*(1-fresnel)+reflSky*fresnel+glint;
     // Convert premultiplied terms to the host's SRC_ALPHA blend convention.
@@ -2331,13 +2342,13 @@ float4 PSComposite(FullscreenPSIn i) : SV_Target
     {
         float4 rtLight = g_RtLightTex.Load(pixel);
         float a = sunBuffer.a;
-        float b = skyBuffer.a;
+        float b = skyBuffer.a < 0.0 ? -1.0 - skyBuffer.a : skyBuffer.a;
         // The animated foliage pass already includes shadowing from moving
         // blades and leaves. Static receivers keep contact from those casters
         // without multiplying two estimates of the same sun occlusion.
         float csm = (floor(max(a, 0.0) / 256.0) + 8.0 * floor(b / 256.0)) / 63.0;
         float sun = a < 0.0 ? 1.0 : min(csm, saturate(rtLight.a));
-        colNits = direct * (sun * 1.5) + ambient * rtLight.rgb;
+        colNits = direct * sun + ambient * rtLight.rgb;
     }
     else
     {
@@ -2633,7 +2644,7 @@ struct CpuMipChain
     std::vector<UINT> widths, heights;
 };
 
-static CpuMipChain BuildMipChainCPU(UINT w, UINT h, std::vector<uint8_t> baseRgba, float preserveAlphaCutoff = 0.0f, bool isNormalMap = false)
+static CpuMipChain BuildMipChainCPU(UINT w, UINT h, std::vector<uint8_t> baseRgba, float preserveAlphaCutoff = 0.0f, bool isNormalMap = false, float minCoverageScale = 1.0f)
 {
     CpuMipChain mc;
     mc.baseW = w; mc.baseH = h;
@@ -2692,7 +2703,8 @@ static CpuMipChain BuildMipChainCPU(UINT w, UINT h, std::vector<uint8_t> baseRgb
         }
         if (preserveAlphaCutoff > 0.0f && targetCov > 0.02f && nw >= 8)
         {
-            float lo = 1.0f, hi = 3.2f;
+            // A filtered silhouette can gain as well as lose coverage.
+            float lo = minCoverageScale, hi = 3.2f;
             for (int it = 0; it < 7; ++it)
             {
                 float mid = 0.5f * (lo + hi);
@@ -2901,15 +2913,33 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
                 rock[idx + 2] = ToU8(LerpF(0.058f, 0.41f, crev) * LerpF(1.10f, 0.91f, mineral));
                 rock[idx + 3] = 255;
 
-                float furrow = 0.5f + 0.5f * std::sin((u * 18.0f + n1 * 1.6f + n2 * 0.5f) * 6.2831853f);
-                float bh = furrow * 0.48f + n2 * 0.22f + n4 * 0.18f + n5 * 0.12f;
-                barkH[p] = bh;
-                float bShade = SmoothstepF(0.15f, 0.82f, bh);
-                float lichen = SmoothstepF(0.76f, 0.88f, n1 * 0.6f + n3 * 0.4f);
-                bark[idx + 0] = ToU8(LerpF(LerpF(0.055f, 0.23f, bShade), 0.15f, lichen * 0.40f));
-                bark[idx + 1] = ToU8(LerpF(LerpF(0.044f, 0.17f, bShade), 0.21f, lichen * 0.40f));
-                bark[idx + 2] = ToU8(LerpF(LerpF(0.032f, 0.11f, bShade), 0.10f, lichen * 0.40f));
-                bark[idx + 3] = 255;
+                // Periodic elongated bark plates. Warp before looking up the
+                // two nearest cells so fissures follow the grain across seams.
+                float warpU=u+.026f*(n1-.5f)+.008f*(n3-.5f)+.002f*(n5-.5f);
+                float warpV=v+.044f*(n2-.5f)+.012f*(n4-.5f);
+                float px=warpU*26,py=warpV*8;
+                int ix=int(std::floor(px)),iy=int(std::floor(py));
+                float first=10,second=10,plate=0;
+                for(int j=iy-1;j<=iy+1;++j) for(int i=ix-1;i<=ix+1;++i) {
+                    int cx=(i+26)%26,cy=(j+8)%8;
+                    float seed=Hash21CPU(cx,cy);
+                    float dx=px-i-.16f-.68f*seed;
+                    float dy=py-j-.16f-.68f*Hash21CPU(cy+43,cx);
+                    float dist=dx*dx+dy*dy;
+                    if(dist<first) { second=first; first=dist; plate=seed; }
+                    else second=std::min(second,dist);
+                }
+                float rim=SmoothstepF(.012f,.28f,second-first);
+                float fibre=TileNoiseCPU(warpU*5,warpV,24);
+                float split=SmoothstepF(.024f,.13f,std::fabs(fibre-.48f));
+                float pores=TileNoiseCPU(warpU*4,warpV,75);
+                float lichen=SmoothstepF(.62f,.76f,.48f*n1+.27f*n3+.16f*n5+.09f*grit);
+                barkH[p]=rim*(.28f+.14f*plate)+.10f*split+.086f*fibre+.058f*pores+.042f*grit+.035f*lichen;
+                float shade=(.30f+.70f*rim)*(.64f+.36f*split)*(.51f+.45f*plate+.36f*pores+.24f*grit);
+                bark[idx+0]=ToU8(LerpF(.024f+.148f*shade,.228f,lichen));
+                bark[idx+1]=ToU8(LerpF(.016f+.108f*shade,.248f,lichen));
+                bark[idx+2]=ToU8(LerpF(.013f+.077f*shade,.159f,lichen));
+                bark[idx+3]=ToU8(rim*split);
             }
         }
         mcGrassA = BuildMipChainCPU(S, S, std::move(grass));
@@ -2917,7 +2947,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         mcRockA  = BuildMipChainCPU(S, S, std::move(rock));
         mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 17.0f), 0.0f, true);
         mcBarkA  = BuildMipChainCPU(S, S, std::move(bark));
-        mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 11.0f), 0.0f, true);
+        mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 5.2f), 0.0f, true);
     });
 
     // Thread 2: 512x512 ULTRA-CRISP SINGLE BOTANICAL LEAF (for 10,500 REAL 3D INDIVIDUAL LEAVES PER TREE!)
@@ -2939,20 +2969,30 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
                 // Botanical ovoid/serrated silhouette
                 float prof = std::sin(ClampF(u, 0.0f, 1.0f) * 3.14159265f);
                 prof = std::pow(std::max(prof, 0.0f), 0.68f) * (1.0f - 0.16f * u);
-                float serrate = 1.0f + 0.085f * std::sin(u * 34.0f) * SmoothstepF(0.08f, 0.24f, u) * SmoothstepF(0.96f, 0.78f, u);
-                float edgePx = (prof * serrate - std::fabs(v)) * halfMaxW;
-                float cov = SmoothstepF(-1.2f, 1.2f, edgePx);
-                if (cov <= 0.002f) continue;
+                float side=v>0 ? 1.f:-1.f;
+                float margin=SmoothstepF(.02f,.22f,u)*SmoothstepF(.99f,.71f,u);
+                float tooth=Fract(u*32+.18f*side+.16f*std::sin(u*38));
+                float serrate=1+margin*(.045f*std::sin(u*37+side*.4f)+.037f*(tooth-.5f));
+                float edgePx=(prof*serrate-std::fabs(v))*halfMaxW;
+                float cov=SmoothstepF(-1.2f,1.2f,edgePx);
+                if(cov<=.002f) continue;
 
-                float midrib = SmoothstepF(0.055f, 0.008f, std::fabs(v)) * (1.0f - u * 0.70f);
-                float vPhase = (u * 11.5f - std::fabs(v) * 4.5f) * 3.14159f;
-                float veinWave = std::fabs(std::sin(vPhase));
-                float veins = SmoothstepF(0.16f, 0.015f, veinWave) * 0.34f * (1.0f - std::fabs(v) * 0.8f);
-                float microCell = Noise2DCPU(x * 0.14f, y * 0.14f) * 0.08f;
-
-                // Crisp 3D V-folded lamina normal + raised lateral veins + micro surface cell variation
-                float nX = ((v > 0.0f) ? 0.38f : -0.38f) + v * 0.32f + std::cos(vPhase) * ((v > 0.0f) ? -0.18f : 0.18f);
-                float nY = (0.45f - u) * 0.42f + std::cos(vPhase) * 0.18f;
+                // Asymmetric, arcing secondary veins with smaller forks
+                // towards the margin. Tie the relief to the pigment pattern.
+                float across=std::fabs(v);
+                float midrib=SmoothstepF(.041f,.004f,across)*(1-.73f*u);
+                float path=u*9.3f-across*(1.44f+1.82f*u+1.1f*across)+.12f*side+.12f*std::sin(u*15);
+                float rib=Fract(path+.5f)-.5f;
+                float lateral=SmoothstepF(.068f,.006f,std::fabs(rib))*(1-.65f*across);
+                float fork=Fract(path*2.6f+across*6.2f+.5f)-.5f;
+                float fine=SmoothstepF(.086f,.008f,std::fabs(fork))*SmoothstepF(.08f,.48f,across);
+                float veins=lateral+.32f*fine;
+                float cells=Noise2DCPU(x*.097f,y*.086f);
+                float pigment=Noise2DCPU(x*.024f+cells*.15f,y*.031f);
+                float microCell=.14f*(cells-.5f)+.25f*(pigment-.45f)+.10f*SmoothstepF(10,0,edgePx);
+                float relief=rib*(.44f+4.4f*lateral)+.18f*fine;
+                float nX=side*(.21f+across*.16f+relief+.19f*midrib)+.1f*(cells-.5f);
+                float nY=(.45f-u)*.31f+relief;
                 float nZ = std::sqrt(std::max(0.22f, 1.0f - ClampF(nX * nX + nY * nY, 0.0f, 0.78f)));
 
                 float fold = (v > 0.0f) ? 1.06f : 0.92f;
@@ -2966,7 +3006,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         }
         std::vector<uint8_t> alb, nrm;
         c.ExportWithDilation(alb, nrm);
-        mcLeafA = BuildMipChainCPU(SL, SL, std::move(alb), 0.40f, false);
+        mcLeafA = BuildMipChainCPU(SL, SL, std::move(alb), 0.40f, false, .50f);
         mcLeafN = BuildMipChainCPU(SL, SL, std::move(nrm), 0.0f, true);
     });
 
@@ -3006,7 +3046,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         }
         std::vector<uint8_t> alb, nrm;
         c.ExportWithDilation(alb, nrm);
-        mcConifA = BuildMipChainCPU(S, S, std::move(alb), 0.40f, false);
+        mcConifA = BuildMipChainCPU(S, S, std::move(alb), 0.40f, false, .50f);
         mcConifN = BuildMipChainCPU(S, S, std::move(nrm), 0.0f, true);
     });
 
@@ -3099,8 +3139,10 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
             indices.push_back(b); indices.push_back(c); indices.push_back(d);
         }
     alpine::Mesh scenery{verts,indices};
+    size_t firstStructure=verts.size();
     scenery.chalet();
     scenery.landing();
+    scenery.bake(firstStructure);
 }
 
 static void BuildBoulderMesh(std::vector<BoulderVertex> &verts, std::vector<uint32_t> &indices)
@@ -3156,6 +3198,11 @@ static void AppendWoodTube(
     const float TAU = 6.2831853f;
     uint32_t base = static_cast<uint32_t>(verts.size());
     int rings = static_cast<int>(pts.size());
+    // Whole turns keep the seam closed. Use arc length to keep bark
+    // features the same height on the trunk and on shorter limbs.
+    float repeats=std::max(1.f,std::round(TAU*rads.front()*.68f));
+    float phase=Hash21CPU(pts.front().x+pts.front().y,pts.front().z);
+    float along=phase;
     Vec3 previousSide{};
     for (int r = 0; r < rings; ++r)
     {
@@ -3167,6 +3214,7 @@ static void AppendWoodTube(
             Normalize(previousSide-tang*Dot(previousSide,tang));
         previousSide=side1;
         Vec3 side2 = Cross(tang, side1);
+        if(r) along+=Length(pts[r]-pts[r-1])*.77f;
         float vCoord = static_cast<float>(r) / std::max(1, rings - 1);
         for (int k = 0; k <= radialSegs; ++k)
         {
@@ -3178,7 +3226,7 @@ static void AppendWoodTube(
             TreeVertex tv = {};
             tv.pos[0] = p.x; tv.pos[1] = p.y; tv.pos[2] = p.z;
             tv.norm[0] = n.x; tv.norm[1] = n.y; tv.norm[2] = n.z;
-            tv.uv[0] = u; tv.uv[1] = vCoord;
+            tv.uv[0] = u*repeats+phase; tv.uv[1] = along;
             tv.part[0] = 0.0f;
             tv.part[1] = LerpF(0.42f, 0.92f, ClampF(p.y / maxTreeH, 0.0f, 1.0f));
             tv.part[2] = 0.0f;
