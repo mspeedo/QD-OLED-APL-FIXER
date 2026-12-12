@@ -64,12 +64,12 @@ SceneMRT AlpineSurface(float3 wp, float3 N, float2 uv, float2 meta, float4 pixel
     }
     else if(id==12)
     {
-        float2 p=uv*.67;
+        float2 p=uv*.38;
         float3 rock=g_TexRockAlbedo.Sample(g_AnisoWrap,p).rgb;
         float3 relief=g_TexRockNormal.Sample(g_AnisoWrap,p).xyz*2-1;
         float warm=Noise2D(wp.xz*1.8);
-        c=lerp(float3(.20,.209,.205),float3(.32,.259,.18),warm)*(.54+1.65*rock);
-        N=normalize(N+float3(relief.x,0,relief.y)*.28);
+        c=lerp(float3(.16,.15,.13),float3(.26,.205,.149),warm)*(.63+1.34*rock);
+        N=normalize(N+float3(relief.x,0,relief.y)*.17);
         gloss=.68-.16*rock.r;
     }
     else if(id==3 || id==4)
@@ -148,7 +148,9 @@ float AlpineTrail(float2 p, float relief)
     float t=saturate((p.y+23)/39);
     float pathX=lerp(-4.7,-11.0,t)+sin(12.56637*t)*1.32;
     float d=min(max(abs(p.x-pathX),p.y-16),max(abs(p.y-16),max(-11-p.x,p.x-4)));
-    float worn=1-smoothstep(.38,.93,d+relief*.36);
+    if(d>1.65 && (abs(p.x+11)>6 || abs(p.y-21)>5.5)) return 0;
+    float verge=.19*(Noise2D(p*.91)-.5)+.28*(Noise2D(p*.32)-.5);
+    float worn=1-smoothstep(.22,.91,d+relief*.46+verge);
     float yard=max(abs(p.x+11)-4.5,abs(p.y-21)-3.9);
     float porch=(1-smoothstep(0,1.17,yard+relief*.54))*(1-smoothstep(17.2,20.0,p.y));
     return max(worn,porch);

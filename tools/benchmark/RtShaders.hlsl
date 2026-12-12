@@ -70,7 +70,7 @@ float4 Surface(int2 px, out float mapVisibility)
 {
     float a = g_Direct.Load(int3(px, 0)).a;
     mapVisibility = 1.0;
-    if(a==2048.0) return float4(0,1,0,3); // unoccluded lamp emission
+    if(a==2048.0) return float4(0,1,0,3); // already shaded lamps and balloons
     float b = g_Ambient.Load(int3(px, 0)).a;
     uint2 packed = uint2(a < 0.0 ? -1.0 - a : a, b < 0.0 ? -1.0 - b : b);
     // SetRtSurface stores three visibility bits above each normal byte.
@@ -202,7 +202,7 @@ float3 EstimateHitAlbedo(uint section, float3 hitPos, float3 N)
         if(mat==7u) return float3(.27,.18,.11);
         if(mat==8u) return float3(.041,.107,.052);
         if(mat==10u) return float3(.145,.065,.028);
-        if(mat==12u) return float3(.25,.225,.19);
+        if(mat==12u) return float3(.20,.17,.13);
         return float3(.104,.048,.022);
     }
     if (section >= 2u)

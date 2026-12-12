@@ -3,6 +3,57 @@
 // motion output, and terrain acceleration structure. No new render passes.
 namespace alpine {
 enum Material { Cedar=1, Trim, Slate, Masonry, Lamp, Metal, Plank, Needles, Trunk, Shutter, Linen, Flagstone };
+// Sculpt the exposed right wall in the shared grid before building draw
+// bounds and the DXR mesh. Leave the walkable shelves and shoreline fixed.
+inline void carveCliff(std::vector<TerrainVertex>& grid,int stride) {
+    constexpr Vec3 outward={-.86f,0,-.51f};
+    std::vector<float> mask(grid.size());
+    for(size_t k=0;k<grid.size();++k) {
+        auto& v=grid[k];
+        float x=v.pos[0],y=v.pos[1],z=v.pos[2];
+        if(x<12 || y<3 || z<0)continue;
+        Vec3 n={v.norm[0],v.norm[1],v.norm[2]};
+        float exposed=SmoothstepF(12,28,x)*SmoothstepF(3,10,y)*SmoothstepF(0,22,z)*
+            (1-SmoothstepF(.36f,.68f,n.y))*SmoothstepF(.16f,.74f,Dot(n,outward));
+        if(exposed<=0)continue;
+        // Beds dip along the face. Long vertical joints carve the shelves
+        // into buttresses, while the lips project beyond the lower courses.
+        float along=.86f*z-.51f*x;
+        float bed=y+.18f*along+2.7f*Noise2DCPU(along*.068f,y*.061f);
+        float fault=Noise2DCPU(along*.16f+bed*.036f,bed*.047f);
+        float ledge=Noise2DCPU(along*.063f,bed*.29f);
+        float split=1-SmoothstepF(.012f,.135f,std::fabs(fault-.49f));
+        float shelf=SmoothstepF(.30f,.65f,ledge);
+        float relief=.18f+.91f*shelf-.59f*split+.42f*(fault-.5f)
+                     +.22f*(Noise2DCPU(along*.58f,y*.54f)-.5f);
+        v.pos[0]+=outward.x*relief*exposed;
+        v.pos[2]+=outward.z*relief*exposed;
+        v.meta[0]*=1-exposed*(.26f*split+.09f*(1-shelf));
+        mask[k]=exposed;
+    }
+    // Six neighbouring triangles in the same winding as BuildTerrainMesh.
+    // Reconstruct from the displaced positions, including downward-facing lips.
+    auto point=[&](int k) {
+        const auto& p=grid[k].pos;
+        return Vec3{p[0],p[1],p[2]};
+    };
+    const int ring[]={stride,1,1-stride,-stride,-1,stride-1,stride};
+    for(int j=1;j<stride-1;++j) for(int i=1;i<stride-1;++i) {
+        int k=j*stride+i;
+        float weight=mask[k];
+        for(int t=0;t<6;++t)weight=std::max(weight,mask[k+ring[t]]*.55f);
+        if(weight==0)continue;
+        Vec3 p=point(k),sum={};
+        for(int t=0;t<6;++t)
+            sum=sum+Cross(point(k+ring[t])-p,point(k+ring[t+1])-p);
+        auto& v=grid[k];
+        Vec3 old={v.norm[0],v.norm[1],v.norm[2]};
+        if(Dot(sum,sum)<1e-8f)continue;
+        Vec3 n=Normalize(old*(1-weight)+Normalize(sum)*weight);
+        v.norm[0]=n.x;v.norm[1]=n.y;v.norm[2]=n.z;
+    }
+}
+
 struct Mesh {
     std::vector<TerrainVertex>& v;
     std::vector<uint32_t>& idx;
@@ -302,66 +353,51 @@ struct Mesh {
             local(s*3.82f,1.91f,-3.64f,.18f,2.90f,.18f,Trim);
         }
     }
-    // Cut irregular flagstones in coordinates along the winding path.
-    // Neighbours share the same bisector before the soil gaps are opened.
+    // Scattered weathered slabs sit almost flush with the path. Fit the
+    // perimeter to the terrain triangles and let soil cover parts of the rim.
     template<class Ground>
-    void flagstones(Ground ground) {
-        constexpr int rows=107;
-        constexpr float dz=37.f/rows,dx=.43f;
-        auto seed=[dx,dz](int x,int z) {
-            return Vec2{dx*(x-1+.66f*(Hash21CPU(x+19,z+3)-.5f)),
-                        dz*(z+.5f+.68f*(Hash21CPU(z+11,x+7)-.5f))-21.f};
+    void trailStones(Ground ground) {
+        struct Slab {float z,offset,width,length;};
+        constexpr Slab stones[]={
+            {-16.3f,.29f,.30f,.19f},{-15.98f,.15f,.14f,.10f},
+            {-13.3f,-.37f,.33f,.21f},{-12.86f,-.28f,.47f,.36f},
+            {-12.74f,.17f,.25f,.19f},{-8.3f,.38f,.46f,.28f},
+            {-4.6f,-.06f,.54f,.39f},{-4.1f,-.31f,.29f,.23f},
+            {1.7f,.13f,.61f,.48f},{1.86f,-.36f,.28f,.18f},
+            {5.14f,-.32f,.53f,.31f},{8.9f,.22f,.61f,.40f},
+            {12.37f,-.21f,.54f,.34f},{12.81f,.24f,.49f,.31f},
+            {13.77f,.12f,.72f,.39f},{14.31f,-.13f,.81f,.51f},
+            {14.85f,.18f,.76f,.47f},{14.78f,-.46f,.38f,.33f},
+            {15.33f,-.22f,.74f,.45f},{15.38f,.41f,.42f,.38f},
+            {15.83f,.08f,.96f,.49f}
         };
-        std::vector<Vec2> polygon,tmp;
-        for(int row=0;row<rows;++row) for(int col=0;col<3;++col) {
-            Vec2 c=seed(col,row);
-            float tint=Hash21CPU(col+51,row+9);
-            float left=-.60f-.095f*Hash21CPU(87,row),right=.60f+.095f*Hash21CPU(row,88);
-            polygon={{left,-21},{left,16.08f},{right,16.08f},{right,-21}};
-            for(int j=std::max(row-2,0);j<=std::min(row+2,rows-1);++j)
-            for(int i=0;i<3;++i) {
-                if((j==row && i==col) || polygon.empty()) continue;
-                Vec2 q=seed(i,j);
-                auto dist=[&](Vec2 p) {
-                    return (p.x-(q.x+c.x)*.5f)*(q.x-c.x)+(p.y-(q.y+c.y)*.5f)*(q.y-c.y);
-                };
-                tmp.clear();
-                Vec2 a=polygon.back();
-                for(Vec2 b:polygon) {
-                    float da=dist(a),db=dist(b);
-                    if((da<0)!=(db<0)) {
-                        float t=da/(da-db);
-                        tmp.push_back({LerpF(a.x,b.x,t),LerpF(a.y,b.y,t)});
-                    }
-                    if(db<0)tmp.push_back(b);
-                    a=b;
-                }
-                polygon.swap(tmp);
-            }
-            if(polygon.size()<3)continue;
-            auto at=[&](Vec2 p) {
-                float x=pathX(p.y)+p.x;
-                return Vec3{x,ground(x,p.y),p.y};
+        for(auto s:stones) {
+            float x=pathX(s.z)+s.offset;
+            float seed=Hash21CPU(s.z,23),yaw=(seed-.5f)*.7f;
+            Vec3 up=TerrainNormalCPU(x,s.z);
+            Vec3 center={x,ground(x,s.z),s.z};
+            float height=.011f+.016f*Hash21CPU(16,x);
+            auto add=[&](Vec3 p,Vec3 n,float value) {
+                return vertex(p,n,p.x,p.z,Flagstone,value*(.88f+.22f*seed));
             };
-            Vec3 center=at(c);
-            float raise=.038f+.024f*tint;
-            Vec3 up=TerrainNormalCPU(center.x,center.z);
-            auto add=[&](Vec3 p,Vec3 n,float shade) {
-                return vertex(p,n,p.x,p.z,Flagstone,shade*(.77f+.4f*tint));
-            };
-            uint32_t hub=add(center+Vec3{0,raise+.004f,0},up,1);
-            for(Vec2 q:polygon) {
-                Vec3 rim=at(q);
-                Vec3 radial=Normalize(Vec3{rim.x-center.x,0,rim.z-center.z});
-                Vec3 top=at({LerpF(c.x,q.x,.82f),LerpF(c.y,q.y,.82f)});
-                Vec3 edge=at({LerpF(c.x,q.x,.945f),LerpF(c.y,q.y,.945f)});
-                add(top+Vec3{0,raise,0},Normalize(up+radial*.12f),.98f);
-                add(edge+Vec3{0,raise-.021f,0},Normalize(up+radial*.91f),.78f);
-                add(edge-Vec3{0,.08f,0},radial,.43f);
+            uint32_t hub=add(center+Vec3{0,height,0},up,1);
+            constexpr uint32_t sides=10;
+            for(uint32_t k=0;k<sides;++k) {
+                float a=(k+.55f*Hash21CPU(float(k),x))*6.2831853f/sides;
+                float r=.41f+.14f*Hash21CPU(s.z,float(k));
+                float u=std::cos(a)*s.width*r,w=-std::sin(a)*s.length*r;
+                Vec3 delta={u*std::cos(yaw)-w*std::sin(yaw),0,u*std::sin(yaw)+w*std::cos(yaw)};
+                Vec3 side=Normalize(delta);
+                Vec3 top=center+delta*.72f,rim=center+delta;
+                float chip=Hash21CPU(x+float(k),s.z);
+                top.y=ground(top.x,top.z)+height*(.35f+.63f*chip);
+                rim.y=ground(rim.x,rim.z)-.006f-.018f*chip;
+                add(top,Normalize(up+side*.11f),.92f);
+                add(rim,Normalize(up+side*.46f),.65f);
             }
-            for(uint32_t k=0;k<polygon.size();++k) {
-                uint32_t a=hub+1+3*k,b=hub+1+3*((k+1)%uint32_t(polygon.size()));
-                idx.insert(idx.end(),{hub,a,b,a,a+1,b,b,a+1,b+1,a+1,a+2,b+1,b+1,a+2,b+2});
+            for(uint32_t k=0;k<sides;++k) {
+                uint32_t a=hub+1+2*k,b=hub+1+2*((k+1)%sides);
+                idx.insert(idx.end(),{hub,a,b,a,a+1,b,b,a+1,b+1});
             }
         }
     }

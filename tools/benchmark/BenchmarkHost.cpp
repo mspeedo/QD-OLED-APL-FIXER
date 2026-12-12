@@ -446,7 +446,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
-    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=balloons; w=SSAA weight or legacy cloud motion in SL
+    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=reserved; w=SSAA weight or legacy cloud motion in SL
     float temporalParams[4]; // x=previous animation time, y=stable stress sampling, zw=projection jitter
 };
 
@@ -1053,20 +1053,14 @@ void SampleTriplanarRockDual(float3 wp, float3 N, out float3 outAlb, out float3 
     float3 w = pow(abs(N), 4.0);
     w /= max(w.x + w.y + w.z, 1e-4);
     float3 a0, a1, a2, g0, g1, g2;
-    // Two intersecting joint directions. Shear the slopes back into
-    // world space so the lighting follows the tilted beds on both faces.
-    float3 bed=wp;
-    bed.y+=.21*wp.x-.13*wp.z;
-    SampleRockLayer(bed, w, .033, float2(.13,.31), a0, g0);
-    g0.xz+=float2(.21,-.13)*g0.y;
-    bed.y=wp.y-.14*wp.x+.24*wp.z;
-    SampleRockLayer(bed, w, .116, float2(.47,.19), a1, g1);
-    g1.xz+=float2(-.14,.24)*g1.y;
-    SampleRockLayer(wp, w, .48, float2(.73,.57), a2, g2);
-    float weather=smoothstep(.15,.37,a0.r+.32*(a1.b-.25));
-    outAlb=(a0*.47+a1*.33+a2*.20)*lerp(.72,1.19,weather);
+    SampleRockLayer(wp, w, 0.045, float2(0.13, 0.31), a0, g0);
+    SampleRockLayer(wp, w, 0.145, float2(0.47, 0.19), a1, g1);
+    SampleRockLayer(wp, w, 0.48, float2(0.73, 0.57), a2, g2);
+    float strata = sin(wp.y * 0.72 + wp.x * 0.045 - wp.z * 0.026 + a0.r * 8.0) * 0.5 + 0.5;
+    float3 mineral = lerp(float3(0.84, 0.89, 1.03), float3(1.14, 0.97, 0.81), strata);
+    outAlb = (a0 * 0.40 + a1 * 0.38 + a2 * 0.22) * lerp(0.70, 1.30, saturate(a0.r * 2.8)) * mineral;
     outCrevice = saturate(a0.r * 1.65 + a1.r * 1.05 + a2.r * 0.55);
-    float3 grad = g0 * .72 + g1 * .53 + g2 * .29;
+    float3 grad = g0 * 0.85 + g1 * 0.75 + g2 * 0.40;
     grad -= N * dot(N, grad); // preserve geometric normal on steep/negative faces
     outNrm = normalize(N + grad);
 }
@@ -1088,6 +1082,11 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float3 rockAlb, rockN;
     float rockCrev;
     SampleTriplanarRockDual(wp, N, rockAlb, rockN, rockCrev);
+
+    // Let the displaced wall carry the large-scale lighting. Keep the
+    // granite grain without flattening the facets with normal-map noise.
+    float cliff=smoothstep(12,28,wp.x)*smoothstep(3,10,wp.y)*(1-smoothstep(.35,.68,slope));
+    rockN=normalize(lerp(rockN,N,cliff*.54));
 
     // Rich alpine terrain biome layering: meadow -> mossy alpine heather -> rocky scree -> jagged cliffs -> snow gullies!
     float rockMask   = 1.0 - smoothstep(0.58, 0.83, slope - smoothstep(14.0, 28.0, wp.y) * 0.18);
@@ -1116,7 +1115,7 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
     float leftMountain = 1.0 - (1.0-leftMain)*(1.0-leftOuter)*(1.0-leftInner);
     frontMeadow *= 1.0 - smoothstep(0.10,0.52,leftMountain) * smoothstep(12.0,24.0,wp.y);
     frontMeadow*=1-smoothstep(151,183,wp.z)*smoothstep(11,18,wp.y);
-    rockMask *= lerp(1.0, 0.13, frontMeadow);
+    rockMask *= lerp(1.0, 0.13, frontMeadow*(1-cliff));
     screeMask *= lerp(1.0, 0.10, frontMeadow);
     snowMask *= (1.0 - frontMeadow)*AlpineSnowCover(wp);
     autumnMask *= lerp(1.0, 0.45, frontMeadow);
@@ -1131,8 +1130,11 @@ SceneMRT PSTerrainMain(TerrainPSIn i)
 
     float3 screeCol = lerp(rockAlb * 0.72, grassAlb * float3(0.35, 0.45, 0.22), 0.25);
     float3 shoreCol=lerp(float3(.21,.158,.085),rockAlb,smoothstep(.18,.37,grit))*(.85+relief*.39);
-    float3 pathCol=lerp(float3(.078,.049,.024),float3(.24,.172,.095),saturate(rockCrev*.68+grit));
-    pathCol*=.70+grit*.88+relief*.32;
+    float3 pathCol=lerp(float3(.112,.070,.037),float3(.27,.204,.123),saturate(rockCrev*.68+grit));
+    pathCol*=.73+grit*.68+relief*.31;
+    // Small pieces of aggregate in the packed earth. Let the verge grow in.
+    pathCol=lerp(pathCol,rockAlb*.77, .44*smoothstep(.29,.42,grit));
+    detailN=normalize(lerp(detailN,N,trail*.44));
     // Bright snow retains granular diffuse texture and wind-sculpted relief.
     // Mip-filtered world-space texture avoids distant glitter and aliasing.
     float snowGrain = g_TexRockAlbedo.Sample(g_AnisoWrap,wp.xz*2.4).g;
@@ -1584,9 +1586,44 @@ FullscreenPSIn VSSky(uint id : SV_VertexID)
     return o;
 }
 
-// Distant hot-air balloons. Analytic world-space geometry keeps them inside
-// the existing HDR sky pass, in front of the clouds and behind opaque terrain.
-// All animation uses the host's deterministic (and pausable) scene time.
+)HLSL";
+static const char *g_BalloonHLSL = R"HLSL(
+// The rainbow balloon flies over the valley, ahead of the far ridge.
+// Scale the envelope and drift with distance to keep the framing.
+float BalloonSize(int id) { return id==0 ? 2.65 : (id==1 ? 2.8 : 3.8); }
+float3 BalloonCenter(int id,float time)
+{
+    float3 base=id==0 ? float3(-31,31.5,64) : (id==1 ? float3(-25,58,118) : float3(38,51,115));
+    float phase=float(id)*1.71;
+    float3 drift=float3(-5.0*sin(time*.045+phase),.75*sin(time*.34+phase),
+                        -2.8*sin(time*.045+phase+.3));
+    return base+drift*(id==0 ? .62 : 1.0);
+}
+
+// A tight quad bounds each ray intersection. Only the analytic surface
+// writes depth, so trees and terrain can cover individual parts of it.
+struct BalloonPSIn {
+    float4 pos : SV_Position;
+    float3 world : TEXCOORD0;
+    nointerpolation uint index : TEXCOORD1;
+};
+
+BalloonPSIn VSBalloon(uint vid : SV_VertexID)
+{
+    BalloonPSIn o;
+    uint k=vid%6u;
+    o.index=vid/6u;
+    float3 center=BalloonCenter(int(o.index),g_CamPos.w);
+    float3 view=normalize(center-g_CamPos.xyz);
+    float3 right=normalize(cross(float3(0,1,0),view));
+    float3 up=cross(view,right);
+    float x=(k==1u || k==2u || k==4u) ? 1.16 : -1.16;
+    float y=(k==2u || k>=4u) ? 1.24 : -2.20;
+    o.world=center+(x*right+y*up)*BalloonSize(int(o.index));
+    o.pos=mul(float4(o.world,1),g_ViewProj);
+    return o;
+}
+
 void BalloonEllipsoid(float3 ro,float3 rd,float3 center,float3 radii,
                       int hemisphere,int material,inout float nearest,
                       inout float3 normal,inout int part)
@@ -1721,88 +1758,57 @@ float3 BalloonSilverPrint(float3 p,float pixelLocal,float az)
                 float3(0.12,0.15,0.19),strong*0.82);
 }
 
-bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result
-#ifdef BENCH_MOTION
-    ,out float3 currentWorld,out float3 previousWorld
-#endif
-)
+float4 EvalSkyStress(float2 ndc,float3 rd);
+SceneMRT PSBalloon(BalloonPSIn i, out float sceneDepth : SV_Depth)
 {
-    result=0.0.xxx;
-#ifdef BENCH_MOTION
-    currentWorld=previousWorld=0.0.xxx;
-#endif
-    const float3 centers[3]={float3(-48,48,118),float3(-25,58,118),
-                             float3(38,51,115)};
-    const float sizes[3]={4.2,2.8,3.8};
+    int id=int(i.index);
+    float3 origin=g_CamPos.xyz;
+    float3 rd=normalize(i.world-origin);
+    // Keep the optional wire and specular target in front of the two
+    // distant balloons. The nearer envelope is on the other side of the rig.
+    float2 ndc=i.pos.xy*g_ScreenParams.zw*float2(2,-2)+float2(-1,1);
+    float4 stress=EvalSkyStress(ndc,rd);
     float tScene=g_CamPos.w;
-    float nearestWorld=1e5;
-    float3 N=0.0.xxx, p=0.0.xxx, center=0.0.xxx;
-    float size=1.0;
-    int part=-1, id=-1;
-    // Common slow wind drift with independent phases, gentle ascent/descent
-    // and a slight sway. Bounded trajectories keep every balloon in the scene
-    // indefinitely and preserve repeatable per-case animation.
-    [loop] for(int j=0;j<3;++j)
+    float3 center=BalloonCenter(id,tScene);
+    float size=BalloonSize(id);
+    float3 offset=origin-center;
+    float phase=float(id)*1.71;
+    // A small angular sway of the whole envelope and basket.
+    float tilt=0.025*sin(tScene*0.65+phase), ct=cos(tilt), st=sin(tilt);
+    float3 ro=float3(ct*offset.x+st*offset.y,-st*offset.x+ct*offset.y,offset.z)/size;
+    float3 ray=float3(ct*rd.x+st*rd.y,-st*rd.x+ct*rd.y,rd.z);
+    float nearest=1e5;
+    float3 localN=0.0.xxx;
+    int localPart=-1;
+    BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.04,1),1,0,nearest,localN,localPart);
+    BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.28,1),-1,0,nearest,localN,localPart);
+    BalloonEllipsoid(ro,ray,float3(0,-1.23,0),float3(0.24,0.24,0.24),0,1,nearest,localN,localPart);
+    BalloonBasket(ro,ray,nearest,localN,localPart);
+    [unroll] for(int k=0;k<4;++k)
     {
-        // Conservative bound for the full animation, before evaluating any
-        // trigonometry or detailed intersections on unrelated sky pixels.
-        float r=sizes[j];
-        float3 baseOffset=origin-centers[j];
-        float baseAlong=-dot(baseOffset,rd);
-        float3 baseClosest=baseOffset+rd*baseAlong;
-        float bound=2.10*r+6.0;
-        if(baseAlong<=0.0 || dot(baseClosest,baseClosest)>bound*bound) continue;
-        float phase=float(j)*1.71;
-        float3 c=centers[j]+float3(-5.0*sin(tScene*0.045+phase),
-                                     0.75*sin(tScene*0.34+phase),
-                                    -2.8*sin(tScene*0.045+phase+0.3));
-        float3 offset=origin-c;
-        float along=-dot(offset,rd);
-        float3 closest=offset+rd*along;
-        if(along<=0.0 || dot(closest,closest)>4.4*r*r) continue;
-
-        // A small angular sway of the whole envelope and basket.
-        float tilt=0.025*sin(tScene*0.65+phase), ct=cos(tilt), st=sin(tilt);
-        float3 ro=float3(ct*offset.x+st*offset.y,-st*offset.x+ct*offset.y,offset.z)/r;
-        float3 ray=float3(ct*rd.x+st*rd.y,-st*rd.x+ct*rd.y,rd.z);
-        float nearest=nearestWorld/r;
-        float3 localN=0.0.xxx;
-        int localPart=-1;
-        BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.04,1),1,0,nearest,localN,localPart);
-        BalloonEllipsoid(ro,ray,0.0.xxx,float3(1,1.28,1),-1,0,nearest,localN,localPart);
-        BalloonEllipsoid(ro,ray,float3(0,-1.23,0),float3(0.24,0.24,0.24),0,1,nearest,localN,localPart);
-        BalloonBasket(ro,ray,nearest,localN,localPart);
-        [unroll] for(int k=0;k<4;++k)
-        {
-            float2 side=float2(k%2==0?-1.0:1.0,k<2?-1.0:1.0);
-            BalloonCable(ro,ray,float3(side.x*0.11,-1.41,side.y*0.11),
-                         float3(side.x*0.17,-1.65,side.y*0.14),nearest,localN,localPart);
-        }
-        if(localPart<0) continue;
-        nearestWorld=nearest*r;
-        N=float3(ct*localN.x-st*localN.y,st*localN.x+ct*localN.y,localN.z);
-        p=ro+ray*nearest;
-        center=c; size=r; part=localPart; id=j;
+        float2 side=float2(k%2==0?-1.0:1.0,k<2?-1.0:1.0);
+        BalloonCable(ro,ray,float3(side.x*0.11,-1.41,side.y*0.11),
+                     float3(side.x*0.17,-1.65,side.y*0.14),nearest,localN,localPart);
     }
-    if(part<0) return false;
-
+    if(localPart<0) discard;
+    float nearestWorld=nearest*size;
+    float3 N=float3(ct*localN.x-st*localN.y,st*localN.x+ct*localN.y,localN.z);
+    float3 p=ro+ray*nearest;
+    int part=localPart;
     float3 V=-rd, L=g_SunDir.xyz;
     float3 hit=origin+rd*nearestWorld;
 #ifdef BENCH_MOTION
     // p is the winning intersection in normalized envelope/basket/cable
     // local space. Apply the same balloon's prior rigid transform to it.
     // Inverse of the current ray-space rotation: Rz(+tilt)*p*size + center.
-    currentWorld=hit;
     float prevTime=g_TemporalParams.x;
-    float prevPhase=float(id)*1.71;
-    float3 prevCenter=centers[id]+float3(-5.0*sin(prevTime*0.045+prevPhase),
-        0.75*sin(prevTime*0.34+prevPhase),-2.8*sin(prevTime*0.045+prevPhase+0.3));
-    float prevTilt=0.025*sin(prevTime*0.65+prevPhase);
+    float3 prevCenter=BalloonCenter(id,prevTime);
+    float prevTilt=0.025*sin(prevTime*0.65+phase);
     float pc=cos(prevTilt),ps=sin(prevTilt);
-    previousWorld=prevCenter+size*float3(pc*p.x-ps*p.y,ps*p.x+pc*p.y,p.z);
+    float3 previousWorld=prevCenter+size*float3(pc*p.x-ps*p.y,ps*p.x+pc*p.y,p.z);
     // Exact zero object motion on pause/history reset; avoid reconstruction
     // roundoff when the pose has not changed.
-    if(prevTime==tScene)previousWorld=currentWorld;
+    if(prevTime==tScene)previousWorld=hit;
 #endif
     float pixelLocal=max(nearestWorld*1.10*g_ScreenParams.w/size,0.001);
     float3 albedo=float3(0.22,0.10,0.035);
@@ -1891,9 +1897,21 @@ bool EvalBalloonsNits(float3 origin,float3 rd,out float3 result
     // A very small finite-distance clear-air contribution helps tie the
     // distant colors to the sky; the landscape remains entirely unchanged.
     float trans=exp(-nearestWorld*0.00032);
-    result=max(lerp(EvalSkyNits(origin,rd,0,0),surface,trans),0.0.xxx);
-    return true;
+    float3 radiance=max(lerp(EvalSkyNits(origin,rd,0,0),surface,trans),0.0.xxx);
+    float4 projected=mul(float4(hit,1),g_ViewProj);
+    sceneDepth=projected.z/projected.w;
+    // The material is already lit. Use the same composite bypass as lamps.
+    SceneMRT o;
+    o.direct=float4(stress.rgb+radiance*(1-stress.a),2048.0);
+    o.ambient=0.0.xxxx;
+#ifdef BENCH_MOTION
+    o.motion=lerp(BenchMotion(hit,previousWorld),BenchMotion(hit,hit),stress.a);
+    o.depth=sceneDepth;
+#endif
+    return o;
 }
+)HLSL";
+static const char *g_SkyWaterHLSL = R"HLSL(
 
 // World-anchored artifact stress rig, sampled BEFORE TAA/SSAA and HDR
 // encoding. Open wire lattice reveals subpixel aliasing against clouds;
@@ -2007,33 +2025,13 @@ float4 EvalSkyStress(float2 ndc,float3 rd)
     }
     return stress;
 }
-BENCH_SKYWATER_TYPE SkyCore(FullscreenPSIn i,bool includeBalloons)
+BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
 {
     float2 ndc=float2(i.uv.x*2.0-1.0,1.0-i.uv.y*2.0);
     float4 wp4=mul(float4(ndc,1.0,1.0),g_InvViewProj);
     float3 rd=normalize(wp4.xyz/wp4.w-g_CamPos.xyz);
     float4 stress=EvalSkyStress(ndc,rd);
     if(stress.a>=1.0)return BENCH_SKYWATER_OUTPUT(float4(stress.rgb,1.0),wp4.xyz/wp4.w,1.0);
-    [branch] if (includeBalloons && g_TestParams.z > 0.5)
-    {
-        float3 balloons;
-#ifdef BENCH_MOTION
-        float3 balloonWorld,balloonPrev;
-        if(EvalBalloonsNits(g_CamPos.xyz,rd,balloons,balloonWorld,balloonPrev)){
-            SkyWaterMRT o=BenchSkyWater(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
-            float4 clip=mul(float4(balloonWorld,1),g_ViewProjNoJit);
-            // The analytic object is opaque and closer than the sky. A
-            // partially covered foreground stress pixel retains its share
-            // of the prior far-plane behavior, as in the cloud path.
-            float weight=1.0-stress.a;
-            o.motion=lerp(o.motion,BenchMotion(balloonWorld,balloonPrev),weight);
-            o.depth=lerp(1.0,saturate(clip.z/max(clip.w,1e-5)),weight);
-            return o;
-        }
-#else
-        if (EvalBalloonsNits(g_CamPos.xyz,rd,balloons)) return BENCH_SKYWATER_OUTPUT(float4(stress.rgb+balloons*(1.0-stress.a),1.0),wp4.xyz/wp4.w,1.0);
-#endif
-    }
     const int cloudSteps = 48;
     const int lightSteps = 8;
 #ifdef BENCH_MOTION
@@ -2064,10 +2062,6 @@ BENCH_SKYWATER_TYPE SkyCore(FullscreenPSIn i,bool includeBalloons)
 #endif
 }
 
-BENCH_SKYWATER_TYPE PSSky(FullscreenPSIn i) BENCH_SKYWATER_SEMANTIC
-{
-    return SkyCore(i,true);
-}
 // ============================================================================
 // PASS F: DEPTH-AWARE ANIMATED ALPINE LAKE WATER
 // ============================================================================
@@ -3042,35 +3036,24 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
                 grass[idx + 2] = ToU8(LerpF(0.03f, 0.085f, gMix));
                 grass[idx + 3] = 255;
 
-                // Weathered granite. Jointed blocks share warped boundaries,
-                // with a broken mineral vein and fine granular relief inside.
-                float ru=u+.037f*(n1-.5f)+.008f*(n3-.5f)+.002f*(n5-.5f);
-                float rv=v+.044f*(n2-.5f)+.011f*(n4-.5f);
-                float sx=ru*7.f,sy=rv*11.f;
-                int bx=int(std::floor(sx)),by=int(std::floor(sy));
-                float closest=10.f,next=10.f,block=.5f;
-                for(int j=by-1;j<=by+1;++j) for(int i=bx-1;i<=bx+1;++i) {
-                    int tx=(i+7)%7,ty=(j+11)%11;
-                    float seed=Hash21CPU(tx+13,ty+46);
-                    float dx=sx-i-.19f-.62f*seed;
-                    float dy=sy-j-.19f-.62f*Hash21CPU(ty+9,tx+42);
-                    float d=dx*dx+dy*dy;
-                    if(d<closest){next=closest;closest=d;block=seed;}
-                    else next=std::min(next,d);
-                }
-                float joint=1-SmoothstepF(.005f,.135f,next-closest);
-                float fracture=(1-SmoothstepF(.008f,.066f,std::fabs(n3+.21f*n4-.61f)))*SmoothstepF(.24f,.68f,n1);
-                float grit=TileNoiseCPU(u,v,256.f);
-                float vein=(1-SmoothstepF(.008f,.055f,std::fabs(n2+.14f*n4-.49f)))*SmoothstepF(.36f,.74f,n3);
-                float matrix=.35f*n1+.31f*n3+.18f*n4+.16f*n5;
-                rockH[p]=.23f*matrix+.065f*block+.031f*n5+.016f*grit-.13f*joint-.059f*fracture+.012f*vein;
-                float value=(.091f+.24f*matrix+.092f*block+.078f*(grit-.5f)+.085f*vein)
-                           *(1-.52f*joint)*(1-.39f*fracture);
-                float rust=SmoothstepF(.42f,.77f,.58f*n1+.28f*n4+.14f*block);
-                rock[idx]=ToU8(value*LerpF(.96f,1.17f,rust));
-                rock[idx+1]=ToU8(value*LerpF(1.0f,.94f,rust));
-                rock[idx+2]=ToU8(value*LerpF(1.035f,.77f,rust));
-                rock[idx+3]=255;
+                // Bold fractured alpine granite cliff rock (deep fissures + sharp sunlit facets + mineral grit!)
+                float strata = 0.5f + 0.5f * std::sin((v * 9.0f + n1 * 0.95f + n2 * 0.38f) * 6.2831853f);
+                float rRidge = 1.0f - std::fabs(n2 * 2.0f - 1.0f);
+                float crack1 = 1.0f - std::fabs(n3 * 2.0f - 1.0f);
+                float crack2 = 1.0f - std::fabs(n4 * 2.0f - 1.0f);
+                float fault = SmoothstepF(0.015f, 0.12f, std::fabs(n2 - 0.5f + (n1 - 0.5f) * 0.17f));
+                float fissure = SmoothstepF(0.018f, 0.095f, std::fabs(n3 - 0.5f + (n4 - 0.5f) * 0.12f));
+                float grit = TileNoiseCPU(u, v, 256.0f);
+                float rh = n1 * 0.20f + rRidge * rRidge * 0.22f + strata * 0.16f
+                         + crack1 * crack1 * 0.12f + crack2 * crack2 * 0.06f
+                         + fault * 0.13f + fissure * 0.07f + n5 * 0.025f + grit * 0.015f;
+                rockH[p] = rh;
+                float crev = SmoothstepF(0.12f, 0.75f, rh) * LerpF(0.58f, 1.0f, fault * fissure);
+                float mineral = SmoothstepF(0.30f, 0.72f, n4 * 0.55f + n5 * 0.30f + grit * 0.15f);
+                rock[idx + 0] = ToU8(LerpF(0.065f, 0.48f, crev) * LerpF(0.86f, 1.10f, mineral));
+                rock[idx + 1] = ToU8(LerpF(0.060f, 0.44f, crev) * LerpF(0.92f, 1.05f, mineral));
+                rock[idx + 2] = ToU8(LerpF(0.058f, 0.41f, crev) * LerpF(1.10f, 0.91f, mineral));
+                rock[idx + 3] = 255;
 
                 // Periodic elongated bark plates. Warp before looking up the
                 // two nearest cells so fissures follow the grain across seams.
@@ -3104,7 +3087,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
         mcGrassA = BuildMipChainCPU(S, S, std::move(grass));
         mcGrassN = BuildMipChainCPU(S, S, buildNormalFromH(grassH, 7.5f), 0.0f, true);
         mcRockA  = BuildMipChainCPU(S, S, std::move(rock));
-        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 7.8f), 0.0f, true);
+        mcRockN  = BuildMipChainCPU(S, S, buildNormalFromH(rockH, 17.0f), 0.0f, true);
         mcBarkA  = BuildMipChainCPU(S, S, std::move(bark));
         mcBarkN  = BuildMipChainCPU(S, S, buildNormalFromH(barkH, 5.2f), 0.0f, true);
     });
@@ -3289,6 +3272,7 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
             v.meta[1] = FbmCPU(x * 0.045f + 2.1f, z * 0.045f + 8.4f, 3);
         }
     }
+    alpine::carveCliff(verts,N+1);
     indices.reserve(static_cast<size_t>(N) * N * 6);
     constexpr int tile=32;
     static_assert(N%tile==0);
@@ -3308,7 +3292,7 @@ static void BuildTerrainMesh(std::vector<TerrainVertex> &verts, std::vector<uint
     scenery.bake(firstStructure);
     // Match the exact diagonal and elevation of the rasterized path bed.
     // The stones use their own rim darkening and stay out of the box bake.
-    scenery.flagstones([&](float x,float z) {
+    scenery.trailStones([&](float x,float z) {
         float gx=(x+half)*(N/span),gz=(z+45.f)*(N/span);
         int i=int(gx),j=int(gz);
         float u=gx-i,w=gz-j;
@@ -4171,7 +4155,7 @@ static SceneInstances GenerateSceneInstances(float nearCrownRadius, float farCro
     auto edge=[](const GrassInstance& g) {
         float x=g.posScale[0],z=g.posScale[2];
         if(z>30 || x>18 || x<-24) return false;
-        return alpine::clearGround(x,z,Hash21CPU(x*7,z*11)*.34f-.02f);
+        return alpine::clearGround(x,z,Hash21CPU(x*7,z*11)*.51f-.19f);
     };
     for(auto grasses:{&sc.nearGrass,&sc.midGrass,&sc.farGrass,&sc.flowers[0],&sc.flowers[1],&sc.flowers[2]})
         grasses->erase(std::remove_if(grasses->begin(),grasses->end(),edge),grasses->end());
@@ -4786,7 +4770,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableW(L"X36_NSIGHT_MARKERS",L"1");
 #endif
 
-    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_SceneHLSL_Flowers;
+    std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_BalloonHLSL + g_SkyWaterHLSL + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_PostHLSL_Part1)  + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
@@ -4816,6 +4800,8 @@ static int RunBenchmark(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSGrassShared",        "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSNearGrassMain",      "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSMidGrassMain",       "ps_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBalloon",            "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "PSBalloon",            "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSSky",                "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSSky",                "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWaterMain",          "vs_5_0" },
@@ -5065,7 +5051,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3DBlob> bVsFlowerSh,bVsFlower,bPsFlower;
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bPsWindow, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
-    ComPtr<ID3DBlob> bVsGrassSh, bPsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsWater, bPsWater;
+    ComPtr<ID3DBlob> bVsGrassSh, bPsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsBalloon, bPsBalloon, bVsWater, bPsWater;
     ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
@@ -5093,6 +5079,8 @@ static int RunBenchmark(int argc, char **argv)
     if(cloudLattice) skyHLSL="#define BENCH_CLOUD_TABLE 1\n"+skyHLSL;
     const UINT skyFlags=safeClouds?(D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS):D3DCOMPILE_OPTIMIZATION_LEVEL3;
     std::printf("[BenchmarkHost] Sky shader: %s.\n",safeClouds?"strict FP / masked cloud loops":"original");
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBalloon", "vs_5_0", bVsBalloon)) return 35;
+    if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSBalloon", "ps_5_0", bPsBalloon,skyFlags)) return 35;
     if (!CompileShader(skyHLSL.c_str(), "Scene.hlsl", "PSSky", "ps_5_0", bPsSky,skyFlags))return 35;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWaterMain",          "vs_5_0", bVsWater))     return 36;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWaterMain",          "ps_5_0", bPsWater))     return 37;
@@ -5110,8 +5098,8 @@ static int RunBenchmark(int argc, char **argv)
     if(FAILED(device->CreateVertexShader(bVsFlowerSh->GetBufferPointer(),bVsFlowerSh->GetBufferSize(),nullptr,&vsFlowerSh)) ||
        FAILED(device->CreateVertexShader(bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),nullptr,&vsFlower)) ||
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
-    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsWater, vsFs;
-    ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psWater;
+    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
+    ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psBalloon, psWater;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
@@ -5129,6 +5117,8 @@ static int RunBenchmark(int argc, char **argv)
     if(FAILED(device->CreatePixelShader(bPsGrassSh->GetBufferPointer(),bPsGrassSh->GetBufferSize(),nullptr,&psGrassSh))) return 30;
     device->CreatePixelShader( bPsNearGrass->GetBufferPointer(), bPsNearGrass->GetBufferSize(), nullptr, &psNearGrass);
     device->CreatePixelShader( bPsMidGrass->GetBufferPointer(),  bPsMidGrass->GetBufferSize(),  nullptr, &psMidGrass);
+    if(FAILED(device->CreateVertexShader(bVsBalloon->GetBufferPointer(),bVsBalloon->GetBufferSize(),nullptr,&vsBalloon)) ||
+       FAILED(device->CreatePixelShader(bPsBalloon->GetBufferPointer(),bPsBalloon->GetBufferSize(),nullptr,&psBalloon))) return 35;
     device->CreateVertexShader(bVsSky->GetBufferPointer(),       bVsSky->GetBufferSize(),       nullptr, &vsSky);
     device->CreatePixelShader( bPsSky->GetBufferPointer(),       bPsSky->GetBufferSize(),       nullptr, &psSky);
     device->CreateVertexShader(bVsWater->GetBufferPointer(),     bVsWater->GetBufferSize(),     nullptr, &vsWater);
@@ -5204,6 +5194,7 @@ static int RunBenchmark(int argc, char **argv)
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
     NAME_SHADER(vsGrassSh);NAME_SHADER(psGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
     NAME_SHADER(vsFlowerSh);NAME_SHADER(vsFlower);NAME_SHADER(psFlower);
+    NAME_SHADER(vsBalloon);NAME_SHADER(psBalloon);
     NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
     NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
     NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);
@@ -5246,6 +5237,7 @@ static int RunBenchmark(int argc, char **argv)
         test(vsGrass.Get(),psNearGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsGrass.Get(),psMidGrass.Get(),ilGrass.Get(),4,opaque,depth.Get(),depthWrite.Get());
         test(vsFlower.Get(),psFlower.Get(),ilFlower.Get(),4,opaque,depth.Get(),depthWrite.Get());
+        test(vsBalloon.Get(),psBalloon.Get(),nullptr,4,opaque,depth.Get(),depthWrite.Get());
         test(vsSky.Get(),psSky.Get(),nullptr,3,sky,depth.Get(),depthRead.Get());
         test(vsWater.Get(),psWater.Get(),ilWater.Get(),3,sky,depth.Get(),depthRead.Get(),alpha.Get());
         test(vsFs.Get(),psAo.Get(),nullptr,1,ao,nullptr,nullptr);
@@ -6195,7 +6187,6 @@ static int RunBenchmark(int argc, char **argv)
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
-        fcb.testParams[2] = winState.enableBalloons ? 1.0f : 0.0f;
         if (refAccumulating) fcb.testParams[3]=1.0f/float(cfg.ssaaSamples);
         else if(useSL&&cfg.legacyCloudMotion)fcb.testParams[3]=1.0f;
 #ifdef BENCH_STREAMLINE
@@ -6462,6 +6453,15 @@ static int RunBenchmark(int argc, char **argv)
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
         drawFlowers(false,cameraVolume);
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
+
+        if(winState.enableBalloons) {
+            context->IASetInputLayout(nullptr);
+            context->RSSetState(rsSolidNone.Get());
+            context->VSSetShader(vsBalloon.Get(),nullptr,0);
+            if(cloudLattice) context->PSSetShaderResources(0,1,cloudLattice.GetAddressOf());
+            context->PSSetShader(psBalloon.Get(),nullptr,0);
+            context->Draw(3*6,0);
+        }
 
         // --- PASS 2.5a-e: Either DXR 1.1 Async Compute RT (overlapped with Sky) OR Screen-Space GTAO -> Composite -> Sky ---
         context->OMSetDepthStencilState(dsDisabled.Get(), 0);

@@ -7,7 +7,7 @@ BenchmarkHost12.exe runs the native D3D12 renderer with optional DXR, DLSS
 and Frame Generation. BenchmarkHost11.exe and BenchmarkHost.exe run D3D11.
 Both render the same procedurally generated valley at native display scale.
 
-A flagstone trail leads to a chalet with profiled cedar siding. A split
+A worn dirt trail with scattered stones leads up to the cedar chalet. A split
 rail fence, roof slates, window muntins and the planks of the landing add
 fine geometry at different depths. The static mesh participates in shadow
 maps, camera motion vectors and the DXR scene. Transparent panes reveal
@@ -18,7 +18,8 @@ A small volume above the chimney carries smoke in the valley wind.
 
 The foreground contains wind-driven grasses, trail-side wildflowers and
 broadleaf trees. The higher slopes carry small groups of static spruce.
-Exposed rock, snow pockets and a distant cirque frame the central valley.
+Displaced rock ledges on the right, snow pockets and a distant cirque
+frame the central valley.
 Daylight and sunset use aerial perspective beyond 50 metres. The lake
 uses the underlying bed in shallow water and blends into deeper water
 with distance along the view ray. Wind, fine ripples and foam are animated
@@ -305,8 +306,8 @@ The balloons are enabled by default in interactive and automated modes. Use
 Space to pause their animation, and optionally T to remove TAA/jitter, for
 repeatable visual comparisons of Boost, Highlight Detail Recovery, Sharpening
 and Saturation. To compare GPU timings against the earlier scene, launch the
-host with --no-balloons and otherwise matching arguments. The new scene can
-change APL and GPU workload; the disabled path retains only a uniform check.
+host with --no-balloons and otherwise matching arguments. This skips
+the entire balloon draw and changes both APL and GPU workload.
 
   Space   Pause/resume animation independently (camera motion, wind, water, clouds).
   P       Toggle full-screen HDR reference chart; normal scene is default.
@@ -499,9 +500,9 @@ throat, basket, cables) is transformed from its existing object-local
 intersection into the previous pose of the same balloon, including
 translation, bob and angular sway. The motion MRT uses unjittered
 current-to-previous projection and the depth MRT uses the actual hit
-depth. Hardware sky depth, cloud shader settings, radiance and non-SL
-rendering remain unchanged. Animated fabric shading itself is not a
-rigid motion signal. Hardware temporal-quality validation is pending.
+depth. All three balloons write hardware depth in the opaque pass. The
+rainbow balloon floats in front of the distant ridge. Nearby branches can
+occlude its envelope and basket. Fabric shading varies independently. Hardware temporal-quality validation is pending.
 
 Phase-matched X36 bridge comparisons: matching profiler/bridge versions
 automatically reset the scene and temporal history per A-B-A window and
