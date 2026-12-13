@@ -997,8 +997,8 @@ TerrainPSIn VSTerrainMain(TerrainVSIn v)
     return o;
 }
 
-// Night-only sprites share the depth-tested transparent draw. Each seed
-// determines its own looping flight and a slow, intermittent flash.
+// Night-only sprites reuse the transparent geometry buffer and animation.
+// Interactive fireflies are composited at output resolution after temporal AA.
 TerrainPSIn VSWindowMain(TerrainVSIn v)
 {
     TerrainPSIn o=VSTerrainMain(v);
@@ -1011,7 +1011,7 @@ TerrainPSIn VSWindowMain(TerrainVSIn v)
         float b=t*1.41+4.3*phase;
         o.worldPos+=float3(.43*sin(a)+.11*sin(b),.18*cos(b)+.08*sin(2.4*a),.37*cos(a*.87+phase));
         o.pos=mul(float4(o.worldPos,1),g_ViewProj);
-        // Keep the tiny emitter visible even at DLSS input size.
+        // Keep the tiny emitter visible at the current draw resolution.
         float radius=max(.145,7.5*o.pos.w*g_ScreenParams.w);
         o.pos.xy+=v.uv*radius*float2(g_ScreenParams.y*g_ScreenParams.z,1);
         float beat=sin(t*(1.68+.72*seed)+phase*3.1+.36*sin(a));
@@ -1084,7 +1084,8 @@ float4 ChimneySmoke(TerrainPSIn i)
 }
 
 // A single transparent layer over the actual room. Leave the room depth
-// and motion buffers intact for TAA, Streamline and ReShade.
+// and motion buffers intact for TAA, Streamline and ReShade. Fireflies
+// use this shader only in the spatial/temporal reference-test path.
 float4 PSWindowMain(TerrainPSIn i) : SV_Target
 {
     [branch] if(i.meta.x< -1.5)
@@ -2944,25 +2945,67 @@ float3 ReferenceNits(float2 uv, float2 pixel, float peak)
     return (peak*(1.0-contrast*saturate(detail))).xxx;
 }
 
-float4 PSPresent(FullscreenPSIn i) : SV_Target
+float3 SamplePresentScene(float2 uv)
 {
-    int modeId = int(g_SunColorNits.w + 0.5);
-    float3 nits;
-    [branch] if (g_TestParams.x > 0.5)
-    {
-        // Pixel-exact reference chart; never consume temporal scene inputs.
-        nits = ReferenceNits(i.uv,i.pos.xy,modeId==0?100.0:g_ExtraParams.w);
-    }
-    else
-    {
-        nits = g_PostTex0.SampleLevel(g_LinearClamp, i.uv, 0).rgb;
-        if (g_HorizonNits.w > 0.5)
-            nits += g_PostTex1.SampleLevel(g_LinearClamp, i.uv, 0).rgb * ((g_SunDir.w > 0.5 && g_SunDir.w < 1.5) ? 0.32 : 0.40);
-        if (modeId != 0) nits = MapHDRPeak(nits, g_ExtraParams.w);
-    }
+    float3 nits=g_PostTex0.SampleLevel(g_LinearClamp,uv,0).rgb;
+    if(g_HorizonNits.w>0.5)
+        nits+=g_PostTex1.SampleLevel(g_LinearClamp,uv,0).rgb*((g_SunDir.w>.5 && g_SunDir.w<1.5) ? .32 : .40);
+    return nits;
+}
+float4 EncodePresentNits(float3 nits,int modeId)
+{
     if (modeId == 2)      return float4(LinearToPQ(nits / 10000.0), 1.0);
     else if (modeId == 1) return float4(BT2020To709(nits) / 80.0, 1.0);
     else                  return float4(LinearToSRGB(ACESFilm(max(BT2020To709(nits),0.0.xxx) / 200.0)), 1.0);
+}
+float4 PSPresent(FullscreenPSIn i) : SV_Target
+{
+    int modeId=int(g_SunColorNits.w+0.5);
+    float3 nits;
+    [branch] if(g_TestParams.x>0.5)
+        nits=ReferenceNits(i.uv,i.pos.xy,modeId==0?100.0:g_ExtraParams.w);
+    else {
+        nits=SamplePresentScene(i.uv);
+        if(modeId!=0)nits=MapHDRPeak(nits,g_ExtraParams.w);
+    }
+    return EncodePresentNits(nits,modeId);
+}
+
+// Fireflies have no temporal history or bloom input. Reuse the resolved
+// scene as the background, then composite in linear light before PQ.
+struct FireflyPresentIn {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD2;
+    float2 meta : TEXCOORD3;
+};
+float4 PSFireflyPresent(FireflyPresentIn i) : SV_Target
+{
+    // An analytic soft edge at output resolution, with a tiny peak plateau.
+    float2 footprint=fwidth(i.uv);
+    float core=exp2(-47*max(0.0,dot(i.uv,i.uv)-max(.026,.25*dot(footprint,footprint))));
+    float alpha=i.meta.y*core;
+    clip(alpha-0.00005);
+    float2 uv=i.pos.xy*g_ScreenParams.zw;
+    // The opaque depth buffer is at the jittered input resolution.
+    // Filter visibility tests rather than interpolating disparate depths.
+    uint w,h;
+    g_DepthTex.GetDimensions(w,h);
+    float2 p=(uv+g_TemporalParams.zw*float2(.5,-.5))*float2(w,h)-.5;
+    int2 base=int2(floor(p));
+    float2 f=frac(p);
+    int2 hi=int2(w,h)-1;
+    float4 z=float4(
+        g_DepthTex.Load(int3(clamp(base,int2(0,0),hi),0)),
+        g_DepthTex.Load(int3(clamp(base+int2(1,0),int2(0,0),hi),0)),
+        g_DepthTex.Load(int3(clamp(base+int2(0,1),int2(0,0),hi),0)),
+        g_DepthTex.Load(int3(clamp(base+int2(1,1),int2(0,0),hi),0)));
+    float4 visible=step(i.pos.z-1e-6,z);
+    alpha*=lerp(lerp(visible.x,visible.y,f.x),lerp(visible.z,visible.w,f.x),f.y);
+    clip(alpha-0.00005);
+    float3 nits=lerp(SamplePresentScene(uv),float3(.21,1,.047)*10000.0,alpha);
+    int modeId=int(g_SunColorNits.w+0.5);
+    if(modeId!=0)nits=MapHDRPeak(nits,g_ExtraParams.w);
+    return EncodePresentNits(nits,modeId);
 }
 )HLSL";
 
@@ -5104,6 +5147,7 @@ static int RunBenchmark(int argc, char **argv)
                 { postHLSL.c_str(),    "Post.hlsl",    "PSBloomExtract",       "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "PSBloomBlur",          "ps_5_0" },
                 { postHLSL.c_str(),    "Post.hlsl",    "PSPresent",            "ps_5_0" },
+                { postHLSL.c_str(),    "Post.hlsl",    "PSFireflyPresent",     "ps_5_0" },
                 { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceSum", "ps_5_0" },
                 { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceOutput", "ps_5_0" },
                 { referenceHLSL.c_str(), "Reference.hlsl", "PSReferenceDifference", "ps_5_0" },
@@ -5343,7 +5387,7 @@ static int RunBenchmark(int argc, char **argv)
     ComPtr<ID3DBlob> bVsTerSh, bVsTer, bPsTer, bPsWindow, bVsBldSh, bVsBld, bPsBld;
     ComPtr<ID3DBlob> bVsTreeSh, bPsTreeSh, bVsTree, bPsTree;
     ComPtr<ID3DBlob> bVsGrassSh, bPsGrassSh, bVsGrass, bPsNearGrass, bPsMidGrass, bVsSky, bPsSky, bVsBalloon, bPsBalloon, bVsWater, bPsWater;
-    ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent;
+    ComPtr<ID3DBlob> bVsFs, bPsAo, bPsAoBlur, bPsComp, bPsTaa, bPsBloomExt, bPsBloomBlur, bPsPresent, bPsFireflyPresent;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerShadow","vs_5_0",bVsFlowerSh)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
@@ -5389,6 +5433,7 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSBloomExtract",       "ps_5_0", bPsBloomExt))  return 43;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSBloomBlur",          "ps_5_0", bPsBloomBlur)) return 44;
     if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSPresent",            "ps_5_0", bPsPresent))   return 45;
+    if (!CompileShader(postHLSL.c_str(),  "Post.hlsl",  "PSFireflyPresent",     "ps_5_0", bPsFireflyPresent)) return 45;
 
     ComPtr<ID3D11VertexShader> vsFlowerSh,vsFlower;
     ComPtr<ID3D11PixelShader> psFlower;
@@ -5397,7 +5442,7 @@ static int RunBenchmark(int argc, char **argv)
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
     ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsWindow, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psBalloon, psWater;
-    ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent;
+    ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent, psFireflyPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     if(FAILED(device->CreateVertexShader(bVsWindow->GetBufferPointer(),bVsWindow->GetBufferSize(),nullptr,&vsWindow))) return 49;
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
@@ -5429,6 +5474,7 @@ static int RunBenchmark(int argc, char **argv)
     device->CreatePixelShader( bPsBloomExt->GetBufferPointer(),  bPsBloomExt->GetBufferSize(),  nullptr, &psBloomExt);
     device->CreatePixelShader( bPsBloomBlur->GetBufferPointer(), bPsBloomBlur->GetBufferSize(), nullptr, &psBloomBlur);
     device->CreatePixelShader( bPsPresent->GetBufferPointer(),   bPsPresent->GetBufferSize(),   nullptr, &psPresent);
+    if(FAILED(device->CreatePixelShader(bPsFireflyPresent->GetBufferPointer(),bPsFireflyPresent->GetBufferSize(),nullptr,&psFireflyPresent)))return 45;
     ComPtr<ID3D11PixelShader> psRefSum, psRefOutput, psRefDiff;
     if (cfg.referenceTest)
     {
@@ -5495,7 +5541,7 @@ static int RunBenchmark(int argc, char **argv)
     NAME_SHADER(vsBalloon);NAME_SHADER(psBalloon);
     NAME_SHADER(vsSky);NAME_SHADER(psSky);NAME_SHADER(vsWater);NAME_SHADER(psWater);
     NAME_SHADER(vsFs);NAME_SHADER(psAo);NAME_SHADER(psAoBlur);NAME_SHADER(psComp);
-    NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);
+    NAME_SHADER(psTaa);NAME_SHADER(psBloomExt);NAME_SHADER(psBloomBlur);NAME_SHADER(psPresent);NAME_SHADER(psFireflyPresent);
 #undef NAME_SHADER
     if(checkMotionPipelines){
         // Use the real compiled landscape shader pairs and actual input
@@ -5546,6 +5592,7 @@ static int RunBenchmark(int argc, char **argv)
         for(auto* ps:{psComp.Get(),psTaa.Get(),psBloomExt.Get(),psBloomBlur.Get()})
             test(vsFs.Get(),ps,nullptr,1,out,nullptr,nullptr);
         test(vsFs.Get(),psPresent.Get(),nullptr,1,hdr,nullptr,nullptr);
+        test(vsWindow.Get(),psFireflyPresent.Get(),ilTer.Get(),1,hdr,nullptr,nullptr);
         context->clearBindings();context->graphics.clear();
         // Exercise the real HDR chart across frame allocator rotation,
         // varying temporal constants and both logical backbuffer targets.
@@ -6893,7 +6940,8 @@ static int RunBenchmark(int argc, char **argv)
                 context->PSSetShaderResources(15, 1, wRt);
             }
 #endif
-            // Glass, smoke and fireflies blend into colour without replacing solid depth or motion.
+            // Glass and smoke blend without replacing solid depth or motion.
+            // Keep the original firefly sampling only for the reference test.
             ID3D11RenderTargetView *windowOut=sceneRtv.Get();
             context->OMSetRenderTargets(1,&windowOut,depthDsvRO.Get());
             context->RSSetState(rsSolidBack.Get());
@@ -6903,7 +6951,7 @@ static int RunBenchmark(int argc, char **argv)
             context->IASetVertexBuffers(0,1,&paneBuffer,&paneStride,&paneOffset);
             context->VSSetShader(vsWindow.Get(),nullptr,0);
             context->PSSetShader(psWindow.Get(),nullptr,0);
-            context->Draw(winState.lightingMode==2 ? static_cast<UINT>(panes.size()) : paneCount,0);
+            context->Draw(cfg.referenceTest && winState.lightingMode==2 ? static_cast<UINT>(panes.size()) : paneCount,0);
             // The first AO buffer is dead after opaque composition. Reuse
             // it for solar visibility and coverage, including with AO off.
             context->ClearRenderTargetView(aoRtv[0].Get(),clearZero);
@@ -7018,6 +7066,28 @@ static int RunBenchmark(int argc, char **argv)
         context->PSSetShaderResources(0, 4, presIn);
         context->PSSetShader(refAccumulating ? psRefOutput.Get() : psPresent.Get(), nullptr, 0);
         context->Draw(3, 0);
+        if(!cfg.referenceTest && !winState.patterns && winState.lightingMode==2 && panes.size()>paneCount){
+            // Draw only the 23 tiny sprites after AA and bloom, using the
+            // unjittered projection. No scene colour/depth/motion history is
+            // modified. Read the same resolved HDR background as PSPresent.
+            FrameCB fireflyCB=fcb;
+            fireflyCB.viewProj=fcb.viewProjNoJit;
+            uploadCB(fireflyCB);
+            ID3D11ShaderResourceView* inputs[]={taaSrv[taaWriteIdx].Get(),bloomSrv[0].Get(),depthSrv.Get()};
+            context->PSSetShaderResources(0,3,inputs);
+            UINT stride=sizeof(TerrainVertex),offset=0;
+            ID3D11Buffer* vb=vbPanes.Get();
+            context->IASetInputLayout(ilTer.Get());
+            context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            context->RSSetState(rsSolidNone.Get());
+            context->VSSetShader(vsWindow.Get(),nullptr,0);
+            context->PSSetShader(psFireflyPresent.Get(),nullptr,0);
+            context->Draw(static_cast<UINT>(panes.size())-paneCount,paneCount);
+            uploadCB(fcb);
+            context->IASetInputLayout(nullptr);
+            context->VSSetShader(vsFs.Get(),nullptr,0);
+            context->PSSetShader(psPresent.Get(),nullptr,0);
+        }
         context->PSSetShaderResources(0, 4, nullSrvs);
 
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::HDR);
