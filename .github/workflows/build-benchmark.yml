@@ -10,6 +10,7 @@ on:
       - test/shader-benchmark-dxr
       - test/shader-benchmark-dxr-lighting
       - feat/shader-benchmark-alpine
+      - feat/shader-benchmark-twilight
   workflow_dispatch:
 
 jobs:
@@ -71,7 +72,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
       - name: Run benchmark checks
-        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine'
+        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine' && github.ref != 'refs/heads/feat/shader-benchmark-twilight'
         shell: cmd
         run: |
           dist\BenchmarkHost12.exe --check-native12
@@ -99,13 +100,13 @@ jobs:
           if errorlevel 1 exit /b 1
 
       - name: Set up Python for reference analyzer tests
-        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine'
+        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine' && github.ref != 'refs/heads/feat/shader-benchmark-twilight'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Verify HDR reference analyzer
-        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine'
+        if: github.ref != 'refs/heads/feat/shader-benchmark-alpine' && github.ref != 'refs/heads/feat/shader-benchmark-twilight'
         shell: pwsh
         run: |
           python -m pip install -r tools/benchmark/requirements-reference.txt
@@ -120,6 +121,15 @@ jobs:
           Copy-Item tools\benchmark\bench_config.txt dist\
           Copy-Item tools\benchmark\run_bench.bat dist\
           Copy-Item tools\benchmark\run_d3d12.bat dist\
+          Copy-Item tools\benchmark\run_twilight.bat dist\
+          # Decode the supplied WebP once into the host's immutable RGBA8 format.
+          if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
+            choco install imagemagick -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+          }
+          magick tools\benchmark\TwilightLake.webp -depth 8 RGBA:dist\Textures\TwilightLake.rgba
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item tools\benchmark\run_nsight_native.bat dist\
           Copy-Item tools\benchmark\capture_cloud_comparison.bat dist\
           Copy-Item tools\benchmark\run_dlss.bat dist\

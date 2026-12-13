@@ -362,6 +362,7 @@ static Vec3 TerrainNormalCPU(float x, float z)
 
 struct HostConfig
 {
+    bool twilight = false;
     std::string mode = "pq";
     std::string dlss="off";
     uint32_t framegen=1;
@@ -396,6 +397,7 @@ struct HostConfig
 
 struct WindowState
 {
+    bool twilight = false;
     bool benchMode = false;
     bool streamline = false, dlss = false;
     bool fgActive = false, inspectionActive = false, renderedFrame = false;
@@ -3144,6 +3146,9 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
     return srv;
 }
 
+#include "TwilightLake.h"
+#include "TwilightShaders.h"
+
 // CloudNoise3D hashes integer corners. The wind and viewing direction
 // change the interpolation weights, but the corner values are immutable.
 // Keep the float rounding boundaries of the strict D3D12 CloudHash4.
@@ -4573,6 +4578,14 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
         SetWindowTextW(hwnd, title);
         return;
     }
+    if(st.twilight){
+        wchar_t title[320];
+        std::swprintf(title,320,L"Twilight Lake | C:Camera %ls | R:Restart | %ls | B:Bloom %ls | I:Balloon %ls | Space:Pause | F11:Fullscreen | H:Stats | G:GPU",
+            CameraLabel(st.cameraMode),st.dlss?L"DLSS":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),
+            st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF");
+        SetWindowTextW(hwnd,title);
+        return;
+    }
     if(st.streamline){
         wchar_t title[416];
         std::swprintf(title,416,L"QD-OLED HDR | %ls | R:Restart scene | C:Cam %ls | 1/2/3:Light %ls | X:RT %ls | A:AO %ls | B:Bloom %ls | I:Balloons %ls | J:Stress %ls | P:Patterns %ls | H:Stats %ls | G:GPU %ls | Space:%ls | F11:FS",
@@ -4747,6 +4760,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == 'H' && !(lParam & (1L << 30))) { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
             if (wParam == 'C' && !(lParam & (1L << 30)))      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
+            if(st->twilight && (wParam=='1'||wParam=='2'||wParam=='3'||wParam=='A'||wParam=='J')) return 0;
             if (wParam == '1' && !(lParam & (1L << 30)))      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '2' && !(lParam & (1L << 30)))      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '3' && !(lParam & (1L << 30)))      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
@@ -4917,6 +4931,7 @@ static bool CompileShader(const char *src, const char *name, const char *entry, 
 template <typename T>
 static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFlags, const std::vector<T> &data)
 {
+    if(data.empty()) return {};
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = static_cast<UINT>(data.size() * sizeof(T));
     bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = bindFlags;
@@ -4931,6 +4946,7 @@ static ComPtr<ID3D11Buffer> CreateImmutableBuffer(ID3D11Device *dev, UINT bindFl
 struct TreeMeshBounds { float radial, minY, maxY; };
 static TreeMeshBounds MeasureTreeBounds(const std::vector<TreeVertex>& mesh)
 {
+    if(mesh.empty())return {};
     TreeMeshBounds b={0.0f,mesh.front().pos[1],mesh.front().pos[1]};
     for(const auto& v:mesh)
     {
@@ -5231,6 +5247,14 @@ static int RunBenchmark(int argc, char **argv)
     }
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
+    cfg.twilight=cfg.lighting=="twilight";
+    if(cfg.twilight){
+        if(cfg.rtMode) std::printf("[Twilight] Baked lighting, using raster mode.\n");
+        cfg.rtMode=0;
+        cfg.enableAo=false;
+        sceneHLSL+=kTwilightHlsl;
+        sceneHLSL+=kTwilightWaterHlsl;
+    }
     if(cfg.nativeReShade){
 #ifdef BENCH_NATIVE_D3D12
         if(cfg.benchMode||cfg.referenceTest||cfg.captureNativeFrame||checkMotionPipelines)
@@ -5330,6 +5354,7 @@ static int RunBenchmark(int argc, char **argv)
     if (!hwnd && !checkMotionPipelines) return 1;
 
     WindowState winState;
+    winState.twilight     = cfg.twilight;
     winState.benchMode    = cfg.benchMode;
     winState.streamline  = useSL;
     winState.dlss        = useSR;
@@ -5351,7 +5376,7 @@ static int RunBenchmark(int argc, char **argv)
         winState.savedPlacement.rcNormalPosition={x,y,x+w,y+h};
     }
     winState.cameraMode   = ParseCameraMode(cfg.camera);
-    winState.lightingMode = ParseLightingMode(cfg.lighting);
+    winState.lightingMode = cfg.twilight ? 2 : ParseLightingMode(cfg.lighting);
     winState.enableTaa    = cfg.enableTaa;
     winState.enableBloom  = cfg.enableBloom;
     winState.enableAo     = cfg.enableAo;
@@ -5441,12 +5466,12 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFlowerMain","vs_5_0",bVsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", cfg.twilight?"VSTwilight":"VSTerrainMain", "vs_5_0", bVsTer))       return 21;
     ComPtr<ID3DBlob> bVsWindow,bVsFireflyPresent;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWindowMain", "vs_5_0", bVsWindow)) return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSFireflyPresent", "vs_5_0", bVsFireflyPresent)) return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWindowMain",         "ps_5_0", bPsWindow))   return 49;
-    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", cfg.twilight?"PSTwilight":"PSTerrainMain", "ps_5_0", bPsTer))       return 22;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow",      "vs_5_0", bVsBldSh))     return 23;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderMain",        "vs_5_0", bVsBld))       return 24;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSBoulderMain",        "ps_5_0", bPsBld))       return 25;
@@ -5461,7 +5486,7 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSMidGrassMain",       "ps_5_0", bPsMidGrass))  return 33;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSSky",                "vs_5_0", bVsSky))       return 34;
     ComPtr<ID3D11ShaderResourceView> cloudLattice;
-    if(safeClouds && !checkMotionPipelines) cloudLattice=CreateCloudLattice(device.Get());
+    if(!cfg.twilight && safeClouds && !checkMotionPipelines) cloudLattice=CreateCloudLattice(device.Get());
     std::string skyHLSL=safeClouds?"#define BENCH_SAFE_CLOUDS 1\n"+sceneHLSL:sceneHLSL;
     if(cloudLattice) skyHLSL="#define BENCH_CLOUD_TABLE 1\n"+skyHLSL;
     const UINT skyFlags=safeClouds?(D3DCOMPILE_OPTIMIZATION_LEVEL1|D3DCOMPILE_IEEE_STRICTNESS):D3DCOMPILE_OPTIMIZATION_LEVEL3;
@@ -5701,19 +5726,41 @@ static int RunBenchmark(int argc, char **argv)
         return 0;
     }
 #endif
-    BakedTextures tex = BakeAllTexturesParallel(device.Get());
+    BakedTextures tex{};
+    ComPtr<ID3D11ShaderResourceView> twilightTexture;
+    if(cfg.twilight){
+        twilightTexture=twilight::load(device.Get());
+        if(!twilightTexture)throw std::runtime_error("Twilight Lake texture upload failed");
+    } else tex=BakeAllTexturesParallel(device.Get());
 
     std::vector<DrawRange> terrainBlocks;
     std::vector<TerrainVertex> terV,panes;  std::vector<uint32_t> terI;
-    BuildTerrainMesh(terV,terI,panes,terrainBlocks);
-    std::vector<BoulderVertex> bldV;  std::vector<uint32_t> bldI;  BuildBoulderMesh(bldV, bldI);
-    std::vector<TreeVertex>    bhV;   std::vector<uint32_t> bhI;   BuildBroadleafTreeMesh(bhV, bhI, true);
-    std::vector<TreeVertex>    bfV;   std::vector<uint32_t> bfI;   BuildBroadleafTreeMesh(bfV, bfI, false);
-    std::vector<GrassVertex>   ngV;   std::vector<uint32_t> ngI;   BuildNearGrassClumpMesh(ngV, ngI);
-    std::vector<GrassVertex>   mgV;   std::vector<uint32_t> mgI;   BuildMidGrassCardMesh(mgV, mgI);
-    std::vector<Vec3>          watV;  std::vector<uint32_t> watI;  BuildWaterMesh(watV, watI);
-    SceneInstances inst = GenerateSceneInstances(terV, TreeCrownRadius(bhV), TreeCrownRadius(bfV));
-    AddAlpineGroves(terV,terI,inst,terrainBlocks);
+    std::vector<BoulderVertex> bldV; std::vector<uint32_t> bldI;
+    std::vector<TreeVertex> bhV,bfV; std::vector<uint32_t> bhI,bfI;
+    std::vector<GrassVertex> ngV,mgV; std::vector<uint32_t> ngI,mgI;
+    std::vector<Vec3> watV; std::vector<uint32_t> watI;
+    SceneInstances inst;
+    UINT duskBalloon=0,duskLake=0;
+    if(cfg.twilight){
+        twilight::Mesh mesh{terV,terI};
+        mesh.house();
+        mesh.pier();
+        mesh.shore();
+        duskBalloon=UINT(terI.size());
+        mesh.aerostat();
+        duskLake=UINT(terI.size());
+        mesh.water();
+    } else {
+        BuildTerrainMesh(terV,terI,panes,terrainBlocks);
+        BuildBoulderMesh(bldV,bldI);
+        BuildBroadleafTreeMesh(bhV,bhI,true);
+        BuildBroadleafTreeMesh(bfV,bfI,false);
+        BuildNearGrassClumpMesh(ngV,ngI);
+        BuildMidGrassCardMesh(mgV,mgI);
+        BuildWaterMesh(watV,watI);
+        inst=GenerateSceneInstances(terV, TreeCrownRadius(bhV), TreeCrownRadius(bfV));
+        AddAlpineGroves(terV,terI,inst,terrainBlocks);
+    }
     const auto nearGrassTiles=BuildVegetationTiles(inst.nearGrass,4.0f,1.25f,1.0f);
     const auto midGrassTiles=BuildVegetationTiles(inst.midGrass,8.0f,1.35f,1.0f);
     const auto farGrassTiles=BuildVegetationTiles(inst.farGrass,12.0f,1.35f,1.0f);
@@ -5735,11 +5782,15 @@ static int RunBenchmark(int argc, char **argv)
     // Append two small groups over the grass to the camera-right of the
     // chalet. Only submit this tail at night. Keep it out of the TLAS.
     const UINT paneCount=static_cast<UINT>(panes.size());
-    for(int k=0;k<23;++k) {
+    for(int k=0;k<(cfg.twilight?14:23);++k) {
         float u=Hash21CPU(k+11.f,7.2f),v=Hash21CPU(8.7f,k+29.f);
         float x=alpine::lodgeX+(k<14 ? 6.1f+2.0f*u : 5.9f+1.9f*u);
         float z=alpine::lodgeZ+(k<14 ? -3.2f+4.0f*v : .9f+3.8f*v);
-        float y=TerrainHeightCPU(x,z)+.61f+1.12f*Hash21CPU(2.7f,k+1.f);
+        float y;
+        if(cfg.twilight){
+            auto insect=twilight::at(1360+99*u,404+66*v,16.f+1.6f*Hash21CPU(k+8.f,9.f));
+            x=insect.x; y=insect.y; z=insect.z;
+        }else y=TerrainHeightCPU(x,z)+.61f+1.12f*Hash21CPU(2.7f,k+1.f);
         float seed=Hash21CPU(k+1.f,39.4f);
         for(int corner:{0,1,2,0,2,3}) {
             float dx=(corner==1 || corner==2) ? -1.f : 1.f;
@@ -5816,7 +5867,7 @@ static int RunBenchmark(int argc, char **argv)
 
 #ifdef BENCH_NATIVE_D3D12
     bench12::RayTracingEngine rtEngine;
-    if (rtEngine.init(device->core))
+    if (!cfg.twilight && rtEngine.init(device->core))
     {
         rtEngine.buildSceneAS(
             vbTer.Get(), terV, ibTer.Get(), terI,
@@ -5850,8 +5901,8 @@ static int RunBenchmark(int argc, char **argv)
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {}; srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
         return SUCCEEDED(device->CreateShaderResourceView(t.Get(), &srvd, s.ReleaseAndGetAddressOf()));
     };
-    if (!createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear)) return 46;
-    if (!createShadowMap(kShadowFar, shTexFar, shDsvFar, shSrvFar))
+    if (!cfg.twilight && !createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear)) return 46;
+    if (!cfg.twilight && !createShadowMap(kShadowFar, shTexFar, shDsvFar))
     {
         shTexFar.Reset(); shDsvFar.Reset(); shSrvFar.Reset();
         kShadowFar = 4096;
@@ -6521,10 +6572,11 @@ static int RunBenchmark(int argc, char **argv)
 
         const float zn = 0.35f, zf = 280.0f;
         Vec3 eye, lookAt;
-        ComputeCamera(winState.cameraMode, static_cast<float>(animTimeSec), eye, lookAt);
+        if(cfg.twilight) twilight::camera(winState.cameraMode,float(animTimeSec),eye,lookAt);
+        else ComputeCamera(winState.cameraMode, static_cast<float>(animTimeSec), eye, lookAt);
         float aspect = static_cast<float>(curW) / std::max(1.0f, static_cast<float>(curH));
         Mat4 view = LookAtLH(eye, lookAt, { 0.0f, 1.0f, 0.0f });
-        const float cameraFovY = 1.00f; // 57.3 degrees vertical (previously 52.7)
+        const float cameraFovY=cfg.twilight ? 2.f*std::atan(432.f/twilight::focal) : 1.f;
         Mat4 projNoJit = PerspectiveFovLH(cameraFovY, aspect, zn, zf);
         Mat4 vpNoJit = MulMat(view, projNoJit);
 
@@ -6727,6 +6779,45 @@ static int RunBenchmark(int argc, char **argv)
 
         gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
         gpuProfiler.Begin(context.Get());
+        if(cfg.twilight){
+            // Baked light is already in scene nits. Use a single depth-writing
+            // pass and keep the regular TAA/DLSS, bloom and HDR presentation.
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::FarShadow);
+            D3D11_VIEWPORT viewport={0,0,float(curW),float(curH),0,1};
+            context->RSSetViewports(1,&viewport);
+            context->RSSetState(rsSolidNone.Get());
+            context->OMSetBlendState(nullptr,nullptr,0xffffffff);
+            context->OMSetDepthStencilState(dsDefault.Get(),0);
+            ID3D11RenderTargetView* outputs[]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+            context->OMSetRenderTargets(useSL?3:1,outputs,depthDsv.Get());
+            const float zero[4]={},one[4]={1,1,1,1};
+            if(refAccumulating)context->ClearRenderTargetView(aoRtv[0].Get(),zero);
+            context->ClearRenderTargetView(sceneRtv.Get(),zero);
+            context->ClearDepthStencilView(depthDsv.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+            if(useSL){
+                context->ClearRenderTargetView(motionRtv.Get(),zero);
+                context->ClearRenderTargetView(slDepthRtv.Get(),one);
+            }
+            UINT stride=sizeof(TerrainVertex),offset=0;
+            ID3D11Buffer* vb=vbTer.Get();
+            ID3D11ShaderResourceView* source=twilightTexture.Get();
+            context->PSSetShaderResources(0,1,&source);
+            context->IASetInputLayout(ilTer.Get());
+            context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            context->IASetIndexBuffer(ibTer.Get(),DXGI_FORMAT_R32_UINT,0);
+            context->VSSetShader(vsTer.Get(),nullptr,0);
+            context->PSSetShader(psTer.Get(),nullptr,0);
+            context->DrawIndexed(winState.enableBalloons?duskLake:duskBalloon,0,0);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Trees);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
+            context->DrawIndexed(UINT(terI.size())-duskLake,duskLake,0);
+        } else {
         if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode ||
            std::memcmp(&shadowView,&vpNoJit,sizeof(Mat4))!=0)
         {
@@ -7017,6 +7108,7 @@ static int RunBenchmark(int argc, char **argv)
             context->DrawIndexed(static_cast<UINT>(watI.size()), 0, 0);
         }
 
+        } // Alpine scene
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Water);
         // --- PASS 3: Catmull-Rom Depth-Reprojected YCoCg TAA ---
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
