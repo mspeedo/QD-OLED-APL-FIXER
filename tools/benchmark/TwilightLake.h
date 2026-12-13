@@ -121,97 +121,138 @@ struct Mesh {
         }
     }
     void house(){
-        block(935,486,1215,515,21.8f,136,-11,27.8f,Masonry);
-        // Cabin walls, recessed windows, timber jambs and roof planes.
-        block(937,361,1190,498,22,157,-9,27.8f,Wood);
-        quad(at(1190,344,22),at(1348,370,27.8f),at(1348,492,27.8f),at(1190,498,22),Wood);
-        Vec3 ridge=at(1024,236,21.8f),back=at(1260,280,29);
-        Vec3 left=at(920,370,21.8f),right=at(1173,363,21.8f);
-        quad(left,ridge,right,at(1048,372,21.8f),Wood);
-        quad(left,ridge,back,at(1142,385,29),Roof);
-        quad(ridge,back,at(1383,376,29),right,Roof);
-        beam(921,369,1024,235,21.68f,5);beam(1024,235,1173,362,21.68f,5);
-        for(int j=1;j<17;j++){
-            float a=j/17.f;
-            tube(ridge+(right-ridge)*a,back+(at(1383,376,29)-back)*a,.038f,.04f,Roof);
-        }
-        auto window=[&](float x,float y,float w,float h,float z,int cols){
-            panel(x,y,x+w,y+h,z,Glass);
-            block(x-3,y+h,x+w+3,y+h+3,z-.13f,0,-.8f,z+.015f,Wood);
-            block(x-3,y-3,x+w+3,y,z-.12f,0,1,z+.02f,Wood);
-            for(int i=0;i<=cols;i++)beam(x+w*i/cols,y,x+w*i/cols,y+h,z-.08f,(i==0||i==cols)?2.4f:1.1f);
-            for(int j=0;j<=2;j++)beam(x,y+j*h/2,x+w,y+j*h/2,z-.09f,j==1?1.2f:2.5f);
+        // All architectural components share the same rigid, metric frame.
+        // Match the existing reference composition without screen-aligned
+        // windows, door, furniture or skewed rectangular extrusions.
+        const Vec3 origin={5.94f,.87f,22.f};
+        const Vec3 right={.8660254f,0,-.5f},back={.5f,0,.8660254f};
+        auto pt=[&](float x,float y,float z){return origin+right*x+Vec3{0,y,0}+back*z;};
+        auto solid=[&](float x,float y,float z,float X,float Y,float Z,Surface m,float k=1.f){
+            Vec3 a=pt(x,y,z),b=pt(X,y,z),c=pt(X,Y,z),d=pt(x,Y,z);
+            Vec3 e=pt(x,y,Z),f=pt(X,y,Z),g=pt(X,Y,Z),h=pt(x,Y,Z);
+            quad(a,d,c,b,m,k);quad(e,f,g,h,m,k);quad(a,b,f,e,m,k);
+            quad(d,h,g,c,m,k);quad(a,e,h,d,m,k);quad(b,c,g,f,m,k);
         };
-        window(1028,284,24,33,21.61f,2);
-        window(1038,382,32,55,21.9f,2);window(1083,377,54,60,21.9f,3);
-        // The side window follows the oblique wall in depth.
-        auto side=[](float x,float y){return at(x,y,1.f/((1347-x)/(157*22.f)+(x-1190)/(157*27.8f))-.16f);};
-        quad(side(1265,384),side(1301,384),side(1301,436),side(1265,436),Glass);
-        for(int j=0;j<=3;j++)tube(side(1265+j*12.f,384),side(1265+j*12.f,436),.045f,.045f,Wood);
-        for(float y:{384.f,410.f,436.f})tube(side(1265,y),side(1301,y),.04f,.04f,Wood);
-        block(979,383,1017,480,21.7f,0,0,22,Door);
-        window(985,393,25,26,21.51f,2);
-        oval(1010,448,21.5f,2.1f,2.1f,.04f,Metal,5,8);
-        beam(964,365,964,388,19.65f,.85f,Metal);
-        lantern(964,394,19.6f,1.22f);
-        // Mortised porch beams, joists and exposed gable battens.
+        auto bar=[&](float x,float y,float z,float X,float Y,float Z,float r,Surface m=Wood){
+            tube(pt(x,y,z),pt(X,Y,Z),r,r,m,6);
+        };
+        constexpr float w=2.58f,d=6.9f,h=2.85f,peak=5.28f;
+        solid(-w-.14f,-.36f,-.15f,w+.14f,.08f,d+.12f,Masonry);
+        solid(-w,0,0,w,h,d,Wood);
+        quad(pt(-w,h,0),pt(0,peak,0),pt(w,h,0),pt(0,h,0),Wood);
+        quad(pt(w,h,d),pt(0,peak,d),pt(-w,h,d),pt(0,h,d),Wood);
+        for(float s:{-1.f,1.f}){
+            quad(pt(s*(w+.25f),h-.10f,-.37f),pt(0,peak+.10f,-.37f),
+                 pt(0,peak+.10f,d+.40f),pt(s*(w+.25f),h-.10f,d+.40f),Roof);
+            bar(s*(w+.25f),h-.10f,-.40f,0,peak+.10f,-.40f,.075f);
+            for(int j=1;j<17;j++){
+                float a=j/17.f;
+                bar(s*(w+.25f)*a,LerpF(peak+.10f,h-.10f,a),-.37f,
+                    s*(w+.25f)*a,LerpF(peak+.10f,h-.10f,a),d+.40f,.025f,Roof);
+            }
+        }
+        // Real solid trim surrounds the inset glazing in either wall plane.
+        auto window=[&](float u,float v,float width,float height,int cols,bool side=false){
+            auto face=[&](float a,float b,float depth){return side?pt(w+depth,b,a):pt(a,b,-depth);};
+            auto trim=[&](float a,float b,float A,float B,float inset,float out,Surface m){
+                Vec3 p=face(a,b,inset),q=face(A,b,inset),r=face(A,B,inset),s=face(a,B,inset);
+                Vec3 P=face(a,b,out),Q=face(A,b,out),R=face(A,B,out),S=face(a,B,out);
+                quad(P,Q,R,S,m);quad(p,q,Q,P,m);quad(q,r,R,Q,m);quad(r,s,S,R,m);quad(s,p,P,S,m);
+            };
+            quad(face(u,v,.017f),face(u+width,v,.017f),face(u+width,v+height,.017f),face(u,v+height,.017f),Glass);
+            float f=.055f;
+            trim(u-f,v-f,u+width+f,v,.008f,.108f,Wood);
+            trim(u-f,v+height,u+width+f,v+height+f,.008f,.088f,Wood);
+            trim(u-f,v,u,v+height,.008f,.088f,Wood);
+            trim(u+width,v,u+width+f,v+height,.008f,.088f,Wood);
+            for(int i=1;i<cols;i++){
+                float a=u+width*i/cols;
+                trim(a-.020f,v,a+.020f,v+height,.018f,.067f,Wood);
+            }
+            trim(u,v+height*.51f-.020f,u+width,v+height*.51f+.020f,.018f,.067f,Wood);
+        };
+        window(-.38f,3.54f,.53f,.78f,2);
+        window(-.57f,1.10f,.66f,1.06f,2);
+        window(.40f,1.10f,1.05f,1.06f,3);
+        window(3.55f,1.11f,.86f,1.08f,3,true);
+        // Door leaf and trim share the front wall normal.
+        solid(-1.78f,.08f,-.075f,-.96f,2.14f,-.011f,Door);
+        for(float x:{-1.83f,-.96f})solid(x,.035f,-.13f,x+.065f,2.21f,-.004f,Wood);
+        solid(-1.83f,2.14f,-.13f,-.895f,2.21f,-.004f,Wood);
+        solid(-1.83f,.035f,-.13f,-.895f,.11f,-.004f,Wood);
+        quad(pt(-1.65f,1.53f,-.084f),pt(-1.08f,1.53f,-.084f),
+             pt(-1.08f,1.98f,-.084f),pt(-1.65f,1.98f,-.084f),Glass);
+        for(float x:{-1.65f,-1.365f,-1.08f})solid(x-.018f,1.51f,-.12f,x+.018f,2.0f,-.079f,Wood);
+        for(float y:{1.51f,1.98f})solid(-1.67f,y,-.12f,-1.06f,y+.035f,-.079f,Wood);
+        bar(-1.08f,1.02f,-.11f,-.95f,1.02f,-.18f,.022f,Metal);
         for(int j=0;j<20;j++){
-            float x=936+10.3f*j;
-            float top=242+std::abs(x-1024)*(x<1024?1.26f:.87f);
-            if(top<345 && (x<1025 || x>1054))
-                block(x,top,x+2.7f,354,21.64f,.4f,1,21.83f,Wood);
+            float x=-w+.13f+j*.25f;
+            float top=peak-(peak-h)*std::abs(x)/w;
+            if(top>h+.12f && (x<-.45f || x>.22f))
+                solid(x,h,-.052f,x+.044f,top-.08f,-.008f,Wood);
         }
-        for(int j=0;j<15;j++){
-            float x=845+j*21.7f;
-            float y=373-(x-837)*.175f;
-            tube(at(x,y+5,18.79f),at(x+36,354,21.89f),.048f,.059f,Wood,5);
+        // Level veranda, real sloping roof and vertical support posts.
+        constexpr float left=-3.13f,rightEdge=2.95f,front=-3.20f;
+        solid(left,-.17f,front,rightEdge,.045f,.045f,Planks);
+        quad(pt(left-.14f,2.47f,front-.16f),pt(rightEdge+.14f,2.47f,front-.16f),
+             pt(rightEdge+.14f,3.05f,.13f),pt(left-.14f,3.05f,.13f),Roof);
+        bar(left-.14f,2.43f,front-.16f,rightEdge+.14f,2.43f,front-.16f,.10f);
+        for(int j=0;j<16;j++){
+            float x=left+(rightEdge-left)*j/15.f;
+            bar(x,2.38f,front,x,2.99f,.09f,.045f);
         }
-        for(float x:{946.f,1071.f,1161.f}){
-            float y=373-(x-837)*.175f;
-            beam(x,y+35,x-23,y+5,18.85f,2.1f);
-            tube(at(x,y+7,18.93f),at(x+30,355,21.79f),.067f,.077f,Wood);
+        for(float x:{left+.12f,-1.20f,1.02f,rightEdge-.12f}){
+            solid(x-.095f,.04f,front+.04f,x+.095f,2.43f,front+.23f,Wood);
+            bar(x,2.02f,front+.14f,x+.40f,2.43f,front+.14f,.047f);
+            solid(x-.13f,-.30f,front,x+.13f,.06f,front+.27f,Masonry);
         }
-        for(float x:{874.f,943.f,1081.f,1152.f})beam(x,489,x,517,19,4.4f);
-        for(int j=0;j<4;j++)beam(978+13.f*j,385,978+13.f*j,480,21.58f,1.3f);
-        // Veranda with open bays, steps, railings and chair.
-        quad(at(837,372,18.9f),at(1171,311,18.9f),at(1182,337,22),at(930,346,22),Roof);
-        beam(837,372,1171,311,18.85f,6);
-        for(int row=1;row<=6;row++){
-            float f=row/7.f;
-            Vec3 a=at(837,372,18.9f),b=at(1171,311,18.9f);
-            tube(a+(at(930,346,22)-a)*f,b+(at(1182,337,22)-b)*f,.023f,.023f,Roof,5);
+        for(int bay=0;bay<2;bay++){
+            float a=bay? .75f:left+.13f,b=bay?rightEdge-.13f:-1.55f;
+            bar(a,.85f,front+.12f,b,.85f,front+.12f,.050f);
+            bar(a,.20f,front+.12f,b,.20f,front+.12f,.031f);
+            for(int j=0;j<10;j++){
+                float x=LerpF(a,b,j/9.f);
+                bar(x,.20f,front+.12f,x,.83f,front+.12f,.026f);
+            }
         }
-        block(862,483,1161,495,18.7f,37,-12,22,Wood);
-        for(float x:{871.f,950.f,1073.f,1163.f}){
-            float y=373-(x-837)*.175f;
-            beam(x,y,x,490,18.94f,5);
-            beam(x,y+36,x+22,y+3,18.96f,2.4f);
+        for(int j=0;j<4;j++){
+            float z=front-.26f*(j+1);
+            solid(-1.48f-.08f*j,-.19f-.17f*j,z,.69f+.08f*j,.03f-.17f*j,z+.30f,Planks);
         }
-        for(float x:{868.f,1067.f}){
-            beam(x,449,x+99,444,18.73f,2.6f);
-            for(int j=0;j<11;j++)beam(x+9*j,449-j*.5f,x+9*j,485,18.78f,1.5f);
+        // Four independent chair legs, horizontal slatted seat and tilted backrest.
+        const float cx=-.58f,cz=-2.05f,cs=.98480775f,sn=.17364818f;
+        auto chair=[&](float x,float y,float z){return pt(cx+cs*x-sn*z,.045f+y,cz+sn*x+cs*z);};
+        for(float x:{-.235f,.235f})for(float z:{-.20f,.22f}){
+            tube(chair(x,0,z),chair(x,.45f,z),.032f,.028f,Wood,6);
+            if(z>0)tube(chair(x,.45f,z),chair(x,.94f,z+.115f),.029f,.024f,Wood,6);
         }
-        for(int j=0;j<4;j++)block(967-5.f*j,484+8.f*j,1027+4.f*j,492+8.f*j,18.5f-.25f*j,0,-4,18.8f-.25f*j,Wood);
-        for(float x:{993.f,1019.f}){
-            beam(x,481,x+10,433,19.5f,1.6f);beam(x-4,478,x+5,481,19.48f,1.5f);
+        for(int j=0;j<6;j++){
+            float x=-.255f+j*.088f;
+            quad(chair(x,.465f,-.235f),chair(x+.080f,.465f,-.235f),
+                 chair(x+.080f,.465f,.255f),chair(x,.465f,.255f),Wood);
+            quad(chair(x,.435f,-.235f),chair(x+.080f,.435f,-.235f),
+                 chair(x+.080f,.465f,-.235f),chair(x,.465f,-.235f),Wood);
         }
-        for(int i=0;i<6;i++)beam(1001+i*4.8f,458,1006+i*4.8f,435,19.55f,.83f);
-        beam(1001,434,1031,434,19.45f,2);beam(992,461,1024,461,19.46f,2);
-        block(993,459,1025,463,19.1f,0,-2,19.55f,Wood);
-        for(float x:{994.f,1024.f}){
-            beam(x,461,x,482,19.1f,1.5f);
-            tube(at(x,481,19.1f),at(x,479,19.55f),.032f,.032f,Wood);
+        for(float y:{.61f,.80f,.94f}){
+            float z=.22f+(y-.45f)*.235f;
+            quad(chair(-.265f,y-.05f,z),chair(.265f,y-.05f,z),
+                 chair(.265f,y+.036f,z+.02f),chair(-.265f,y+.036f,z+.02f),Wood);
         }
-        // Tapered chimney and individual courses of masonry.
-        block(1155,218,1190,495,18.5f,21,5,19.6f,Masonry);
-        block(1148,215,1194,224,18.4f,20,1,19.6f,Masonry);
-        block(1146,489,1215,519,18.29f,20,-7,19.7f,Masonry);
-        for(int j=0;j<29;j++){
-            float w=std::max(0.f,j-15.f)*1.3f;
-            block(1155-w*.3f,225+9.4f*j,1191+w,233.8f+9.4f*j,18.43f,22,4,19.55f,Masonry);
+        for(float z:{-.20f,.22f})tube(chair(-.235f,.17f,z),chair(.235f,.17f,z),.023f,.023f,Wood,5);
+        for(float x:{-.235f,.235f})tube(chair(x,.17f,-.20f),chair(x,.17f,.22f),.023f,.023f,Wood,5);
+        // Chimney, projecting cap, masonry courses and porch lamp.
+        solid(2.42f,-.20f,-2.36f,3.04f,4.52f,-1.68f,Masonry);
+        solid(2.34f,4.49f,-2.44f,3.12f,4.66f,-1.60f,Masonry);
+        solid(2.33f,-.30f,-2.44f,3.13f,.09f,-1.60f,Masonry);
+        for(int j=0;j<24;j++){
+            float y=.11f+j*.18f;
+            solid(2.41f,y,-2.38f,3.05f,y+.15f,-1.66f,Masonry);
         }
+        Vec3 lamp=pt(-2.10f,1.86f,-.22f);
+        lantern(768+lamp.x*focal/lamp.z,432+(height-lamp.y)*focal/lamp.z,lamp.z,1.22f);
+        bar(-2.10f,2.13f,-.08f,-2.10f,1.96f,-.22f,.022f,Metal);
         for(int j=0;j<4;j++)for(int i=0;i<8-j;i++)
-            tube(at(1244+8.f*i+j*4,490-9.f*j,22.1f),at(1260+8.f*i+j*4,483-9.f*j,23.2f),.084f,.09f,Wood);
+            bar(w+.10f+i*.12f,.14f+j*.13f,1.23f+j*.035f,w+.10f+i*.12f,.14f+j*.13f,1.85f,.060f);
     }
     void pier(){
         block(388,528,818,544,15.8f,33,-7,18.3f,Planks);
@@ -350,35 +391,49 @@ struct Mesh {
         // Regular sills on each storey, but with independent room occupancy.
         int floors=h>.58f?2:1;
         float glow=chapel?1.64f:.49f+1.06f*rand01();
-        float side=Dot(p,right)<0?w+.016f:-w-.016f;
-        float doorSide=side>0?1.f:-1.f;
-        quad(pt(-.052f,-.04f,-d-.014f),pt(.052f,-.04f,-d-.014f),
-             pt(.052f,.213f,-d-.014f),pt(-.052f,.213f,-d-.014f),VillageRoof,.17f);
+        float sideSign=Dot(p,right)<0?1.f:-1.f;
+        float frontSign=Dot(p,back)<0?1.f:-1.f;
+        float front=frontSign*d;
+        auto facade=[&](float u,float y,float offset,bool side){
+            return side?pt(sideSign*(w+offset),y,u):pt(u,y,frontSign*(d+offset));
+        };
+        auto faceRect=[&](float u,float y,float U,float Y,float offset,bool side,Surface m,float tint){
+            quad(facade(u,y,offset,side),facade(U,y,offset,side),
+                 facade(U,Y,offset,side),facade(u,Y,offset,side),m,tint);
+        };
+        auto frame=[&](float u,float y,float r,float halfH,bool side,bool lit,float glow){
+            float f=std::min(.015f,r*.27f);
+            faceRect(u-r-f,y-halfH-f,u+r+f,y+halfH+f,.006f,side,VillageRoof,.15f);
+            faceRect(u-r,y-halfH,u+r,y+halfH,.011f,side,lit?VillageLight:VillageRoof,lit?glow:.075f);
+            // Outward frame, pane divider and sill use the exact same wall plane.
+            for(float x:{u-r-f,u+r})faceRect(x,y-halfH-f,x+f,y+halfH+f,.026f,side,VillageRoof,.34f);
+            for(float b:{y-halfH-f,y+halfH})faceRect(u-r-f,b,u+r+f,b+f,.027f,side,VillageRoof,.34f);
+            faceRect(u-.0045f,y-halfH,u+.0045f,y+halfH,.025f,side,VillageRoof,.14f);
+            faceRect(u-r-f*1.6f,y-halfH-f*1.5f,u+r+f*1.6f,y-halfH-f*.45f,.039f,side,VillageRoof,.48f);
+            quad(facade(u-r-f*1.6f,y-halfH-f*.45f,.005f,side),
+                 facade(u+r+f*1.6f,y-halfH-f*.45f,.005f,side),
+                 facade(u+r+f*1.6f,y-halfH-f*.45f,.039f,side),
+                 facade(u-r-f*1.6f,y-halfH-f*.45f,.039f,side),VillageRoof,.48f);
+        };
+        float doorW=std::min(.052f,w*.16f),doorH=std::min(.213f,h*.58f);
+        faceRect(-doorW,-.025f,doorW,doorH,.014f,false,VillageRoof,.17f);
         if(!chapel && h>.51f){
-            for(float b:{.25f,.35f})tube(pt(-w,b,-d-.08f),pt(w,b,-d-.08f),.016f,.016f,Wood,4);
-            for(int j=-2;j<=2;j++)tube(pt(j*w*.49f,.25f,-d-.08f),pt(j*w*.49f,.35f,-d-.08f),.011f,.011f,Wood,3);
+            for(float b:{.25f,.35f})tube(pt(-w,b,front+.08f*frontSign),pt(w,b,front+.08f*frontSign),.016f,.016f,Wood,4);
+            for(int j=-2;j<=2;j++)tube(pt(j*w*.49f,.25f,front+.08f*frontSign),pt(j*w*.49f,.35f,front+.08f*frontSign),.011f,.011f,Wood,3);
         }
         for(int j=0;j<floors;j++){
             float y=h*(j+.56f)/floors,r=.043f+.015f*rand01();
             for(float s:{-1.f,1.f}){
-                float x=w*.53f*s;
-                quad(pt(x-r-.021f,y-.083f,-d-.006f),pt(x+r+.021f,y-.083f,-d-.006f),
-                     pt(x+r+.021f,y+.083f,-d-.006f),pt(x-r-.021f,y+.083f,-d-.006f),VillageRoof,.12f);
-                if(rand01()<.76f || chapel)
-                    quad(pt(x-r,y-.068f,-d-.012f),pt(x+r,y-.068f,-d-.012f),
-                         pt(x+r,y+.066f,-d-.012f),pt(x-r,y+.066f,-d-.012f),VillageLight,glow);
-                float sill=side-.007f*doorSide;
-                quad(pt(sill,y-.082f,d*s*.49f-r-.022f),pt(sill,y-.082f,d*s*.49f+r+.022f),
-                     pt(sill,y+.082f,d*s*.49f+r+.022f),pt(sill,y+.082f,d*s*.49f-r-.022f),VillageRoof,.27f);
-                if(rand01()<.65f || chapel)
-                    quad(pt(side,y-.06f,d*s*.49f-r),pt(side,y-.06f,d*s*.49f+r),
-                         pt(side,y+.06f,d*s*.49f+r),pt(side,y+.06f,d*s*.49f-r),VillageLight,.7f*glow);
+                float halfH=std::min(.067f,h/floors*.23f);
+                bool frontLit=rand01()<.76f || chapel;
+                frame(w*.53f*s,y,std::min(r,w*.18f),halfH,false,frontLit,glow);
+                bool sideLit=rand01()<.65f || chapel;
+                frame(d*s*.49f,y,std::min(r,d*.18f),halfH,true,sideLit,.7f*glow);
             }
         }
         if(!chapel){
             if(rand01()<.67f)tube(pt(-w*.54f,h,0),pt(-w*.54f,peak+.12f,0),.064f,.061f,Masonry,4);
-            if(rand01()<.38f)quad(pt(-.045f,h+.01f,-d-.01f),pt(.045f,h+.01f,-d-.01f),
-                pt(.045f,h+.105f,-d-.01f),pt(-.045f,h+.105f,-d-.01f),VillageLight,.58f*glow);
+            if(rand01()<.38f)frame(0,h+std::min(.057f,(peak-h)*.35f),std::min(.036f,w*.14f),std::min(.038f,(peak-h)*.18f),false,true,.58f*glow);
             return;
         }
         // Belfry on the lake side, with a projecting cornice and slate spire.
@@ -665,7 +720,9 @@ struct Mesh {
                 if(y<.027f)continue;
                 // Only omit the hidden interior of the cabin. Taper the lawn
                 // where people walk up the steps instead of removing the turf.
-                if(z>22.1f && z<27.7f && x>4.65f && x<8.38f)continue;
+                float cabinX=.8660254f*(x-5.94f)-.5f*(z-22.f);
+                float cabinZ=.5f*(x-5.94f)+.8660254f*(z-22.f);
+                if(cabinZ>.10f && cabinZ<6.8f && std::abs(cabinX)<2.48f)continue;
                 float path=SmoothstepF(.36f,.91f,std::abs(x-3.72f+.19f*std::sin(z*1.9f)));
                 float wear=(1-path)*SmoothstepF(14.7f,17.4f,z)*(1-SmoothstepF(18.9f,20.1f,z));
                 float under=Noise2DCPU(.78f*x,.81f*z);

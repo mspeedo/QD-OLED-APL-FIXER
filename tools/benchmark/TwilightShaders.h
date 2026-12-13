@@ -75,6 +75,15 @@ float DuskLamp(float3 p,float3 n,float3 source,float power){
     float r=dot(d,d);
     return power*(.09+.91*saturate(dot(n,d)*rsqrt(.0001+r)))/(.14+r+r*r*.23);
 }
+// Smooth world-space canopy shelter supplements the directional shadow
+// map with reduced sky visibility under the oak and grove by the lodge.
+float DuskMeadowShelter(float3 p){
+    float2 q=(p.xz-float2(7.7,10.7))/float2(3.0,4.2);
+    float nearOak=exp(-dot(q,q));
+    float rightGrove=smoothstep(7.5,11.3,p.x)*smoothstep(10,16,p.z)*(1-smoothstep(28,36,p.z));
+    float lodge=smoothstep(6.6,9.3,p.x)*smoothstep(17,21,p.z)*(1-smoothstep(28,32,p.z));
+    return saturate(max(.77*nearOak,max(.88*rightGrove,.67*lodge)));
+}
 float3 DuskFog(float3 c,float3 p,float dist){
     float fog=1-exp(-max(0,dist-29)*.0063);
     return lerp(c,float3(10,12,19),fog);
@@ -163,9 +172,10 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float tips=saturate(k);
         float patch=Noise2D(p.xz*1.53);
         float3 green=lerp(float3(.079,.122,.034),float3(.202,.243,.069),patch)*i.uv.x;
-        float3 sky=float3(32,38,53)*(.78+.22*abs(n.y));
+        float shelter=DuskMeadowShelter(p);
+        float3 sky=float3(32,38,53)*(.78+.22*abs(n.y))*lerp(1,.34,shelter);
         float3 L=g_SunDir.xyz;
-        float shadow=DuskShadow(p,n);
+        float shadow=DuskShadow(p,n)*lerp(1,.32,shelter);
         float back=abs(dot(n,L));
         float3 light=sky+float3(69,47,19)*shadow*(.27+.73*back);
         // Thin blades transmit light from the porch on both sides. Tilt
@@ -175,11 +185,11 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             float porch=DuskLamp(p,lawnN,float3(3.62,1.55,17.25),107)
                        +DuskLamp(p,lawnN,float3(6.17,2.8,18.3),132)
                        +DuskLamp(p,lawnN,float3(10.98,2.62,23.6),102);
-            light+=float3(1,.67,.36)*porch;
+            light+=float3(1,.67,.36)*porch*lerp(1,.52,shelter);
             float2 d=p.xz-float2(10.2,16.7);
-            light+=float3(56,73,6)*exp(-.38*dot(d,d));
+            light+=float3(15,20,2)*exp(-.38*dot(d,d))*lerp(1,.42,shelter);
         }
-        float3 edge=float3(8.7,5.25,2.3)*tips*tips*back*(.32+.68*shadow);
+        float3 edge=float3(8.7,5.25,2.3)*tips*tips*back*(.32+.68*shadow)*lerp(1,.40,shelter);
         return DuskFog(green*light*(.43+.97*tips)+edge,p,dist);
     }else if(m==2){
         float3 turf=g_TexGrassAlbedo.SampleLevel(g_AnisoWrap,p.xz*.44,lod).rgb;
@@ -209,7 +219,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     }else if(m==4){
         // Refract the view into a warm recessed room. Local light pools,
         // fabric folds and shelving vary with the direction through the pane.
-        float2 room=p.xy-V.xy*(.51/max(.18,abs(V.z)));
+        float3 wallT=normalize(float3(-n.z,0,n.x)+float3(1e-5,0,0));
+        float2 room=float2(dot(p,wallT),p.y)-float2(dot(V,wallT),V.y)*(.51/max(.18,abs(dot(V,n))));
         float glow=Noise2D(room*float2(2.4,1.9));
         float2 shelving=room*float2(3,3.8);
         float2 region=frac(shelving);
@@ -292,12 +303,14 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     }else if(m==0)albedo=float3(.66,.026,.008);
     else if(m==18){albedo=float3(.31,.17,.047);rough=.24;}
 
-    float sh=DuskShadow(p,n);
+    bool lawn=m==2 || m==9 || m==15;
+    float shelter=lawn?DuskMeadowShelter(p):0;
+    float sh=DuskShadow(p,n)*lerp(1,.32,shelter);
     float3 L=g_SunDir.xyz;
     float diffuse=saturate(dot(n,L));
     bool leaf=(m==8 || m==9 || m==15 || m==17);
     if(leaf)diffuse+=.54*saturate(-dot(n,L));
-    float3 ambient=lerp(float3(9,8,8),float3(27,33,45),saturate(n.y*.52+.48));
+    float3 ambient=lerp(float3(9,8,8),float3(27,33,45),saturate(n.y*.52+.48))*lerp(1,.34,shelter);
     if(m==7){
         float edge=pow(1-saturate(dot(V,n)),3);
         ambient*=1.72+.28*Noise2D(i.uv*float2(40,18));
@@ -318,15 +331,15 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             +DuskLamp(p,n,float3(6.17,2.8,18.3),92)
             +DuskLamp(p,n,float3(4.4,2.27,19.01),112)
             +DuskLamp(p,n,float3(3.62,1.55,17.25),76);
-        c+=albedo*float3(1,.62,.34)*lit;
+        c+=albedo*float3(1,.62,.34)*lit*lerp(1,.52,shelter);
         // Low grazing orange rim and blue skylight on the nearer bank.
         float rim=pow(1-saturate(dot(n,V)),3);
         float graze=saturate(dot(n,normalize(float3(-.76,.29,.45))));
         if(m==5 || m==14 || m==8 || m==9 || m==15)
-            c+=float3(1,.67,.34)*(.14+.86*sh)*graze*(3.9+46*rim)*(.26+.74*Noise2D(st*83));
+            c+=float3(1,.67,.34)*(.14+.86*sh)*graze*(3.9+46*rim)*(.26+.74*Noise2D(st*83))*lerp(1,.40,shelter);
         if(m==6)c+=float3(9,8,7)*smoothstep(.06,.29,p.y)*(.24+.76*saturate(-n.z));
         if(m==8 || m==9 || m==15){
-            float translucency=saturate(dot(-n,L))*(.26+.74*sh);
+            float translucency=saturate(dot(-n,L))*(.26+.74*sh)*lerp(1,.40,shelter);
             float fleck=Noise2D(p.xy*9+p.z*2);
             c+=float3(1,.61,.16)*translucency*smoothstep(.4,.8,fleck)*(m==8?64:32);
         }
@@ -343,7 +356,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             c*=.64+.77*abrasion;
             c+=albedo*float3(1,.76,.53)*pow(warmEdge,3)*(8+41*abrasion);
         }
-        if(p.x>8 && p.z>13)c+=albedo*float3(64,85,6)*exp(-.43*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)));
+        if(lawn && p.x>8 && p.z>13)c+=albedo*float3(17,22,2)*exp(-.43*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)))*lerp(1,.42,shelter);
     }
     if(m==19 && p.z>100)c+=albedo*float3(42,14,2)*DuskBurn(t);
     if(m==7 || m==19 || m==20) return c+emit;
