@@ -4676,6 +4676,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0x37000000 | (st->streamline?1:0) | (st->dlss?2:0) |
                 (st->fgActive?4:0) | (st->inspectionActive?8:0) | (st->renderedFrame?16:0) |
                 ((st->fgMultiplier & 15u)<<8);
+        // Capture is a one-shot request to the benchmark add-on, not the DLL.
+        if(wParam==20&&lParam==0){
+            wchar_t path[32768]={};
+            const DWORD n=GetEnvironmentVariableW(L"X36_BENCH_CAPTURE_DIR",path,DWORD(sizeof(path)/sizeof(path[0])));
+            return n && n<sizeof(path)/sizeof(path[0]) ? 0x39000001 : 0;
+        }
+        if(wParam==21&&lParam>0&&static_cast<uint64_t>(lParam)<=0x7fffffffu){
+            const unsigned id=static_cast<unsigned>(lParam)>>2,stage=static_cast<unsigned>(lParam)&3u;
+            wchar_t path[32768]={};const DWORD n=GetEnvironmentVariableW(L"X36_BENCH_CAPTURE_DIR",path,DWORD(sizeof(path)/sizeof(path[0])));
+            if(!n||n>=sizeof(path)/sizeof(path[0])||!id||!stage||st->benchMode||st->bridgePhaseEpoch||
+                st->gpuProfile||st->hdrStats||st->inspectionActive||st->needsResize||st->fullscreenPending||IsIconic(hwnd))return 0;
+            char pending[64]={};
+            if(GetEnvironmentVariableA("X36_BENCH_CAPTURE_REQUEST",pending,sizeof(pending)))return 0;
+            char request[64]={};sprintf_s(request,"%u %u",id,stage);
+            return SetEnvironmentVariableA("X36_BENCH_CAPTURE_REQUEST",request)?1:0;
+        }
         if(wParam==19&&lParam==0)return 0x38000000; // phase protocol v1
         if(wParam==18&&lParam==0){
             st->bridgePhaseEpoch=0;st->bridgePhaseDeadline=0;
