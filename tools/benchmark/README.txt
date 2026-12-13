@@ -604,8 +604,9 @@ including D3D12 and DLSS/FG host frames. The existing HDRRAW1 format is retained
 Reference-mode post-effect captures use the same readback backend. The capture
 does not represent a generated FG frame or a measured monitor output. It
 requires an active effect runtime with begin/finish callbacks, a supported
-target, no overlay/inspection zoom, and no active timing window. Globally
-disabled effects can skip those events; leave global effects enabled and
-disable individual techniques for a bypass reference. No custom capture
+target, no overlay/inspection zoom, and no active timing window. If effects are globally disabled, the public pre-present callback reads the
+unprocessed backbuffer before overlay rendering and the runtime present
+callback confirms the bypass. Both stages contain the same pixels. K capture
+in reference and replay modes uses the same fallback. No custom capture
 export in ReShade is required. Readbacks are one-shot and stall the GPU
 only on the capture frame.
