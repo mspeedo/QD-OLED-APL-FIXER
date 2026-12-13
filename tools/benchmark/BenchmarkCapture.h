@@ -112,11 +112,13 @@ struct Request {
         const std::string pid=std::to_string(GetCurrentProcessId());
         if(!write(root/"ready.txt",pid.data(),pid.size()))root.clear();
     }
-    void error() {
-        if(mode && !folder.empty()) {
-            const char msg[]="Benchmark frame capture failed or unavailable";
-            write(folder/"error.txt",msg,sizeof(msg)-1);
-        }
+    void error() noexcept {
+        try {
+            if(mode && !folder.empty()) {
+                const char msg[]="Benchmark frame capture failed or unavailable";
+                write(folder/"error.txt",msg,sizeof(msg)-1);
+            }
+        } catch (...) {}
         mode=0;target={};before=Image{};
     }
     void begin(effect_runtime *rt,command_list *cmd,resource_view rtv,bool allowed) {
