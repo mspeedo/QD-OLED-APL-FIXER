@@ -18,14 +18,12 @@ struct Image {
                color==other.color && pixels.size()==other.pixels.size();
     }
 };
-inline bool read(effect_runtime *rt, command_list *cmd, resource_view rtv,
-                 uint32_t color, Image &image) {
+inline bool read_resource(effect_runtime *rt, command_list *cmd, resource source,
+                          resource_usage state,uint32_t color, Image &image) {
     auto *dev=rt->get_device();
     auto *queue=rt->get_command_queue();
-    if (!dev || !queue || !rtv.handle || cmd!=queue->get_immediate_command_list()) return false;
+    if (!dev || !queue || !source.handle || cmd!=queue->get_immediate_command_list()) return false;
     if (dev->get_api()!=device_api::d3d11 && dev->get_api()!=device_api::d3d12) return false;
-    const auto source=dev->get_resource_from_view(rtv);
-    if (!source.handle) return false;
     const auto desc=dev->get_resource_desc(source);
     if (desc.type!=resource_type::texture_2d || desc.texture.depth_or_layers!=1 ||
         desc.texture.levels!=1 || desc.texture.samples!=1) return false;
@@ -49,10 +47,10 @@ inline bool read(effect_runtime *rt, command_list *cmd, resource_view rtv,
     resource staging={};
     if (!dev->create_resource(resource_desc(w,h,1,1,fmt,1,memory_heap::readback,resource_usage::copy_dest),
                               nullptr,resource_usage::copy_dest,&staging)) return false;
-    // The effect callbacks receive the final target in render_target state.
-    cmd->barrier(source,resource_usage::render_target,resource_usage::copy_source);
+    // Effect callbacks use render_target; swapchain present uses present.
+    cmd->barrier(source,state,resource_usage::copy_source);
     cmd->copy_texture_region(source,0,nullptr,staging,0,nullptr);
-    cmd->barrier(source,resource_usage::copy_source,resource_usage::render_target);
+    cmd->barrier(source,resource_usage::copy_source,state);
     queue->flush_immediate_command_list();
     queue->wait_idle();
     subresource_data mapped={};
@@ -67,6 +65,11 @@ inline bool read(effect_runtime *rt, command_list *cmd, resource_view rtv,
     dev->destroy_resource(staging);
     if(ok){image.width=w;image.height=h;image.format=code;image.color=color;}
     return ok;
+}
+inline bool read(effect_runtime *rt, command_list *cmd,resource_view rtv,
+                 uint32_t color,Image &image) {
+    return rtv.handle && read_resource(rt,cmd,rt->get_device()->get_resource_from_view(rtv),
+                                       resource_usage::render_target,color,image);
 }
 inline uint32_t color_mode() {
     char mode[16]={};
@@ -121,31 +124,34 @@ struct Request {
         } catch (...) {}
         mode=0;target={};before=Image{};
     }
-    void begin(effect_runtime *rt,command_list *cmd,resource_view rtv,bool allowed) {
-        if(root.empty())return;
+    bool arm(bool allowed) {
+        if(root.empty())return false;
         if(mode)error(); // unmatched begin/end callback; never pair different frames
         char request[64]={};
         const DWORD n=GetEnvironmentVariableA("X36_BENCH_CAPTURE_REQUEST",request,sizeof(request));
-        if(!n || n>=sizeof(request))return;
+        if(!n || n>=sizeof(request))return false;
         SetEnvironmentVariableA("X36_BENCH_CAPTURE_REQUEST",nullptr);
         unsigned id=0,stage=0;char extra=0;
-        if(sscanf_s(request,"%u %u %c",&id,&stage,&extra,1u)!=2 || !id || stage<1 || stage>3)return;
-        folder=root/("capture-"+std::to_string(id));mode=stage;target=rtv;++frame;
-        if(!fs::is_directory(folder)||!allowed){error();return;}
+        if(sscanf_s(request,"%u %u %c",&id,&stage,&extra,1u)!=2 || !id || stage<1 || stage>3)return false;
+        folder=root/("capture-"+std::to_string(id));mode=stage;++frame;
+        if(!fs::is_directory(folder)||!allowed){error();return false;}
+        return true;
+    }
+    void begin(effect_runtime *rt,command_list *cmd,resource_view rtv,bool allowed) {
+        if(!arm(allowed))return;
+        target=rtv;
         try {
             if((mode&1) && !read(rt,cmd,rtv,color_mode(),before)){error();return;}
         }catch(...){error();}
     }
-    void finish(effect_runtime *rt,command_list *cmd,resource_view rtv,bool allowed) {
-        if(!mode)return;
+    void complete(const Image &first,const Image &last,bool bypass) {
         try {
-            if(!allowed || target.handle!=rtv.handle){error();return;}
-            Image after;
-            if((mode&2) && !read(rt,cmd,rtv,color_mode(),after)){error();return;}
-            if(mode==3 && !before.matches(after)){error();return;}
-            const Image &meta=(mode&1)?before:after;
-            if(((mode&1)&&!write(folder/"before.raw",before.pixels.data(),before.pixels.size())) ||
-               ((mode&2)&&!write(folder/"after.raw",after.pixels.data(),after.pixels.size()))){error();return;}
+            if(mode==3 && !first.matches(last)){error();return;}
+            const Image &meta=(mode&1)?first:last;
+            if(meta.pixels.empty() ||
+               ((mode&1)&&!write(folder/"before.raw",first.pixels.data(),first.pixels.size())) ||
+               ((mode&2)&&!write(folder/"after.raw",last.pixels.data(),last.pixels.size()))){error();return;}
+            if(bypass && !write(folder/"bypass.txt","1",1)){error();return;}
             std::ofstream manifest(folder/"capture.tmp");
             manifest<<meta.width<<' '<<meta.height<<' '<<meta.format<<' '<<meta.color<<' '
                     <<meta.pixels.size()<<' '<<frame<<' '<<mode<<'\n';
@@ -155,6 +161,18 @@ struct Request {
             }
             mode=0;target={};before=Image{};
         }catch(...){error();}
+    }
+    void finish(effect_runtime *rt,command_list *cmd,resource_view rtv,bool allowed) {
+        if(!mode)return;
+        try {
+            if(!allowed || target.handle!=rtv.handle){error();return;}
+            Image after;
+            if((mode&2) && !read(rt,cmd,rtv,color_mode(),after)){error();return;}
+            complete(before,after,false);
+        }catch(...){error();}
+    }
+    void bypass(const Image &image,bool allowed) {
+        if(arm(allowed))complete(image,image,true);
     }
 };
 }

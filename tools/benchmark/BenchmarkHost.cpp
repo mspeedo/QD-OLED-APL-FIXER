@@ -5342,7 +5342,8 @@ static int RunBenchmark(int argc, char **argv)
     }
     else               { SetEnvironmentVariableA("SHADER_BENCH_AUTO", nullptr); }
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE", cfg.referenceTest ? "1" : nullptr);
-    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
+    // The shared capture backend needs the actual output mode in ordinary scenes too.
+    SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.mode.c_str());
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
     inspection_zoom::Start(!cfg.benchMode);
     SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
