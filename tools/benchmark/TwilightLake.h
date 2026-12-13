@@ -303,14 +303,26 @@ struct Mesh {
         Vec3 right={std::cos(yaw),0,std::sin(yaw)},back={-right.z,0,right.x};
         auto pt=[&](float x,float y,float z){return p+right*x+Vec3{0,y,0}+back*z;};
         float peak=h+(chapel?.39f:w*(.56f+.42f*rand01()));
-        float plaster=chapel?1.8f:.53f+.84f*rand01();
+        float plaster=chapel?1.8f:.45f+.74f*rand01();
         float tiles=rand01();
         for(float s:{-1.f,1.f}){
             float e=s*w,g=s*d;
+            // Store height above the foundation and distance from the eaves.
+            uint32_t wallStart=uint32_t(verts.size());
             quad(pt(-w,-.32f,g),pt(w,-.32f,g),pt(w,h,g),pt(-w,h,g),VillageWall,plaster);
             quad(pt(e,-.32f,-d),pt(e,-.32f,d),pt(e,h,d),pt(e,h,-d),VillageWall,plaster*.81f);
+            for(uint32_t l=0;l<8;l++){
+                auto& v=verts[wallStart+l];
+                v.uv[0]=l%4>=2?h:-.32f;
+                v.uv[1]=h;
+            }
             quad(pt(-w,h,g),pt(w,h,g),pt(0,peak,g),pt(0,peak,g),VillageWall,plaster*.76f);
-            float edge=e*1.19f;
+            for(uint32_t l=8;l<12;l++){
+                auto& v=verts[wallStart+l];
+                v.uv[0]=l>=10?peak:h;
+                v.uv[1]=peak;
+            }
+            float edge=e*1.21f;
             quad(pt(edge,h-.04f,-d-.09f),pt(edge,h-.04f,d+.09f),
                  pt(0,peak+.03f,d+.09f),pt(0,peak+.03f,-d-.09f),VillageRoof,tiles);
             if(s<0)tube(pt(-w,h,g-.014f),pt(w,h,g-.014f),.018f,.018f,Wood,4);
@@ -318,15 +330,27 @@ struct Mesh {
         // Regular sills on each storey, but with independent room occupancy.
         int floors=h>.58f?2:1;
         float glow=chapel?1.64f:.49f+1.06f*rand01();
+        float side=Dot(p,right)<0?w+.016f:-w-.016f;
+        float doorSide=side>0?1.f:-1.f;
+        quad(pt(-.052f,-.04f,-d-.014f),pt(.052f,-.04f,-d-.014f),
+             pt(.052f,.213f,-d-.014f),pt(-.052f,.213f,-d-.014f),VillageRoof,.17f);
+        if(!chapel && h>.51f){
+            for(float b:{.25f,.35f})tube(pt(-w,b,-d-.08f),pt(w,b,-d-.08f),.016f,.016f,Wood,4);
+            for(int j=-2;j<=2;j++)tube(pt(j*w*.49f,.25f,-d-.08f),pt(j*w*.49f,.35f,-d-.08f),.011f,.011f,Wood,3);
+        }
         for(int j=0;j<floors;j++){
-            float y=h*(j+.53f)/floors,r=.051f+.013f*rand01();
+            float y=h*(j+.56f)/floors,r=.043f+.015f*rand01();
             for(float s:{-1.f,1.f}){
                 float x=w*.53f*s;
-                if(rand01()<.68f || chapel)
+                quad(pt(x-r-.021f,y-.083f,-d-.006f),pt(x+r+.021f,y-.083f,-d-.006f),
+                     pt(x+r+.021f,y+.083f,-d-.006f),pt(x-r-.021f,y+.083f,-d-.006f),VillageRoof,.12f);
+                if(rand01()<.76f || chapel)
                     quad(pt(x-r,y-.068f,-d-.012f),pt(x+r,y-.068f,-d-.012f),
                          pt(x+r,y+.066f,-d-.012f),pt(x-r,y+.066f,-d-.012f),VillageLight,glow);
-                float side=p.x<0?w+.016f:-w-.016f;
-                if(rand01()<.46f || chapel)
+                float sill=side-.007f*doorSide;
+                quad(pt(sill,y-.082f,d*s*.49f-r-.022f),pt(sill,y-.082f,d*s*.49f+r+.022f),
+                     pt(sill,y+.082f,d*s*.49f+r+.022f),pt(sill,y+.082f,d*s*.49f-r-.022f),VillageRoof,.27f);
+                if(rand01()<.65f || chapel)
                     quad(pt(side,y-.06f,d*s*.49f-r),pt(side,y-.06f,d*s*.49f+r),
                          pt(side,y+.06f,d*s*.49f+r),pt(side,y+.06f,d*s*.49f-r),VillageLight,.7f*glow);
             }
@@ -340,20 +364,21 @@ struct Mesh {
         // Belfry on the lake side, with a projecting cornice and slate spire.
         Vec3 b=pt(0,0,-d);
         for(float s:{-1.f,1.f}){
-            float e=s*.215f;
-            quad(pt(e,-.16f,-d-.2f),pt(e,-.16f,-d+.2f),pt(e,1.35f,-d+.2f),pt(e,1.35f,-d-.2f),VillageWall,2.4f);
-            quad(pt(-.215f,-.16f,-d+e),pt(.215f,-.16f,-d+e),pt(.215f,1.35f,-d+e),pt(-.215f,1.35f,-d+e),VillageWall,2.6f);
+            float e=s*.185f;
+            quad(pt(e,-.16f,-d-.2f),pt(e,-.16f,-d+.2f),pt(e,1.14f,-d+.2f),pt(e,1.14f,-d-.2f),VillageWall,2.4f);
+            quad(pt(-.185f,-.16f,-d+e),pt(.185f,-.16f,-d+e),pt(.185f,1.14f,-d+e),pt(-.185f,1.14f,-d+e),VillageWall,2.6f);
             float x=.088f*s;
-            quad(pt(x-.036f,.99f,-d-.22f),pt(x+.036f,.99f,-d-.22f),
-                 pt(x+.036f,1.25f,-d-.22f),pt(x-.036f,1.25f,-d-.22f),VillageLight,2.4f);
+            quad(pt(x-.036f,.81f,-d-.22f),pt(x+.036f,.81f,-d-.22f),
+                 pt(x+.036f,1.06f,-d-.22f),pt(x-.036f,1.06f,-d-.22f),VillageLight,2.4f);
         }
-        tube(b+Vec3{0,1.34f,0},b+Vec3{0,1.41f,0},.33f,.33f,Masonry,8);
-        tube(b+Vec3{0,1.41f,0},b+Vec3{0,2.03f,0},.34f,.018f,Roof,8);
+        tube(b+Vec3{0,1.13f,0},b+Vec3{0,1.19f,0},.28f,.28f,Masonry,8);
+        tube(b+Vec3{0,1.19f,0},b+Vec3{0,1.71f,0},.29f,.018f,Roof,8);
     }
     void village(const Range& valley,std::vector<Lot>& lots){
         auto build=[&](float x,float z,float yaw,float scale,bool church){
-            float w=church?.59f:scale*(.29f+.23f*rand01());
-            float d=church?.82f:scale*(.34f+.24f*rand01());
+            scale*=.81f;
+            float w=church?.52f:scale*(.29f+.23f*rand01());
+            float d=church?.71f:scale*(.34f+.24f*rand01());
             float radius=std::sqrt(w*w+d*d);
             float y=ground(valley,x,z);
             if(y<.115f || occupied(lots,x,z,radius+.12f))return;
@@ -361,7 +386,7 @@ struct Mesh {
                        +std::abs(ground(valley,x,z+d)-ground(valley,x,z-d));
             if(!church && grade>.36f)return;
             lots.push_back({x,z,radius});
-            chalet({x,y,z},yaw,w,d,church?.58f:scale*(.29f+.14f*rand01()+(rand01()<.24f?.23f:0)),church);
+            chalet({x,y,z},yaw,w,d,church?.49f:scale*(.29f+.14f*rand01()+(rand01()<.24f?.23f:0)),church);
         };
         build(-36.27f,68.6f,.37f,1,true);
         // Small settlements on a winding waterfront road and elevated lanes.
@@ -379,7 +404,8 @@ struct Mesh {
             }
         }
         for(int i=0;i<13;i++){
-            float x=-43.f+i*2.35f,z=56.95f+.51f*std::sin(x*.73f);
+            float x=-43.f+i*2.35f+.81f*std::sin(i*4.87f),z=56.95f+.51f*std::sin(x*.73f);
+            if(i==6 || i==10 || i==11)continue;
             float y=ground(valley,x,z);
             if(y<.06f || occupied(lots,x,z,.14f))continue;
             tube({x,y-.08f,z},{x,y+.22f,z},.02f,.017f,Metal,4);
@@ -405,6 +431,30 @@ struct Mesh {
                 ids.insert(ids.end(),{first,first+1+k,first+1+(k+1)%sides});
             }
             turn+=1.34f;
+        }
+    }
+    // Low round alder thickets around the houses break up the shore.
+    void thickets(const Range& r,const std::vector<Lot>& lots){
+        for(int j=0;j<1750;j++){
+            float x=-63+rand01()*61,z=55.25f+14.75f*rand01();
+            float y=ground(r,x,z);
+            if(y<.022f || occupied(lots,x,z,.13f))continue;
+            float stand=Noise2DCPU(.72f*x,.9f*z);
+            if(stand<.34f)continue;
+            float h=(.13f+.55f*stand)*(.49f+.73f*rand01())*(z<58?.64f:1.f);
+            for(int k=0;k<3;k++){
+                float xx=x+.22f*std::sin(k*2.4f);
+                float sz=h*(k?.77f:1.f);
+                uint32_t first=vertex({xx,y+sz,z},{0,1,0},DistantPine,1.27f);
+                for(int q=0;q<7;q++){
+                    float a=tau*q/7;
+                    Vec3 dir={std::cos(a),.28f,std::sin(a)};
+                    vertex(Vec3{xx,y+.28f*sz,z}+dir*(sz*(.42f+.18f*rand01())),dir,DistantPine,.93f);
+                    vertex(Vec3{xx,y-.21f*sz,z}+dir*(sz*.51f),dir,DistantPine,.49f);
+                    uint32_t i=first+1+2*q,n=first+1+2*((q+1)%7);
+                    ids.insert(ids.end(),{first,i,n,i,i+1,n,n,i+1,n+1});
+                }
+            }
         }
     }
     void forest(const Range& r,int layer,const std::vector<Lot>& lots){
@@ -486,7 +536,7 @@ struct Mesh {
                     }
                 }
             }
-            if(layer==0)village(r,lots);
+            if(layer==0){village(r,lots);thickets(r,lots);}
             if(layer<3)forest(r,layer,lots);
         }
     }
@@ -721,6 +771,17 @@ struct Mesh {
             Vec3 top=at(t.x,t.y,t.z);
             Vec3 foot={top.x,terrain(top.x,top.z)-.09f,top.z};
             broadleaf(foot,top.y-foot.y,2.14f+.61f*rand01());
+        }
+        // Understorey behind the lights, leaving a gap between the oaks.
+        for(int j=0;j<36;j++){
+            float z=23+4*rand01(),x=z*(.56f+.47f*rand01());
+            Vec3 root={x,terrain(x,z)-.06f,z};
+            float h=.57f+1.24f*rand01();
+            for(int k=0;k<4;k++){
+                Vec3 end=root+Vec3{.63f*std::sin(k*2.4f),h*(.56f+.43f*rand01()),.51f*std::cos(k*2.4f)};
+                tube(root,end,.023f,.006f,Bark,4);
+                spray(end,.49f,.48f+.31f*rand01());
+            }
         }
         seed=129486u;
         for(Vec3 r:{Vec3{819,551,18},Vec3{853,570,16.6f},Vec3{908,581,15.9f},
