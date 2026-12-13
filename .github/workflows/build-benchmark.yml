@@ -14,6 +14,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  twilight-preview:
+    if: github.ref == 'refs/heads/feat/shader-benchmark-twilight' && contains(github.event.head_commit.message, '[preview]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Render Twilight Lake in SDR on WARP
+        shell: cmd
+        run: |
+          cl /nologo /O2 /EHsc /std:c++17 /Fe:Preview.exe tools\benchmark\BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
+          if errorlevel 1 exit /b 1
+          Preview.exe --twilight-preview --width 2560 --height 1440
+          if errorlevel 1 exit /b 1
+          ren TwilightLake.png TwilightLake-16x9.png
+          Preview.exe --twilight-preview --width 3440 --height 1440
+          if errorlevel 1 exit /b 1
+          ren TwilightLake.png TwilightLake-21x9.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Twilight-Lake-previews
+          path: TwilightLake-*.png
+          retention-days: 30
+
   build-win64:
     runs-on: windows-latest
     steps:

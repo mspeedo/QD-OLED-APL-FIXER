@@ -388,6 +388,7 @@ struct HostConfig
     bool legacyCloudMotion = false;
     bool legacyCloudShader = false;
     bool captureNativeFrame = false;
+    bool twilightPreview = false;
     bool freezeAnimation = false, patterns = false, hdrStats = false, gpuProfile = false;
     bool fixedSceneStep = false;
     bool fullscreen = false;
@@ -3147,6 +3148,9 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
 }
 
 #include "TwilightShaders.h"
+#ifndef BENCH_NATIVE_D3D12
+#include "TwilightPreview.h"
+#endif
 
 // CloudNoise3D hashes integer corners. The wind and viewing direction
 // change the interpolation weights, but the corner values are immutable.
@@ -4827,6 +4831,7 @@ static HostConfig ParseArgs(int argc, char **argv)
         else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0 ||
                  std::strcmp(argv[i], "--split-sky-pass") == 0) {}
         else if (std::strcmp(argv[i], "--legacy-cloud-shader") == 0) cfg.legacyCloudShader = true;
+        else if (std::strcmp(argv[i], "--twilight-preview")==0) cfg.twilightPreview=true;
         else if (std::strcmp(argv[i], "--capture-native-frame") == 0) cfg.captureNativeFrame = true;
         else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
         else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
@@ -4873,6 +4878,19 @@ static HostConfig ParseArgs(int argc, char **argv)
             }
             cfg.peakNits = peak;
         }
+    }
+    if(cfg.twilightPreview){
+#ifdef BENCH_NATIVE_D3D12
+        throw std::runtime_error("--twilight-preview uses BenchmarkHost11.exe");
+#else
+        if(cfg.referenceTest||cfg.benchMode||cfg.captureNativeFrame||cfg.dlss!="off"||cfg.framegen!=1||
+           cfg.nativeReShade||cfg.fullscreen)
+            throw std::runtime_error("Twilight preview requires standalone D3D11.");
+        cfg.lighting="twilight";cfg.mode="sdr";cfg.camera="static";
+        cfg.enableTaa=false;cfg.patterns=false;cfg.freezeAnimation=false;
+        if(cfg.width<=0)cfg.width=1920;
+        if(cfg.height<=0)cfg.height=1080;
+#endif
     }
     if(cfg.captureNativeFrame){
         if(cfg.referenceTest||cfg.benchMode||cfg.dlss!="off"||cfg.framegen!=1||cfg.mode!="pq")
@@ -5322,7 +5340,7 @@ static int RunBenchmark(int argc, char **argv)
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE", cfg.referenceTest ? "1" : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE", cfg.referenceTest ? cfg.mode.c_str() : nullptr);
     SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE", nullptr);
-    inspection_zoom::Start(!cfg.benchMode);
+    inspection_zoom::Start(!cfg.benchMode && !cfg.twilightPreview);
     SetEnvironmentVariableA("X36_BENCH_PHASE",nullptr);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
@@ -5347,11 +5365,11 @@ static int RunBenchmark(int argc, char **argv)
         winW=cfg.width;winH=cfg.height;
     }
 
-    HWND hwnd = checkMotionPipelines?nullptr:CreateWindowExW(
+    HWND hwnd = (checkMotionPipelines||cfg.twilightPreview)?nullptr:CreateWindowExW(
         0, wc.lpszClassName,
         cfg.benchMode ? L"QD-OLED 3D HDR Landscape Benchmark [Running - ESC to abort]" : L"QD-OLED 3D HDR Landscape Host",
         winStyle, posX, posY, winW, winH, nullptr, nullptr, hInst, nullptr);
-    if (!hwnd && !checkMotionPipelines) return 1;
+    if (!hwnd && !checkMotionPipelines && !cfg.twilightPreview) return 1;
 
     WindowState winState;
     winState.twilight     = cfg.twilight;
@@ -5405,7 +5423,7 @@ static int RunBenchmark(int argc, char **argv)
     if(FAILED(bench12::Create(checkMotionPipelines,&device,&context)))return 2;
     std::printf("[BenchmarkHost] Native D3D12 landscape backend.\n");
 #else
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &device, nullptr, &context)))
+    if (FAILED(D3D11CreateDevice(nullptr, cfg.twilightPreview?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &device, nullptr, &context)))
         return 2;
 #endif
 
@@ -5433,7 +5451,14 @@ static int RunBenchmark(int argc, char **argv)
     if(!checkMotionPipelines&&FAILED(swapChain1->init(factory2.Get(),context.Get(),hwnd,scDesc)))return 4;
 #else
     ComPtr<IDXGISwapChain1> swapChain1;
-    if (FAILED(factory2->CreateSwapChainForHwnd(device.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1))) return 4;
+    ComPtr<ID3D11Texture2D> previewTarget;
+    if(cfg.twilightPreview){
+        D3D11_TEXTURE2D_DESC desc={};
+        desc.Width=cfg.width;desc.Height=cfg.height;desc.MipLevels=desc.ArraySize=1;
+        desc.Format=bbFormat;desc.SampleDesc.Count=1;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        if(FAILED(device->CreateTexture2D(&desc,nullptr,&previewTarget)))return 4;
+    }else if (FAILED(factory2->CreateSwapChainForHwnd(device.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1))) return 4;
 #endif
     std::fprintf(stderr,"[BenchmarkHost] Swapchain ready. Configuring HDR output.\n");
     if(hwnd)factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
@@ -5443,7 +5468,7 @@ static int RunBenchmark(int argc, char **argv)
     swapChain3=swapChain1->native;
     if(swapChain3)
 #else
-    if (SUCCEEDED(swapChain1.As(&swapChain3)))
+    if (swapChain1 && SUCCEEDED(swapChain1.As(&swapChain3)))
 #endif
     {
         HRESULT hr=swapChain3->SetColorSpace1(colorSpace);
@@ -5985,6 +6010,10 @@ static int RunBenchmark(int argc, char **argv)
             bloomRtv[k].Reset(); bloomSrv[k].Reset(); bloomTex[k].Reset();
         }
         ComPtr<ID3D11Texture2D> bb;
+#ifndef BENCH_NATIVE_D3D12
+        if(cfg.twilightPreview)bb=previewTarget;
+        else
+#endif
         if (FAILED(swapChain1->GetBuffer(0, BENCH_BUFFER_ARG(bb)))) return false;
         if (FAILED(device->CreateRenderTargetView(bb.Get(), nullptr, &bbRtv))) return false;
         if (!createTarget(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, directTex,  directRtv,  directSrv))  return false;
@@ -6569,6 +6598,7 @@ static int RunBenchmark(int argc, char **argv)
         }
 
         if(cfg.twilight) sunDir=Normalize({-.45f,.13f,1});
+        if(cfg.twilightPreview)animTimeSec=1.0; // First sustained burn
         const float zn = 0.35f, zf = 280.0f;
         Vec3 eye, lookAt;
         if(cfg.twilight) twilight::camera(winState.cameraMode,float(animTimeSec),eye,lookAt);
@@ -7280,6 +7310,13 @@ static int RunBenchmark(int argc, char **argv)
         gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::L2Flush);
         gpuProfiler.End(context.Get());
 
+#ifndef BENCH_NATIVE_D3D12
+        if(cfg.twilightPreview){
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            exitCode=SaveTwilightPng(device.Get(),context.Get(),previewTarget.Get())?0:64;
+            break;
+        }
+#endif
         if(cfg.captureNativeFrame){
             context->OMSetRenderTargets(0,nullptr,nullptr);
             ComPtr<ID3D11Texture2D> back;

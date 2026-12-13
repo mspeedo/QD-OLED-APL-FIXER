@@ -570,3 +570,8 @@ scene, I toggles the balloon, Space pauses and F11 toggles fullscreen.
 Twilight uses a dedicated dusk sky, a depth shadow map and a mirrored render
 of the scene for water reflections. The regular alpine time presets, GTAO
 and DXR are unavailable here. No reference photograph is loaded or required.
+
+The burner fires in uneven bursts. Press R to return to the first ignition.
+BenchmarkHost11.exe --twilight-preview --width 2560 --height 1440
+renders a single SDR frame at one second to TwilightLake.png with WARP.
+This offscreen render uses the same scene shaders without TAA or ReShade.

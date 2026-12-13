@@ -14,6 +14,16 @@ struct DuskVertex {
 #endif
 };
 
+// One short burn per irregularly spaced time slot. Keep the first
+// ignition near the reset pose and the same phase in the reflection.
+float DuskBurn(float t){
+    float cycle=floor(t/6.7);
+    float start=.52+2.56*Hash21(float2(cycle,cycle*1.17));
+    float age=t-cycle*6.7-start;
+    float duration=1.12+.94*Hash21(float2(cycle+31,8.52));
+    float pulse=smoothstep(0,.18,age)*(1-smoothstep(duration-.36,duration,age));
+    return pulse*(.91+.056*sin(37*t)+.034*sin(59.3*t));
+}
 float3 DuskPosition(float3 p,float2 surface,float t) {
     int m=int(surface.x+.5);
     if(m==6){
@@ -22,6 +32,11 @@ float3 DuskPosition(float3 p,float2 surface,float t) {
         p.x+=.028*sin(.57*t);
         p.z+=.034*sin(.91*t);
     } else if(m==7 || (m==19 && p.z>100) || m==20){
+        if(m==20){
+            float burn=DuskBurn(t);
+            float3 base=float3(-42.02222,27.73,122);
+            p=base+(p-base)*float3(.16+.84*burn,.11+1.53*burn,.16+.84*burn);
+        }
         p+=float3(1.86*sin(t*.097),.77*sin(t*.21),1.1*sin(t*.11));
     } else if(m==8 || m==9 || m==15 || m==17){
         float wind=sin(p.x*.72+p.z*1.35-t*1.7)+.4*sin(3.21*t+p.x*2.7);
@@ -198,7 +213,10 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float angle=atan2(n.z,n.x);
         float seam=abs(frac(angle*2.546479+.5)-.5);
         albedo=lerp(float3(.015,.083,.32),float3(.59,.66,.73),stripe)*(.52+.48*smoothstep(0,.052,seam));
-        emit=float3(117,36,3)*pow(saturate(i.uv.y),19)*(.84+.16*sin(8*t));
+        float burn=DuskBurn(t);
+        float skirt=pow(saturate(i.uv.y),11);
+        emit=float3(1,.27,.042)*(2.5*skirt+burn*(231*skirt+17*pow(saturate(i.uv.y),4)));
+        emit*=.60+.40*smoothstep(0,.06,seam);
     }else if(m==8 || m==9 || m==17 || m==23){
         float pick=Noise2D(p.xz*2.9);
         albedo=m==9?lerp(float3(.067,.132,.022),float3(.22,.269,.051),pick):
@@ -218,7 +236,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     }else if(m==15){
         albedo=k<.3?float3(.85,.136,.37):k<.57?float3(.36,.09,.49):float3(.87,.75,.64);
     }else if(m==16 || m==20){
-        return float3(1,.452,.122)*(m==16?1650:3200)*(.96+.04*sin(8.3*t+p.x));
+        if(m==20) return float3(1,.43,.075)*(18+8500*DuskBurn(t));
+        return float3(1,.452,.122)*1650*(.96+.04*sin(8.3*t+p.x));
     }else if(m==0)albedo=float3(.66,.026,.008);
     else if(m==18){albedo=float3(.31,.17,.047);rough=.24;}
 
@@ -240,6 +259,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         c+=albedo*float3(1,.418,.116)*lit;
         if(p.x>8 && p.z>13)c+=albedo*float3(13,26,2)*exp(-.55*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)));
     }
+    if(m==19 && p.z>100)c+=albedo*float3(42,14,2)*DuskBurn(t);
     if(m==7 || m==19 || m==20) return c+emit;
     return DuskFog(c,p,dist)+emit;
 }
