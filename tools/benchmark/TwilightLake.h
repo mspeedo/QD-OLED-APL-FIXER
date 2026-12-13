@@ -226,7 +226,17 @@ struct Mesh {
     // towards the gap where the sun sets. Each ridge has a real front slope.
     void mountains(){
         for(int layer=0;layer<3;layer++){
-            const int nx=510, nz=28;
+            const int nx=1220,nz=35;
+            // Each control point is a bearing in the original framing and
+            // the elevation of the silhouette there. Interpolate the ridge
+            // in 3D and displace the slopes below it with coherent erosion.
+            constexpr Vec3 heights[]={
+                {-1100,334,372},{-340,330,372},{0,337,361},{97,359,375},
+                {143,356,370},{225,379,381},{279,393,397},{313,390,400},
+                {368,379,406},{409,385,414},{450,390,421},{510,385,401},
+                {562,366,395},{613,356,388},{658,363,378},{718,346,375},
+                {792,359,364},{965,374,396},{1200,325,360},{1660,355,389},{2900,329,369}
+            };
             uint32_t base=uint32_t(verts.size());
             float depth=layer==0?83.f:layer==1?141.f:211.f;
             for(int j=0;j<=nz;j++){
@@ -235,15 +245,18 @@ struct Mesh {
                     float a=(float(i)/nx-.5f)*3.36f;
                     float z=depth-(1-u)*(layer==0?28.f:55.f);
                     float x=z*a;
-                    float valley=std::min(1.f,std::abs(a+.45f)*2.65f);
-                    float n=FbmCPU(x*.065f,z*.08f,6);
-                    float r=FbmCPU(x*.027f-13,z*.054f,5);
-                    float h=layer==0?.005f+.028f*valley:
-                            layer==1?.019f+.055f*valley:.035f+.084f*valley;
-                    h+=.0075f*std::sin(a*39+layer*7)*(.4f+.6f*valley);
-                    h+=(.060f*n+.055f*r-.055f)*(.24f+.76f*valley);
-                    h+=.009f*(Noise2DCPU(x*.78f,z*.45f)-.5f)*valley;
+                    float bearing=768.f+a*focal;
+                    int slot=1;
+                    while(slot<20 && heights[slot].x<bearing)++slot;
+                    auto lo=heights[slot-1],hi=heights[slot];
+                    float f=ClampF((bearing-lo.x)/(hi.x-lo.x),0,1);
+                    float ridge=layer==2?LerpF(lo.y,hi.y,f):LerpF(lo.z,hi.z,f);
+                    if(!layer)ridge=412+26*SmoothstepF(0,555,bearing)+3.6f*std::sin(.022f*bearing);
+                    float n=FbmCPU(x*.17f,z*.11f,5)-.49f;
+                    float fine=FbmCPU(x*.76f,z*.47f,4)-.46f;
+                    float h=(432.f-ridge+9*n+6*fine)/focal;
                     float y=-.35f+(2.55f+depth*h)*std::pow(u,.93f);
+                    y+=u*(1-u)*(1.85f*n+1.25f*fine);
                     vertex({x,y,z},{0,1,0},Mountain,layer*.5f);
                     if(i&&j){
                         uint32_t a0=base+(j-1)*(nx+1)+i-1,b0=a0+nx+1;
@@ -273,8 +286,8 @@ struct Mesh {
         tube(at(193,417,63),at(193,402,63),.54f,.012f,Roof,6);
         for(int i=0;i<4600;i++){
             float z=65+16*rand01(),x=(rand01()-.5f)*2.85f*z;
-            float y=(z-55)*.084f+.35f*Noise2DCPU(x*.7f,z);
-            float h=.37f+rand01()*1.14f;
+            float y=(z-55)*.071f+.30f*Noise2DCPU(x*.7f,z);
+            float h=.31f+rand01()*(.65f+.45f*Noise2DCPU(x*.17f,z*.08f));
             for(int j=0;j<3;j++){
                 float level=j*.24f;
                 tube({x,y+h*level-.25f,z},{x,y+h*(.59f+level),z},h*(.34f-.079f*j),.003f,DistantPine,5);

@@ -62,58 +62,6 @@ DuskVertex VSTwilight(TerrainVSIn v){
 #endif
     return o;
 }
-float3 DuskSky(float3 ray,float t){
-    float2 q=ray.xy/max(.01,ray.z);
-    float h=max(q.y,0);
-    float2 toSun=q-float2(-.45,.052);
-    float sunset=exp2(-dot(toSun*float2(3.2,12),toSun*float2(3.2,12)));
-    float3 c=lerp(float3(38,39,48),float3(8,12,22),smoothstep(.02,.42,h));
-    c+=float3(84,19,3)*sunset;
-    c+=float3(263,81,12)*exp2(-dot(toSun,toSun)*1620);
-    float2 moon=(q-float2(-.519,.343))/.016;
-    float d=length(moon);
-    float3 normal=float3(moon,sqrt(saturate(1-d*d)));
-    float phase=smoothstep(-.21,.23,dot(normal,float3(.91,.18,.4)));
-    float crater=.6+.61*Fbm4(moon*3.1)+.14*Noise2D(moon*23);
-    c+=float3(16,21,32)*exp2(-.23*d*d);
-    c=lerp(c,float3(213,236,300)*crater*(.11+.89*phase),1-smoothstep(.94,1.04,d));
-    float2 g=q*63;
-    float rnd=Hash21(floor(g));
-    float2 star=frac(g)-.18-.64*float2(Hash21(floor(g)+27),Hash21(floor(g)-39));
-    c+=float3(53,66,100)*step(.935,rnd)*exp2(-dot(star,star)*1250)*smoothstep(.16,.33,h);
-    // Evaluate staggered layers of drifting cloud noise. Warm light catches
-    // the lower rims. Modulate density at a second wind speed.
-    float2 p=float2(q.x*10.2,h*54)-float2(.021*t,.012*t);
-    p.y+=.32*Noise2D(p*.82);
-    float field=.71*Fbm4(p)+.23*Fbm4(p*4.35)+.06*Noise2D(p*23);
-    float cloud=smoothstep(.384,.575,field)*(1-smoothstep(.18,.37,h));
-    float warm=exp2(-dot(toSun*float2(2.5,9),toSun*float2(2.5,9)));
-    float rim=(1-smoothstep(.408,.552,field))*(.2+.8*warm);
-    float3 clouds=lerp(float3(31,22,25),float3(5,8,15),smoothstep(.03,.24,h));
-    clouds+=float3(110,31,9)*rim+float3(17,8,4)*warm;
-    c=lerp(c,clouds,cloud);
-    c+=float3(4400,2100,630)*(1-smoothstep(.005,.0064,length(toSun)));
-    return c;
-}
-
-float3 DuskSmoke(float3 ray,float3 bg,float t,float range){
-    float optical=0;
-    [unroll] for(int j=0;j<10;j++){
-        float z=17.25+.35*j;
-        float dist=(z-g_CamPos.z)/max(ray.z,.1);
-        float3 p=g_CamPos.xyz+ray*dist;
-        float h=max(p.y-5.77,0);
-        float2 axis=float2(7.14+.068*h+.063*h*h+.085*h*sin(h*2.1-.94*t),18.86+.06*h);
-        float radius=.16+.25*h;
-        float2 q=(p.xz-axis)/radius;
-        float2 a=float2(p.x*.84+p.z*.49,p.y-.54*t);
-        float n=Noise2D(a*3.1)+.46*Noise2D(a*6.75+t*.12)+.23*Noise2D(a*14.12);
-        optical+=exp2(-2.2*dot(q,q))*max(n-.34,0)*smoothstep(0,.15,h)*
-            (1-smoothstep(1.55,4.35,h))*saturate((range-dist)*3);
-    }
-    return lerp(bg,float3(1.2,1.65,2.7),1-exp(-1.38*optical));
-}
-
 float DuskShadow(float3 p,float3 n){
     float3 projected=mul(float4(p+n*.013+g_SunDir.xyz*.018,1),g_LightViewProjNear).xyz;
     float2 uv=projected.xy*float2(.5,-.5)+.5;
@@ -128,9 +76,8 @@ float DuskLamp(float3 p,float3 n,float3 source,float power){
     return power*(.09+.91*saturate(dot(n,d)*rsqrt(.0001+r)))/(.14+r+r*r*.23);
 }
 float3 DuskFog(float3 c,float3 p,float dist){
-    float fog=1-exp(-max(0,dist-30)*.0085);
-    float mist=(.48+.45*Noise2D(p.xz*.077+g_CamPos.w*.012))*exp2(-.5*abs(p.y-2.8));
-    return lerp(c,float3(10,14,22)+float3(24,28,34)*mist,fog);
+    float fog=1-exp(-max(0,dist-29)*.0063);
+    return lerp(c,float3(8.5,11,17),fog);
 }
 
 float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
@@ -146,12 +93,15 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     float3 emit=0;
     float2 st=abs(n.y)>.68 ? p.xz : float2(abs(n.z)>abs(n.x)?p.x:p.z,p.y);
     [branch] if(m==1){
-        float rock=Fbm4(p.xz*.28+p.y*.41);
-        float ridges=Noise2D(float2(p.x+p.z,p.y*4));
-        float haze=exp2(-abs(p.y-3.1)*.86)*Fbm4(float2(p.x*.144,p.z*.7+t*.036));
-        float3 ridgeColor=lerp(float3(3.1,4.4,6.6),float3(14,18,30),k);
-        ridgeColor*=.69+.45*rock+.17*ridges+.23*saturate(dot(n,float3(-.72,.35,-.3)));
-        return ridgeColor+float3(15,17,22)*haze;
+        float2 loc=float2(p.x+.21*p.z,p.y+.13*p.z);
+        float rock=Fbm4(loc*1.57);
+        float ridges=Noise2D(loc*float2(6.7,4.2));
+        float low=Noise2D(loc*.43);
+        float3 ridgeColor=lerp(float3(3.3,4.1,6.1),float3(8.9,11.4,18.8),k);
+        float shoulder=saturate(dot(n,float3(-.72,.35,-.3)));
+        float escarpment=smoothstep(.70,.89,rock+.13*ridges)*smoothstep(10,21,p.y);
+        return ridgeColor*(.71+.30*rock+.15*ridges+.14*shoulder+.21*low)
+            +float3(11,14,18)*escarpment;
     }else if(m==2){
         float3 turf=g_TexGrassAlbedo.SampleLevel(g_AnisoWrap,p.xz*.44,lod).rgb;
         albedo=lerp(float3(.049,.074,.016),float3(.13,.175,.038),Noise2D(p.xz*1.72))*(.44+2.7*turf.g);
@@ -169,7 +119,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float rings=sin(v*43+4.2*Noise2D(float2(board.x*2.7,v*4)));
         float pores=Noise2D(float2(board.x*7,v*34))-.5;
         float edge=smoothstep(0,.093,min(w,1-w));
-        albedo=m==6?float3(.47,.35,.22):m==21?float3(.34,.22,.115):float3(.287,.13,.051);
+        albedo=m==6?float3(.47,.35,.22):m==21?float3(.34,.22,.115):float3(.21,.125,.070);
         if(m==22)albedo=float3(.111,.045,.02);
         albedo*=(.73+.45*seed+.090*rings+.28*pores-.34*swirl)*(.49+.51*edge);
         float3 axis=abs(n.y)>.68?float3(1,0,0):float3(0,1,0);
@@ -183,8 +133,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float folds=.69+.31*Noise2D(room*float2(28,1.1));
         float shelf=smoothstep(.025,.079,abs(frac(room.y*2.9)-.5));
         float glass=pow(1-saturate(dot(n,V)),5);
-        emit=float3(1,.38,.087)*(21+510*glow*glow*folds*(.22+.78*shelf))*(1-.66*glass);
-        if(p.z>50)emit=float3(1,.49,.21)*(235+321*glow);
+        emit=float3(1,.416,.123)*(11+485*glow*glow*folds*(.11+.89*shelf))*(1-.66*glass);
+        if(p.z>50)emit=float3(1,.49,.21)*(96+286*glow);
         albedo=float3(.026,.039,.061);rough=.15;
     }else if(m==5 || m==12 || m==13){
         float2 uv=st*.58;
@@ -214,10 +164,10 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float stripe=1-smoothstep(.031,.041,abs(i.uv.y-.36));
         float angle=atan2(n.z,n.x);
         float seam=abs(frac(angle*2.546479+.5)-.5);
-        albedo=lerp(float3(.015,.083,.32),float3(.59,.66,.73),stripe)*(.52+.48*smoothstep(0,.052,seam));
+        albedo=lerp(float3(.037,.070,.145),float3(.29,.30,.34),stripe)*(.52+.48*smoothstep(0,.052,seam));
         float burn=DuskBurn(t);
-        float skirt=pow(saturate(i.uv.y),11);
-        emit=float3(1,.27,.042)*(2.5*skirt+burn*(231*skirt+17*pow(saturate(i.uv.y),4)));
+        float skirt=pow(saturate(i.uv.y),24);
+        emit=float3(1,.27,.042)*(1.6*skirt+burn*(69*skirt+4*pow(saturate(i.uv.y),8)));
         emit*=.60+.40*smoothstep(0,.06,seam);
     }else if(m==8 || m==9 || m==17 || m==23){
         float pick=Noise2D(p.xz*2.9);
@@ -239,7 +189,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         albedo=k<.3?float3(.55,.17,.29):k<.57?float3(.34,.18,.47):float3(.79,.76,.7);
     }else if(m==16 || m==20){
         if(m==20) return float3(1,.43,.075)*(18+8500*DuskBurn(t));
-        return float3(1,.452,.122)*1650*(.96+.04*sin(8.3*t+p.x));
+        return float3(1,.49,.17)*(p.z>50?580:1520)*(.96+.04*sin(8.3*t+p.x));
     }else if(m==0)albedo=float3(.66,.026,.008);
     else if(m==18){albedo=float3(.31,.17,.047);rough=.24;}
 
@@ -249,7 +199,11 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     bool leaf=(m==8 || m==9 || m==15 || m==17);
     if(leaf)diffuse+=.54*saturate(-dot(n,L));
     float3 ambient=lerp(float3(9,8,8),float3(27,33,45),saturate(n.y*.52+.48));
-    if(m==7)ambient*=2.6;
+    if(m==7){
+        float edge=pow(1-saturate(dot(V,n)),3);
+        ambient*=1.24+.28*Noise2D(i.uv*float2(40,18));
+        emit+=float3(32,16,6)*edge*saturate(-n.x);
+    }
     if(m==23)ambient*=.57;
     if(m==3 || m==2 || m==8 || m==9 || m==14 || m==17)
         albedo=lerp(albedo,dot(albedo,float3(.26,.68,.06)).xxx,.24);
@@ -262,8 +216,17 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
                  +DuskLamp(p,n,float3(-5.34,1.1,15.55),51)
                  +DuskLamp(p,n,float3(-2.17,1.08,15.55),53)
                  +DuskLamp(p,n,float3(-.805,2.17,16.05),77);
-        c+=albedo*float3(1,.54,.24)*lit;
-        if(p.x>8 && p.z>13)c+=albedo*float3(13,26,2)*exp(-.55*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)));
+        lit+=DuskLamp(p,n,float3(4.05,2.14,17.33),114)
+            +DuskLamp(p,n,float3(6.17,2.8,18.3),92);
+        c+=albedo*float3(1,.62,.34)*lit;
+        // Low grazing orange rim and blue skylight on the nearer bank.
+        float rim=pow(1-saturate(dot(n,V)),3);
+        float graze=saturate(dot(n,normalize(float3(-.76,.29,.45))));
+        if(m==5 || m==14 || m==8 || m==9 || m==15)
+            c+=float3(1,.67,.34)*(.14+.86*sh)*graze*(3.9+46*rim)*(.26+.74*Noise2D(st*83));
+        if(m==6)c+=float3(12,10,7)*smoothstep(.06,.29,p.y);
+        if(m==5)c+=albedo*(9+14*graze);
+        if(p.x>8 && p.z>13)c+=albedo*float3(64,85,6)*exp(-.43*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)));
     }
     if(m==19 && p.z>100)c+=albedo*float3(42,14,2)*DuskBurn(t);
     if(m==7 || m==19 || m==20) return c+emit;
@@ -271,13 +234,25 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
 }
 )HLSL";
 static const char* kTwilightWaterHlsl = R"HLSL(
+// A rough lobe for sub-pixel light sources. The planar target supplies
+// the actual mirror image. Use the same tilted facets for its warm tails.
+float DuskLobe(float3 ray,float3 source,float width,float spread){
+    float3 virtualLight=source*float3(1,-1,1)-g_CamPos.xyz;
+    float inv=rsqrt(max(.01,dot(virtualLight.xz,virtualLight.xz)));
+    float2 delta=float2(ray.x*virtualLight.z-ray.z*virtualLight.x,-virtualLight.y)*inv;
+    delta.y-=ray.y;
+    delta/=float2(width,spread);
+    return exp2(-dot(delta,delta));
+}
 float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float t=g_CamPos.w;
     float3 N=LakeNormal(p.xz,t,dist,V,.74*g_ScreenParams.w);
-    N.xz*=float2(.38,.57);
-    float2 q=p.xz*float2(2.9,7.4);
+    N.xz*=float2(.29,.40);
+    float2 swell=LakeRippleSlope(p.xz*float2(.54,1.92)-float2(.29,.58)*t);
+    N.xz+=swell*float2(.0018,.0032)/(1+.28*dot(footprint,footprint));
+    float2 q=p.xz*float2(1.63,5.25);
     float2 r=LakeRippleSlope(q-float2(t*.96,t*.54));
-    N=normalize(N+float3(r.x*.004,0,r.y*.009)/(1+dot(footprint,footprint)));
+    N=normalize(N+float3(r.x*.0021,0,r.y*.0029)/(1+dot(footprint,footprint)));
     float3 R=LakeReflection(-V,N);
     // Look up the mirrored camera along the reflected ray. At grazing
     // incidence, attenuate the offset if it would pass the frame boundary.
@@ -289,7 +264,7 @@ float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float2 limit=lerp(centerUV,1-centerUV,step(0,offset));
     float2 bound=limit/max(abs(offset),.0001);
     uv=centerUV+offset*saturate(min(bound.x,bound.y)*.96);
-    float2 blur=float2(.85,1.26)*g_ScreenParams.zw;
+    float2 blur=float2(1.74,2.1)*g_ScreenParams.zw;
     float3 reflection=g_TexWaterRtRefl.SampleLevel(g_LinearClamp,uv,0).rgb*.42;
     reflection+=g_TexWaterRtRefl.SampleLevel(g_LinearClamp,uv+blur,0).rgb*.145;
     reflection+=g_TexWaterRtRefl.SampleLevel(g_LinearClamp,uv-blur,0).rgb*.145;
@@ -298,15 +273,23 @@ float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float fresnel=.025+.975*pow(1-saturate(dot(V,N)),5);
     float3 bed=g_TexRockAlbedo.SampleLevel(g_AnisoWrap,p.xz*.78+N.xz*.17,1).rgb;
     float3 deep=float3(.94,2.52,4.14)+bed*float3(15,13,9)*(1-smoothstep(5,9,p.z));
-    float3 c=lerp(deep,reflection,.21+.55*fresnel);
+    float3 c=lerp(deep,min(reflection,490),.28+.47*fresnel);
+    c+=float3(1.8,2.1,2.9)*(.74+.26*saturate(N.z*27+.5));
     c+=float3(1.7,2.1,2.7)*smoothstep(10,28,p.z);
-    float3 L=normalize(float3(-.45,.052,1));
-    float2 sun=float2(R.x*L.z-R.z*L.x,R.y-L.y)*float2(49,10.3);
-    // A broad scattered reflection and a narrow highlight, with smooth
-    // horizon attenuation. The mirrored pass already occludes the disk.
-    float visibility=.62+.38*saturate(dot(reflection,float3(.02,.04,.01)));
+    float3 L=normalize(float3(duskWest,1));
+    float azimuth=R.x*L.z-R.z*L.x;
+    float2 sun=float2(azimuth*40,(R.y-L.y)*6.3);
+    float flash=smoothstep(-.012,.024,N.z+.25*N.x);
     float glint=exp2(-dot(sun,sun));
-    c+=float3(142,66,23)*glint*visibility*(.51+.49*saturate(.55+N.z*19));
+    c+=float3(102,51,26)*glint*(.21+1.52*flash);
+    float pier=DuskLobe(R,float3(-5.34,1.10,15.6),.013,.09)
+              +DuskLobe(R,float3(-2.17,1.07,15.6),.013,.09)
+              +DuskLobe(R,float3(-.805,2.17,16.1),.012,.10);
+    float cabin=DuskLobe(R,float3(3.54,2.89,19.5),.016,.115)
+               +DuskLobe(R,float3(5.78,2.81,21.8),.025,.11)
+               +DuskLobe(R,float3(6.91,2.69,21.8),.033,.11);
+    c+=float3(1,.52,.21)*(.14+1.32*flash)*
+        (pier*185*(1-smoothstep(14,16,p.z))+cabin*121*(1-smoothstep(15,19,p.z)));
     float2 dock=abs(p.xz-float2(-2.77,17.05))-float2(2.94,1.16);
     float2 boat=(p.xz-float2(-1.14,14.85))/float2(1.12,.81);
     c*=1-.76*exp2(-2.3*length(max(dock,0)));
@@ -318,7 +301,7 @@ BENCH_SKYWATER_TYPE PSTwilight(DuskVertex i) BENCH_SKYWATER_SEMANTIC {
     float dist=length(delta);
     float3 ray=delta/max(.01,dist);
     float3 dx=ddx(i.world),dy=ddy(i.world);
-    float2 fp=max(abs(dx.xz),abs(dy.xz))*float2(2.9,7.4);
+    float2 fp=max(abs(dx.xz),abs(dy.xz))*float2(1.63,5.25);
     float3 faceN=normalize(cross(dx,dy)+float3(0,1e-10,0));
     float lod=clamp(log2(max(.001,490*max(length(dx),length(dy)))),0,7);
     int m=int(i.surface.x+.5);
@@ -327,6 +310,8 @@ BENCH_SKYWATER_TYPE PSTwilight(DuskVertex i) BENCH_SKYWATER_SEMANTIC {
     else {
         [branch] if(m==11) nits=DuskSky(ray,g_CamPos.w);
         else nits=DuskSurface(i,-ray,dist,faceN,lod);
+        [branch] if(i.world.z>72 && ray.y<.14)
+            nits=ValleyAir(nits,i.world,ray,g_CamPos.w);
         float3 atChimney=g_CamPos.xyz+ray*((18.86-g_CamPos.z)/max(.1,ray.z));
         [branch] if(dist>17 && atChimney.x>5.1 && atChimney.x<10.5 && atChimney.y>5.65)
             nits=DuskSmoke(ray,nits,g_CamPos.w,dist);

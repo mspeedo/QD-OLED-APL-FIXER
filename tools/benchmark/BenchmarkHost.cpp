@@ -3147,6 +3147,7 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
     return srv;
 }
 
+#include "TwilightAir.h"
 #include "TwilightShaders.h"
 #ifndef BENCH_NATIVE_D3D12
 #include "TwilightPreview.h"
@@ -5270,6 +5271,7 @@ static int RunBenchmark(int argc, char **argv)
         if(cfg.rtMode) std::printf("[Twilight] Using the dusk raster renderer with planar reflections.\n");
         cfg.rtMode=0;
         cfg.enableAo=false;
+        sceneHLSL+=kTwilightAirHlsl;
         sceneHLSL+=kTwilightHlsl;
         sceneHLSL+=kTwilightWaterHlsl;
     }
@@ -6597,7 +6599,7 @@ static int RunBenchmark(int argc, char **argv)
             fogCol  = { 145.0f, 85.0f, 54.0f };
         }
 
-        if(cfg.twilight) sunDir=Normalize({-.45f,.13f,1});
+        if(cfg.twilight) sunDir=Normalize({-.45f,.055f,1});
         if(cfg.twilightPreview)animTimeSec=1.0; // First sustained burn
         const float zn = 0.35f, zf = 280.0f;
         Vec3 eye, lookAt;
