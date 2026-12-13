@@ -40,6 +40,7 @@ using Microsoft::WRL::ComPtr;
 #include "AlpineMaterials.h"
 #define INSPECTION_ZOOM_HOST
 #include "InspectionZoom.h"
+#include "BenchmarkOptions.h"
 #include "HdrImageReplay.h"
 
 #ifdef BENCH_NATIVE_D3D12
@@ -4777,9 +4778,9 @@ static HostConfig ParseArgs(int argc, char **argv)
     HostConfig cfg;
     for (int i = 1; i < argc; ++i)
     {
-        if (std::strcmp(argv[i], "--bench") == 0) cfg.benchMode = true;
-        else if (std::strcmp(argv[i], "--reference-test") == 0) cfg.referenceTest = true;
-        else if (std::strcmp(argv[i], "--ssaa-samples") == 0)
+        if (std::strcmp(argv[i], bench_options::bench.name) == 0) cfg.benchMode = true;
+        else if (std::strcmp(argv[i], bench_options::reference_test.name) == 0) cfg.referenceTest = true;
+        else if (std::strcmp(argv[i], bench_options::ssaa_samples.name) == 0)
         {
             const char *value=(i+1<argc)?argv[++i]:"";
             if (std::strcmp(value,"16")==0) cfg.ssaaSamples=16;
@@ -4787,38 +4788,38 @@ static HostConfig ParseArgs(int argc, char **argv)
             else if (std::strcmp(value,"256")==0) cfg.ssaaSamples=256;
             else { std::fprintf(stderr,"--ssaa-samples must be 16, 64 or 256.\n"); std::exit(EXIT_FAILURE); }
         }
-        else if (std::strcmp(argv[i], "--dlss") == 0) {
+        else if (std::strcmp(argv[i], bench_options::dlss.name) == 0) {
             if(i+1>=argc)throw std::runtime_error("--dlss requires off/dlaa/quality/balanced/performance/ultraperformance");
             cfg.dlss=argv[++i];
             if(cfg.dlss!="off"&&cfg.dlss!="dlaa"&&cfg.dlss!="quality"&&cfg.dlss!="balanced"&&cfg.dlss!="performance"&&cfg.dlss!="ultraperformance")throw std::runtime_error("Invalid DLSS mode");
         }
-        else if (std::strcmp(argv[i], "--mfg-unlocker") == 0) cfg.mfgUnlocker=true;
-        else if (std::strcmp(argv[i], "--framegen") == 0) {
+        else if (std::strcmp(argv[i], bench_options::mfg_unlocker.name) == 0) cfg.mfgUnlocker=true;
+        else if (std::strcmp(argv[i], bench_options::framegen.name) == 0) {
             if(i+1>=argc)throw std::runtime_error("--framegen requires 1 (off), 2, 3, 4, 5 or 6");
             std::string n=argv[++i];if(n.size()!=1||n[0]<'1'||n[0]>'6')throw std::runtime_error("Invalid FG multiplier");
             cfg.framegen=uint32_t(n[0]-'0');
         }
-        else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc)     cfg.mode = argv[++i];
-        else if (std::strcmp(argv[i], "--camera") == 0 && i + 1 < argc)   cfg.camera = argv[++i];
-        else if (std::strcmp(argv[i], "--lighting") == 0 && i + 1 < argc) cfg.lighting = argv[++i];
+        else if (std::strcmp(argv[i], bench_options::mode.name) == 0 && i + 1 < argc)     cfg.mode = argv[++i];
+        else if (std::strcmp(argv[i], bench_options::camera.name) == 0 && i + 1 < argc)   cfg.camera = argv[++i];
+        else if (std::strcmp(argv[i], bench_options::lighting.name) == 0 && i + 1 < argc) cfg.lighting = argv[++i];
         // Consume old quality arguments for script compatibility; always render high.
-        else if (std::strcmp(argv[i], "--quality") == 0 && i + 1 < argc) ++i;
-        else if (std::strcmp(argv[i], "--no-balloons") == 0) cfg.enableBalloons = false;
-        else if (std::strcmp(argv[i], "--artifact-stress") == 0) cfg.enableArtifactStress = true;
-        else if (std::strcmp(argv[i], "--no-artifact-stress") == 0) cfg.enableArtifactStress = false;
-        else if (std::strcmp(argv[i], "--raw-artifact-stress") == 0) cfg.stableArtifactStress = false;
-        else if (std::strcmp(argv[i], "--stable-artifact-stress") == 0) cfg.stableArtifactStress = true;
-        else if (std::strcmp(argv[i], "--legacy-cloud-motion") == 0) cfg.legacyCloudMotion = true;
+        else if (std::strcmp(argv[i], bench_options::quality.name) == 0 && i + 1 < argc) ++i;
+        else if (std::strcmp(argv[i], bench_options::no_balloons.name) == 0) cfg.enableBalloons = false;
+        else if (std::strcmp(argv[i], bench_options::artifact_stress.name) == 0) cfg.enableArtifactStress = true;
+        else if (std::strcmp(argv[i], bench_options::no_artifact_stress.name) == 0) cfg.enableArtifactStress = false;
+        else if (std::strcmp(argv[i], bench_options::raw_artifact_stress.name) == 0) cfg.stableArtifactStress = false;
+        else if (std::strcmp(argv[i], bench_options::stable_artifact_stress.name) == 0) cfg.stableArtifactStress = true;
+        else if (std::strcmp(argv[i], bench_options::legacy_cloud_motion.name) == 0) cfg.legacyCloudMotion = true;
         // The combined sky pass is permanent. Accept old flags for compatibility.
-        else if (std::strcmp(argv[i], "--legacy-sky-pass") == 0 ||
-                 std::strcmp(argv[i], "--split-sky-pass") == 0) {}
-        else if (std::strcmp(argv[i], "--legacy-cloud-shader") == 0) cfg.legacyCloudShader = true;
-        else if (std::strcmp(argv[i], "--capture-native-frame") == 0) cfg.captureNativeFrame = true;
-        else if (std::strcmp(argv[i], "--no-taa") == 0)                   cfg.enableTaa = false;
-        else if (std::strcmp(argv[i], "--no-bloom") == 0)                 cfg.enableBloom = false;
-        else if (std::strcmp(argv[i], "--no-ao") == 0)                    cfg.enableAo = false;
-        else if (std::strcmp(argv[i], "--flush-l2") == 0)                 cfg.flushL2 = true;
-        else if (std::strcmp(argv[i], "--rt") == 0 || std::strcmp(argv[i], "--rt-mode") == 0)
+        else if (std::strcmp(argv[i], bench_options::legacy_sky_pass.name) == 0 ||
+                 std::strcmp(argv[i], bench_options::split_sky_pass.name) == 0) {}
+        else if (std::strcmp(argv[i], bench_options::legacy_cloud_shader.name) == 0) cfg.legacyCloudShader = true;
+        else if (std::strcmp(argv[i], bench_options::capture_native_frame.name) == 0) cfg.captureNativeFrame = true;
+        else if (std::strcmp(argv[i], bench_options::no_taa.name) == 0)                   cfg.enableTaa = false;
+        else if (std::strcmp(argv[i], bench_options::no_bloom.name) == 0)                 cfg.enableBloom = false;
+        else if (std::strcmp(argv[i], bench_options::no_ao.name) == 0)                    cfg.enableAo = false;
+        else if (std::strcmp(argv[i], bench_options::flush_l2.name) == 0)                 cfg.flushL2 = true;
+        else if (std::strcmp(argv[i], bench_options::rt.name) == 0 || std::strcmp(argv[i], bench_options::rt_mode.name) == 0)
         {
             if (i + 1 < argc && argv[i + 1][0] != '-')
             {
@@ -4833,21 +4834,21 @@ static HostConfig ParseArgs(int argc, char **argv)
                 cfg.rtMode = 2; // default --rt -> high
             }
         }
-        else if (std::strcmp(argv[i], "--freeze-animation") == 0) cfg.freezeAnimation = true;
-        else if (std::strcmp(argv[i], "--fixed-scene-step") == 0) cfg.fixedSceneStep = true;
-        else if (std::strcmp(argv[i], "--reshade-native") == 0) cfg.nativeReShade = true;
-        else if (std::strcmp(argv[i], "--fullscreen") == 0) cfg.fullscreen = true;
-        else if (std::strcmp(argv[i], "--windowed") == 0) cfg.fullscreen = false;
-        else if (std::strcmp(argv[i], "--freeze-jitter") == 0) cfg.enableTaa = false; // legacy alias
-        else if (std::strcmp(argv[i], "--patterns") == 0) cfg.patterns = true;
-        else if (std::strcmp(argv[i], "--hdr-stats") == 0) cfg.hdrStats = true;
-        else if (std::strcmp(argv[i], "--gpu-profile") == 0) cfg.gpuProfile = true;
-        else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
-        else if (std::strcmp(argv[i], "--height") == 0 && i + 1 < argc)   cfg.height = std::atoi(argv[++i]);
-        else if (std::strcmp(argv[i], "--done-file") == 0 && i + 1 < argc) cfg.doneFile = argv[++i];
-        else if (std::strcmp(argv[i], "--timeout") == 0 && i + 1 < argc)  cfg.timeoutSec = std::atoi(argv[++i]);
-        else if (std::strcmp(argv[i], "--fps") == 0 && i + 1 < argc)      cfg.fpsLimit = std::max(0, std::atoi(argv[++i]));
-        else if (std::strcmp(argv[i], "--peak-nits") == 0)
+        else if (std::strcmp(argv[i], bench_options::freeze_animation.name) == 0) cfg.freezeAnimation = true;
+        else if (std::strcmp(argv[i], bench_options::fixed_scene_step.name) == 0) cfg.fixedSceneStep = true;
+        else if (std::strcmp(argv[i], bench_options::reshade_native.name) == 0) cfg.nativeReShade = true;
+        else if (std::strcmp(argv[i], bench_options::fullscreen.name) == 0) cfg.fullscreen = true;
+        else if (std::strcmp(argv[i], bench_options::windowed.name) == 0) cfg.fullscreen = false;
+        else if (std::strcmp(argv[i], bench_options::freeze_jitter.name) == 0) cfg.enableTaa = false; // legacy alias
+        else if (std::strcmp(argv[i], bench_options::patterns.name) == 0) cfg.patterns = true;
+        else if (std::strcmp(argv[i], bench_options::hdr_stats.name) == 0) cfg.hdrStats = true;
+        else if (std::strcmp(argv[i], bench_options::gpu_profile.name) == 0) cfg.gpuProfile = true;
+        else if (std::strcmp(argv[i], bench_options::width.name) == 0 && i + 1 < argc)    cfg.width = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], bench_options::height.name) == 0 && i + 1 < argc)   cfg.height = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], bench_options::done_file.name) == 0 && i + 1 < argc) cfg.doneFile = argv[++i];
+        else if (std::strcmp(argv[i], bench_options::timeout.name) == 0 && i + 1 < argc)  cfg.timeoutSec = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], bench_options::fps.name) == 0 && i + 1 < argc)      cfg.fpsLimit = std::max(0, std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], bench_options::peak_nits.name) == 0)
         {
             char *end = nullptr;
             const char *value = (i + 1 < argc) ? argv[++i] : "";
@@ -5098,7 +5099,7 @@ static void FormatHDRStats(const D3D11_MAPPED_SUBRESOURCE &map,UINT width,UINT h
 static int RunBenchmark(int argc, char **argv)
 {
     EnableNativeDpiAwareness();
-    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-zoom")==0)return inspection_zoom::SelfTest();
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i], bench_options::check_zoom.name)==0)return inspection_zoom::SelfTest();
     // Image replay bypasses the entire scene renderer and its post-processing.
     int replayResult=0;
 #ifndef BENCH_NATIVE_D3D12
@@ -5106,10 +5107,10 @@ static int RunBenchmark(int argc, char **argv)
 #else
     for(int i=1;i<argc;++i) {
 #ifdef BENCH_DXR
-        if(std::strcmp(argv[i],"--check-rt-filter")==0)return bench12::TestRtFilter();
+        if(std::strcmp(argv[i], bench_options::check_rt_filter.name)==0)return bench12::TestRtFilter();
 #endif
-        if(std::strcmp(argv[i],"--check-native12")==0)return bench12::SelfTest();
-        if(std::strcmp(argv[i],"--image")==0||std::strcmp(argv[i],"--image-folder")==0||std::strcmp(argv[i],"--check-replay")==0){
+        if(std::strcmp(argv[i], bench_options::check_native12.name)==0)return bench12::SelfTest();
+        if(std::strcmp(argv[i], bench_options::image.name)==0||std::strcmp(argv[i], bench_options::image_folder.name)==0||std::strcmp(argv[i], bench_options::check_replay.name)==0){
             std::fprintf(stderr,"Native D3D12 scene preview: image replay remains available in BenchmarkHost11.exe.\n");return 70;
         }
     }
@@ -5118,10 +5119,10 @@ static int RunBenchmark(int argc, char **argv)
 
     std::string sceneHLSL = std::string(g_SceneHLSL_Part1) + g_CloudParamsHLSL + g_CloudHLSL + kLakeHlsl + kAlpineLighting + g_AlpineMaterials + g_SceneHLSL_Part2 + g_TerrainHLSL + g_SceneHLSL_Part2b + g_SceneHLSL_Part3 + g_BalloonHLSL + g_LakeSunHLSL + g_SkyWaterHLSL + g_SceneHLSL_Flowers;
     std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + g_PostHLSL_Part2;
-    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i], bench_options::check_motion_shaders.name)==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
 #ifdef BENCH_NATIVE_D3D12
-    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-firefly-pipeline")==0){
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i], bench_options::check_firefly_pipeline.name)==0){
         ComPtr<ID3DBlob> vb,pb;
         if(!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFireflyPresent","vs_5_0",vb) ||
            !CompileShader(postHLSL.c_str(),"Post.hlsl","PSFireflyPresent","ps_5_0",pb))return 99;
@@ -5157,7 +5158,7 @@ static int RunBenchmark(int argc, char **argv)
 
     for (int i = 1; i < argc; ++i)
     {
-        if (std::strcmp(argv[i], "--check-shaders") == 0 || std::strcmp(argv[i],"--check-motion-shaders")==0)
+        if (std::strcmp(argv[i], bench_options::check_shaders.name) == 0 || std::strcmp(argv[i], bench_options::check_motion_shaders.name)==0)
         {
             struct Entry { const char *src; const char *name; const char *fn; const char *prof; };
             const Entry entries[] = {
@@ -5220,8 +5221,8 @@ static int RunBenchmark(int argc, char **argv)
     bool checkMotionPipelines=false, debugD3D12=false;
 #ifdef BENCH_NATIVE_D3D12
     for(int i=1;i<argc;++i){
-        if(std::strcmp(argv[i],"--check-motion-pipelines")==0)checkMotionPipelines=true;
-        if(std::strcmp(argv[i],"--debug-d3d12")==0)debugD3D12=true;
+        if(std::strcmp(argv[i], bench_options::check_motion_pipelines.name)==0)checkMotionPipelines=true;
+        if(std::strcmp(argv[i], bench_options::debug_d3d12.name)==0)debugD3D12=true;
     }
     if(checkMotionPipelines)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     if(checkMotionPipelines||debugD3D12){
@@ -7433,6 +7434,7 @@ static int RunBenchmark(int argc, char **argv)
 }
 
 int main(int argc,char** argv){
+    if(argc==2 && std::strcmp(argv[1],bench_options::capabilities.name)==0){bench_options::PrintCapabilities();return 0;}
     try{return RunBenchmark(argc,argv);}
     catch(const std::exception& e){std::fprintf(stderr,"BenchmarkHost: %s\n",e.what());return 1;}
 }

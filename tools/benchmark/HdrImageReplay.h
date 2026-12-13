@@ -372,23 +372,23 @@ static bool TryRunHdrReplay(int& code) {
     using namespace hdr_replay;
     int argc=0; LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
     if(!argv)return false;
-    if(argc==2 && std::wcscmp(argv[1],L"--check-replay")==0) {
+    if(argc==2 && std::wcscmp(argv[1],bench_options::check_replay.wide)==0) {
         LocalFree(argv);code=checkReplayTextures();return true;
     }
     fs::path path;bool requestedReplay=false,automated=false,invalid=false;
     int mode=0,fps=120,timeout=0;std::string done="bench_done.flag";
     for(int i=1;i<argc;++i) {
         std::wstring a=argv[i];
-        if(a==L"--image"||a==L"--image-folder") {
+        if(a==bench_options::image.wide||a==bench_options::image_folder.wide) {
             requestedReplay=true;if(i+1<argc)path=argv[++i];else invalid=true;
         } else if(i==1&&supported(fs::path(a))) {requestedReplay=true;path=a;}
-        else if(a==L"--bench")automated=true;
-        else if(a==L"--reference-test")invalid=true;
-        else if(a==L"--mode"&&i+1<argc) {
+        else if(a==bench_options::bench.wide)automated=true;
+        else if(a==bench_options::reference_test.wide)invalid=true;
+        else if(a==bench_options::mode.wide&&i+1<argc) {
             std::wstring m=argv[++i];if(m==L"scrgb")mode=1;else if(m==L"pq")mode=2;else invalid=true;
-        } else if(a==L"--fps"&&i+1<argc)fps=std::max(0,_wtoi(argv[++i]));
-        else if(a==L"--timeout"&&i+1<argc)timeout=std::max(0,_wtoi(argv[++i]));
-        else if(a==L"--done-file"&&i+1<argc) {
+        } else if(a==bench_options::fps.wide&&i+1<argc)fps=std::max(0,_wtoi(argv[++i]));
+        else if(a==bench_options::timeout.wide&&i+1<argc)timeout=std::max(0,_wtoi(argv[++i]));
+        else if(a==bench_options::done_file.wide&&i+1<argc) {
             try {done=fs::path(argv[++i]).string();}catch(...){invalid=true;}
         }
     }
