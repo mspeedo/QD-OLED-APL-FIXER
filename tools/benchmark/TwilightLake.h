@@ -16,7 +16,8 @@ inline void camera(int mode, float t, Vec3& eye, Vec3& target) {
 }
 
 enum Surface { Ring, Mountain, Bank, Wood, Glass, Stone, Boat, Balloon, Leaves, Grass,
-    Lake, Sky, Roof, Masonry, Bark, Petals, Lamp, Needles, Metal, Basket, Flame, Planks, Door, DistantPine };
+    Lake, Sky, Roof, Masonry, Bark, Petals, Lamp, Needles, Metal, Basket, Flame, Planks, Door, DistantPine,
+    VillageWall, VillageRoof, VillageLight, Canopy };
 struct Mesh {
     std::vector<TerrainVertex>& verts;
     std::vector<uint32_t>& ids;
@@ -271,76 +272,222 @@ struct Mesh {
         block(389,214,405,225,121,1,-1,123,Basket);
         oval(396,201,122,4,5,.25f,Flame);
     }
-    // Three overlapping, displaced mountain ranges. The skyline descends
-    // towards the gap where the sun sets. Each ridge has a real front slope.
+    // The village, trees and ground all sample the same triangulated slope.
+    struct Range {
+        int nx,nz;
+        float start,end;
+        uint32_t first;
+    };
+    float ground(const Range& r,float x,float z) const {
+        float col=ClampF((x/z+1.32f)*r.nx/2.64f,0.f,r.nx-.001f);
+        float row=ClampF((z-r.start)*r.nz/(r.end-r.start),0.f,r.nz-.001f);
+        int i=int(col),j=int(row);
+        uint32_t a=r.first+j*(r.nx+1)+i,b=a+r.nx+1;
+        float v=row-j,u=col-i;
+        // Correct for the widening grid cells as z increases.
+        float nextZ=r.start+(j+1)*(r.end-r.start)/r.nz;
+        float split=v*nextZ/z;
+        auto y=[&](uint32_t k){return verts[k].pos[1];};
+        if(u<=split) return (1-v)*y(a)+v*LerpF(y(b),y(b+1),u/std::max(split,.00001f));
+        return v*y(b+1)+(1-v)*LerpF(y(a),y(a+1),(u-split)/(1-split));
+    }
+    struct Lot { float x,z,r; };
+    static bool occupied(const std::vector<Lot>& lots,float x,float z,float radius){
+        for(const auto& l:lots){
+            float dx=x-l.x,dz=z-l.z;
+            if(dx*dx+dz*dz<(l.r+radius)*(l.r+radius))return true;
+        }
+        return false;
+    }
+    void chalet(Vec3 p,float yaw,float w,float d,float h,bool chapel=false){
+        Vec3 right={std::cos(yaw),0,std::sin(yaw)},back={-right.z,0,right.x};
+        auto pt=[&](float x,float y,float z){return p+right*x+Vec3{0,y,0}+back*z;};
+        float peak=h+(chapel?.39f:w*(.56f+.42f*rand01()));
+        float plaster=chapel?1.8f:.53f+.84f*rand01();
+        float tiles=rand01();
+        for(float s:{-1.f,1.f}){
+            float e=s*w,g=s*d;
+            quad(pt(-w,-.32f,g),pt(w,-.32f,g),pt(w,h,g),pt(-w,h,g),VillageWall,plaster);
+            quad(pt(e,-.32f,-d),pt(e,-.32f,d),pt(e,h,d),pt(e,h,-d),VillageWall,plaster*.81f);
+            quad(pt(-w,h,g),pt(w,h,g),pt(0,peak,g),pt(0,peak,g),VillageWall,plaster*.76f);
+            float edge=e*1.19f;
+            quad(pt(edge,h-.04f,-d-.09f),pt(edge,h-.04f,d+.09f),
+                 pt(0,peak+.03f,d+.09f),pt(0,peak+.03f,-d-.09f),VillageRoof,tiles);
+            if(s<0)tube(pt(-w,h,g-.014f),pt(w,h,g-.014f),.018f,.018f,Wood,4);
+        }
+        // Regular sills on each storey, but with independent room occupancy.
+        int floors=h>.58f?2:1;
+        float glow=chapel?1.64f:.49f+1.06f*rand01();
+        for(int j=0;j<floors;j++){
+            float y=h*(j+.53f)/floors,r=.051f+.013f*rand01();
+            for(float s:{-1.f,1.f}){
+                float x=w*.53f*s;
+                if(rand01()<.68f || chapel)
+                    quad(pt(x-r,y-.068f,-d-.012f),pt(x+r,y-.068f,-d-.012f),
+                         pt(x+r,y+.066f,-d-.012f),pt(x-r,y+.066f,-d-.012f),VillageLight,glow);
+                float side=p.x<0?w+.016f:-w-.016f;
+                if(rand01()<.46f || chapel)
+                    quad(pt(side,y-.06f,d*s*.49f-r),pt(side,y-.06f,d*s*.49f+r),
+                         pt(side,y+.06f,d*s*.49f+r),pt(side,y+.06f,d*s*.49f-r),VillageLight,.7f*glow);
+            }
+        }
+        if(!chapel){
+            if(rand01()<.67f)tube(pt(-w*.54f,h,0),pt(-w*.54f,peak+.12f,0),.064f,.061f,Masonry,4);
+            if(rand01()<.38f)quad(pt(-.045f,h+.01f,-d-.01f),pt(.045f,h+.01f,-d-.01f),
+                pt(.045f,h+.105f,-d-.01f),pt(-.045f,h+.105f,-d-.01f),VillageLight,.58f*glow);
+            return;
+        }
+        // Belfry on the lake side, with a projecting cornice and slate spire.
+        Vec3 b=pt(0,0,-d);
+        for(float s:{-1.f,1.f}){
+            float e=s*.215f;
+            quad(pt(e,-.16f,-d-.2f),pt(e,-.16f,-d+.2f),pt(e,1.35f,-d+.2f),pt(e,1.35f,-d-.2f),VillageWall,2.4f);
+            quad(pt(-.215f,-.16f,-d+e),pt(.215f,-.16f,-d+e),pt(.215f,1.35f,-d+e),pt(-.215f,1.35f,-d+e),VillageWall,2.6f);
+            float x=.088f*s;
+            quad(pt(x-.036f,.99f,-d-.22f),pt(x+.036f,.99f,-d-.22f),
+                 pt(x+.036f,1.25f,-d-.22f),pt(x-.036f,1.25f,-d-.22f),VillageLight,2.4f);
+        }
+        tube(b+Vec3{0,1.34f,0},b+Vec3{0,1.41f,0},.33f,.33f,Masonry,8);
+        tube(b+Vec3{0,1.41f,0},b+Vec3{0,2.03f,0},.34f,.018f,Roof,8);
+    }
+    void village(const Range& valley,std::vector<Lot>& lots){
+        auto build=[&](float x,float z,float yaw,float scale,bool church){
+            float w=church?.59f:scale*(.29f+.23f*rand01());
+            float d=church?.82f:scale*(.34f+.24f*rand01());
+            float radius=std::sqrt(w*w+d*d);
+            float y=ground(valley,x,z);
+            if(y<.115f || occupied(lots,x,z,radius+.12f))return;
+            float grade=std::abs(ground(valley,x+w,z)-ground(valley,x-w,z))
+                       +std::abs(ground(valley,x,z+d)-ground(valley,x,z-d));
+            if(!church && grade>.36f)return;
+            lots.push_back({x,z,radius});
+            chalet({x,y,z},yaw,w,d,church?.58f:scale*(.29f+.14f*rand01()+(rand01()<.24f?.23f:0)),church);
+        };
+        build(-36.27f,68.6f,.37f,1,true);
+        // Small settlements on a winding waterfront road and elevated lanes.
+        for(Vec3 group:{Vec3{-57,62,7},Vec3{-43,59,5},Vec3{-35.7f,58.4f,5.4f},
+                        Vec3{-36,67.1f,5.2f},Vec3{-26.6f,61.1f,3.8f},Vec3{-21,68.7f,4.3f},
+                        Vec3{-16.9f,58.8f,2.9f},Vec3{-10,63.4f,3.6f},Vec3{-5.7f,59.7f,1.8f}}){
+            for(int side:{-1,1}){
+                for(float dx=-group.z+rand01();dx<group.z;dx+=1.38f+rand01()*.87f){
+                    float x=group.x+dx;
+                    float z=group.y+.77f*std::sin(.46f*x)+side*(.91f+.33f*rand01());
+                    float yaw=.34f*std::cos(.46f*x)+.44f*(rand01()-.5f);
+                    if(rand01()<.28f)yaw+=1.57f;
+                    build(x,z,yaw,.74f+.43f*rand01(),false);
+                }
+            }
+        }
+        for(int i=0;i<13;i++){
+            float x=-43.f+i*2.35f,z=56.95f+.51f*std::sin(x*.73f);
+            float y=ground(valley,x,z);
+            if(y<.06f || occupied(lots,x,z,.14f))continue;
+            tube({x,y-.08f,z},{x,y+.22f,z},.02f,.017f,Metal,4);
+            tube({x,y+.22f,z},{x,y+.294f,z},.039f,.046f,VillageLight,5);
+        }
+    }
+    // Each conifer has a tapered, irregular set of radial branch skirts.
+    // Share vertices within a tree and reduce tiers on the more distant slopes.
+    void spruce(Vec3 base,float h,float tint,int tiers){
+        float width=h*(.166f+.135f*rand01()),turn=tau*rand01();
+        Vec3 lean={h*(rand01()-.5f)*.136f,h,0};
+        const int sides=tiers==3?6:5;
+        for(int j=0;j<tiers;j++){
+            float u=float(j)/tiers;
+            uint32_t first=vertex(base+lean*std::min(1.f,u+1.55f/tiers),
+                                  {0,1,0},DistantPine,tint*(1.12f+.25f*u));
+            for(int k=0;k<sides;k++){
+                float a=turn+tau*k/sides;
+                Vec3 dir={std::cos(a),0,std::sin(a)};
+                Vec3 v=base+lean*(u*.81f+.126f*rand01()-.055f)
+                       +dir*(width*(1-.79f*u)*(.68f+.53f*rand01()));
+                vertex(v,dir,DistantPine,tint*(.48f+.32f*u+.19f*rand01()));
+                ids.insert(ids.end(),{first,first+1+k,first+1+(k+1)%sides});
+            }
+            turn+=1.34f;
+        }
+    }
+    void forest(const Range& r,int layer,const std::vector<Lot>& lots){
+        float cell=layer==0?.42f:layer==1?.51f:.61f;
+        for(float row=r.start+.05f;row<r.end;row+=cell){
+            for(float col=-1.13f*row;col<.14f*row;col+=cell){
+                float x=col+cell*rand01(),z=std::min(row+cell*rand01(),r.end-.001f);
+                float y=ground(r,x,z);
+                if(y<.19f)continue;
+                float stand=Noise2DCPU(x*.34f,z*.32f);
+                float grove=.59f*Noise2DCPU(x*.11f,z*.15f)+.41f*stand;
+                float density=SmoothstepF(.16f,.60f,grove);
+                if(layer==0){
+                    density*=.15f+.85f*SmoothstepF(57,66,z);
+                    if(z<72 && occupied(lots,x,z,.27f))continue;
+                }else if(layer==2){
+                    density*=1-SmoothstepF(6.7f,11.3f,y+2.7f*(stand-.5f));
+                }
+                if(rand01()>density)continue;
+                float h=(.34f+rand01()*.61f)*(.52f+.97f*grove);
+                if(layer==0)h*=.61f+.64f*SmoothstepF(57,69,z);
+                if(layer==2)h*=.83f;
+                spruce({x,y-.054f,z},h,.58f+.49f*rand01()+.27f*stand,3-layer);
+            }
+        }
+    }
     void mountains(){
-        for(int layer=0;layer<3;layer++){
-            const int nx=1220,nz=35;
-            // Each control point is a bearing in the original framing and
-            // the elevation of the silhouette there. Interpolate the ridge
-            // in 3D and displace the slopes below it with coherent erosion.
-            constexpr Vec3 heights[]={
-                {-1100,334,372},{-340,330,372},{0,337,361},{97,359,375},
-                {143,356,370},{225,379,381},{279,393,397},{313,390,400},
-                {368,379,406},{409,385,414},{450,390,421},{510,385,401},
-                {562,366,395},{613,356,388},{658,363,378},{718,346,375},
-                {792,359,364},{965,374,396},{1200,325,360},{1660,355,389},{2900,329,369}
-            };
-            uint32_t base=uint32_t(verts.size());
-            float depth=layer==0?83.f:layer==1?141.f:211.f;
-            for(int j=0;j<=nz;j++){
-                float u=float(j)/nz;
-                for(int i=0;i<=nx;i++){
-                    float a=(float(i)/nx-.5f)*3.36f;
-                    float z=depth-(1-u)*(layer==0?28.f:55.f);
-                    float x=z*a;
-                    float bearing=768.f+a*focal;
+        // Hillside, wooded spur, high forest and glacial headwall.
+        // Each layer has its own skyline and real occlusion in both views.
+        constexpr Vec3 heights[]={
+            {-1100,334,372},{-340,330,372},{0,337,344},{97,359,368},
+            {143,356,370},{225,379,381},{279,393,397},{313,390,400},
+            {368,379,406},{409,385,414},{450,390,421},{510,385,401},
+            {562,366,395},{613,356,388},{658,363,378},{718,346,375},
+            {792,359,364},{965,374,396},{1200,325,360},{1660,355,389},{2900,329,369}
+        };
+        Range ranges[]={{1080,76,55,81,0},{1110,55,82,111,0},
+                        {1300,69,112,150,0},{1470,88,152,211,0}};
+        std::vector<Lot> lots;
+        for(int layer=0;layer<4;layer++){
+            Range& r=ranges[layer];
+            r.first=uint32_t(verts.size());
+            for(int j=0;j<=r.nz;j++){
+                float u=float(j)/r.nz;
+                float z=LerpF(r.start,r.end,u);
+                for(int i=0;i<=r.nx;i++){
+                    float a=2.64f*i/r.nx-1.32f;
+                    float x=z*a,bearing=768.f+a*focal;
                     int slot=1;
                     while(slot<20 && heights[slot].x<bearing)++slot;
                     auto lo=heights[slot-1],hi=heights[slot];
                     float f=ClampF((bearing-lo.x)/(hi.x-lo.x),0,1);
-                    float ridge=layer==2?LerpF(lo.y,hi.y,f):LerpF(lo.z,hi.z,f);
-                    if(!layer)ridge=412+26*SmoothstepF(0,555,bearing)+3.6f*std::sin(.022f*bearing);
-                    float n=FbmCPU(x*.17f,z*.11f,5)-.49f;
-                    float fine=FbmCPU(x*.76f,z*.47f,4)-.46f;
-                    float h=(432.f-ridge+9*n+6*fine)/focal;
-                    float y=-.35f+(2.55f+depth*h)*std::pow(u,.93f);
-                    y+=u*(1-u)*(1.85f*n+1.25f*fine);
-                    vertex({x,y,z},{0,1,0},Mountain,layer*.5f);
+                    float ridge=layer==3?LerpF(lo.y,hi.y,f):LerpF(lo.z,hi.z,f);
+                    float broad=FbmCPU(x*.084f,z*.07f,4)-.46f;
+                    float n=FbmCPU(x*.26f,z*.19f,4)-.46f;
+                    float fine=FbmCPU(x*.88f,z*.67f,3)-.44f;
+                    float y=0;
+                    if(layer==0){
+                        float bank=2.14f+.61f*std::sin(x*.14f)+1.15f*SmoothstepF(18,55,-x);
+                        float kx=(x+36.3f)*.21f,kz=(z-68.6f)*.24f;
+                        float churchHill=.66f*std::exp(-kx*kx-kz*kz);
+                        y=-.12f+u*bank+churchHill+(.21f+1.34f*u)*broad+
+                          (.09f+.58f*u)*n+.19f*fine;
+                    }else{
+                        if(layer==1)ridge=442-55*SmoothstepF(215,845,810-bearing)
+                                          -21*SmoothstepF(510,950,bearing)+4*std::sin(bearing*.015f);
+                        float crest=height+r.end*(432-ridge)/focal;
+                        // Oblique flutes, projecting spurs and branching gullies.
+                        float fold=Noise2DCPU(.176f*x+.129f*z+.91f*n,.063f*z);
+                        float spur=1-std::abs(2*fold-1);
+                        float relief=1.94f*broad+1.05f*n+.47f*fine+.95f*(spur-.54f);
+                        float amp=layer==3?3.5f:1.55f;
+                        y=LerpF(-.46f,crest,std::pow(u,1.18f))+amp*u*(1.26f-.83f*u)*relief;
+                    }
+                    vertex({x,y,z},{0,1,0},Mountain,layer/3.f);
                     if(i&&j){
-                        uint32_t a0=base+(j-1)*(nx+1)+i-1,b0=a0+nx+1;
+                        uint32_t a0=r.first+(j-1)*(r.nx+1)+i-1,b0=a0+r.nx+1;
                         ids.insert(ids.end(),{a0,b0,b0+1,a0,b0+1,a0+1});
                     }
                 }
             }
-        }
-        // Village and bell tower. Warm points are separate facets on the
-        // buildings, so their reflections follow the actual window locations.
-        for(int i=0;i<156;i++){
-            float x=rand01()*980-280,z=57+rand01()*11;
-            float y=469-(z-57)*(2.2f+1.6f*Noise2DCPU(x*.021f,z*.03f)),w=5+rand01()*13,h=4+rand01()*6;
-            block(x,y-h,x+w,y+8,z,1,-1,z+.61f,Wood);
-            Vec3 l=at(x-1,y-h,z-.075f),r=at(x+w+1,y-h,z-.075f),peak=at(x+w*.5f,y-h-4,z-.075f);
-            Vec3 depth={0,0,.8f};
-            quad(l,peak,r,r,Masonry);
-            quad(l,peak,peak+depth,l+depth,Roof);quad(peak,r,r+depth,peak+depth,Roof);
-            if(i%4==0)panel(x-2,y-2,x-.6f,y-.4f,z-.21f,Lamp);
-            if(rand01()>.27f) panel(x+1,y-h+1,x+2.7f,y-h+3,z-.125f,Glass);
-            if(w>9)panel(x+w-4,y-h+1,x+w-2,y-h+3,z-.12f,Glass);
-        }
-        block(186,417,198,458,63,3,-2,64,Masonry);
-        block(169,438,213,456,63.4f,3,-2,64.5f,Masonry);
-        for(int i=0;i<6;i++)panel(171+i*7.f,440,173+i*7.f,447,62.9f,Glass);
-        panel(190,423,195,432,62.94f,Glass);
-        tube(at(193,417,63),at(193,407,63),.395f,.012f,Roof,6);
-        for(int i=0;i<4600;i++){
-            float z=65+16*rand01(),x=(rand01()-.5f)*2.85f*z;
-            float y=(z-55)*.071f+.30f*Noise2DCPU(x*.7f,z);
-            float h=.24f+rand01()*(.37f+.81f*Noise2DCPU(x*.17f,z*.08f));
-            for(int j=0;j<3;j++){
-                float level=j*.24f;
-                tube({x,y+h*level-.25f,z},{x,y+h*(.59f+level),z},h*(.34f-.079f*j),.003f,DistantPine,5);
-            }
+            if(layer==0)village(r,lots);
+            if(layer<3)forest(r,layer,lots);
         }
     }
     static float waterline(float z){
@@ -443,8 +590,51 @@ struct Mesh {
             quad(p-u,p-u*.23f-w,p+u*.44f-w*.81f,p+u,Leaves,tint);
         }
     }
+    // A branch ends in overlapping sprays of leaves at different depths.
+    // Bend each leaf around the midrib and bake the crown's inner shade.
+    void spray(Vec3 center,float size,float light){
+        for(int j=0;j<68;j++){
+            float a=2.39996f*j+rand01()*.34f;
+            float y=2*rand01()-1,rad=std::sqrt(1-y*y);
+            Vec3 dir={rad*std::cos(a),y,rad*std::sin(a)};
+            Vec3 p=center+dir*(size*(.35f+.65f*rand01()));
+            Vec3 mid=Normalize(dir+Vec3{rand01()-.5f,.7f*rand01()-.64f,rand01()-.5f});
+            float len=.106f+.092f*rand01();
+            Vec3 u=mid*len;
+            Vec3 w=Normalize(Cross(mid,{.31f,1,rand01()-.5f}))*(len*.55f);
+            float shade=light*(.65f+.57f*rand01()+.18f*y);
+            Vec3 tip=p+u-Vec3{0,.064f,0};
+            Vec3 ridge=p+Vec3{0,.028f,0};
+            uint32_t first=vertex(p-u,dir,Canopy,shade);
+            vertex(p+w,dir,Canopy,shade*.79f);
+            vertex(tip,dir,Canopy,shade);
+            vertex(p-w,dir,Canopy,shade*.86f);
+            vertex(ridge,dir,Canopy,shade*1.14f);
+            for(uint32_t k=0;k<4;k++)ids.insert(ids.end(),{first+k,first+(k+1)%4,first+4});
+        }
+    }
+    void broadleaf(Vec3 foot,float h,float radius){
+        Vec3 fork=foot+Vec3{.32f*rand01()-.14f,h*.39f,.21f};
+        tube(foot,fork,.023f*h,.016f*h,Bark,9);
+        for(int j=0;j<13;j++){
+            float a=j*2.39996f;
+            float level=(j+.5f)/13;
+            Vec3 out={std::cos(a),0,std::sin(a)},side={-out.z,0,out.x};
+            Vec3 limb=fork+out*(radius*(.54f-.36f*level))+Vec3{0,h*(.041f+.29f*level),0};
+            tube(fork,limb,.013f*h,.007f*h,Bark,6);
+            for(int k=0;k<5;k++){
+                float spread=radius*(.52f-.21f*level);
+                Vec3 end=limb+out*(spread*(.43f+.59f*rand01()))+side*(spread*(k-2)*.49f)
+                       +Vec3{0,h*(.018f+.112f*level+.14f*rand01()),0};
+                tube(limb,end,.041f,.009f,Bark,4);
+                spray(end,.43f+.26f*rand01(),.47f+.58f*level);
+            }
+        }
+        spray(fork+Vec3{0,h*.53f,0},.69f,1.10f);
+    }
     void shore(){
         mountains();
+        seed=1457361889u; // Keep meadow and near trees independent of the valley layout.
         meadow();
         auto fir=[&](Vec3 foot,float h,int count){
             tube(foot,foot+Vec3{0,h,0},h*.011f,.004f,Bark,7);
@@ -523,17 +713,14 @@ struct Mesh {
             Vec3 start=elbow+(branch-elbow)*(i/8.f);
             oak(start,start+Vec3{-.82f,.34f*std::cos(i*3.1f),.33f},.036f,2);
         }
-        // Broad crowns fill the gap beyond the firefly meadow.
-        for(int i=0;i<16;i++){
-            Vec3 foot={11.8f+rand01()*14,0,22+10*rand01()};
-            foot.y=terrain(foot.x,foot.z);
-            Vec3 crown=foot+Vec3{rand01()-.5f,3.8f+rand01()*2.2f,rand01()-.5f};
-            tube(foot,crown,.19f,.081f,Bark,8);
-            for(int j=0;j<7;j++){
-                float a=j*2.39f;
-                Vec3 limb=crown+Vec3{1.37f*std::sin(a),rand01()*1.7f,1.37f*std::cos(a)};
-                oak(crown-Vec3{0,.74f,0},limb,.08f,2);
-            }
+        // Keep the firefly clearing open, with lower boughs behind it.
+        seed=672184u;
+        for(Vec3 t:{Vec3{1285,181,31},Vec3{1392,154,29},Vec3{1474,187,27},
+                    Vec3{1580,130,32},Vec3{1651,244,23},Vec3{1824,176,28},
+                    Vec3{1423,259,24.8f},Vec3{1512,269,22.4f},Vec3{1742,215,32}}){
+            Vec3 top=at(t.x,t.y,t.z);
+            Vec3 foot={top.x,terrain(top.x,top.z)-.09f,top.z};
+            broadleaf(foot,top.y-foot.y,2.14f+.61f*rand01());
         }
         seed=129486u;
         for(Vec3 r:{Vec3{819,551,18},Vec3{853,570,16.6f},Vec3{908,581,15.9f},

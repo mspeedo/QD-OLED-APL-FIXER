@@ -62,7 +62,7 @@ float3 DuskSky(float3 ray,float t){
     return c+float3(968,400,73)*exp2(-dot(core,core));
 }
 
-// The terrain is at 55..83, 86..141 and 156..211 m. Integrate two
+// The terrain is at 55..81, 82..111, 112..150 and 152..211 m. Integrate two
 // shallow irregular volumes in the saddles, stopping at the first piece
 // of solid terrain. Steps are fixed in world Z to avoid swimming at edges.
 float3 ValleyAir(float3 color,float3 world,float3 ray,float t){
@@ -79,7 +79,7 @@ float3 ValleyAir(float3 color,float3 world,float3 ray,float t){
         float3 p=g_CamPos.xyz+slope*(z0+.5*dz-g_CamPos.z);
         float2 wind=p.xz-float2(.125,.043)*t;
         float lift=Noise2D(wind*.044);
-        float top=farBank?5.45:2.10;
+        float top=farBank?5.94:2.66;
         float patch=Noise2D(wind*float2(.103,.023)+1.4);
         float distanceFromLake=1-smoothstep(-52,-19,p.x);
         top+=1.17*(patch-.5)+.57*distanceFromLake;
@@ -95,9 +95,9 @@ float3 ValleyAir(float3 color,float3 world,float3 ray,float t){
             float wisp=DuskNoise3(q*6.37+float3(0,.15*t,6));
             float n=.32*roll+.23*detail+.14*lift+.17*patch+.14*wisp;
             float v=layer+2.61*(.49-n);
-            float density=exp2(-1.65*v*v)*smoothstep(.38,.66,n)*(.15+.99*patch);
+            float density=exp2(-1.74*v*v)*smoothstep(.38,.66,n)*(.15+.99*patch);
             density*=.24+1.32*smoothstep(.22,.74,breaks);
-            float tau=density*dz*(farBank?.040:.082)/max(ray.z,.45);
+            float tau=density*dz*(farBank?.055:.084)/max(ray.z,.45);
             float lost=1-exp(-tau);
             float3 air=lerp(float3(12,16,23),float3(26,30,42),saturate(.58+.33*layer+.33*(detail-.5)));
             scatter+=trans*lost*air;

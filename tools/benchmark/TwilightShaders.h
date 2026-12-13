@@ -38,7 +38,7 @@ float3 DuskPosition(float3 p,float2 surface,float t) {
             p=base+(p-base)*float3(.16+.84*burn,.11+1.53*burn,.16+.84*burn);
         }
         p+=float3(1.86*sin(t*.097),.77*sin(t*.21),1.1*sin(t*.11));
-    } else if(m==8 || m==9 || m==15 || m==17){
+    } else if(m==8 || m==9 || m==15 || m==17 || m==27){
         float wind=sin(p.x*.72+p.z*1.35-t*1.7)+.4*sin(3.21*t+p.x*2.7);
         p.x+=(m==9?.009:.013)*wind*surface.y;
     } else if(m==10){
@@ -92,16 +92,58 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
     float rough=.64;
     float3 emit=0;
     float2 st=abs(n.y)>.68 ? p.xz : float2(abs(n.z)>abs(n.x)?p.x:p.z,p.y);
-    [branch] if(m==1){
-        float2 loc=float2(p.x+.21*p.z,p.y+.13*p.z);
-        float rock=Fbm4(loc*1.57);
-        float ridges=Noise2D(loc*float2(6.7,4.2));
-        float low=Noise2D(loc*.43);
-        float3 ridgeColor=lerp(float3(4.5,5.1,7.8),float3(8.7,10.8,17.4),k);
-        float shoulder=saturate(dot(n,float3(-.72,.35,-.3)));
-        float escarpment=smoothstep(.70,.89,rock+.13*ridges)*smoothstep(10,21,p.y);
-        return ridgeColor*(.71+.30*rock+.15*ridges+.14*shoulder+.21*low)
-            +float3(11,14,18)*escarpment;
+    // The lightest blue scatter belongs to the most distant ridge.
+    // Share an aerial-perspective curve across ground, forest and village.
+    [branch] if(m==1 || (m>=23 && m<=26)){
+        float haze=1-exp(-max(0,p.z-48)*.0084);
+        float3 scatter=float3(12.6,15.4,23.4);
+        float3 base=0;
+        if(m==23){
+            float top=saturate(n.y);
+            float sunward=saturate(-n.x*.81+.42*top);
+            float patch=Noise2D(p.xz*.78);
+            float needles=Noise2D(float2(p.x+p.z,p.y)*19);
+            base=lerp(float3(1.37,2.1,2.63),float3(3.9,5.1,4.7),patch)*k*
+                 (.54+.38*needles+.47*sunward);
+            base+=float3(2.6,1.9,1.17)*sunward*top*patch;
+        }else if(m==24){
+            float wall=.49+.47*saturate(-n.z)+.17*Noise2D(p.xz*17+p.y*8);
+            base=float3(7.7,6.54,5.29)*k*wall;
+            base+=float3(8,3.8,1.1)*max(0,k-1.27);
+        }else if(m==25){
+            base=lerp(float3(1.08,1.51,2.41),float3(4.37,2.8,2.58),k)*
+                 (.67+.62*saturate(-n.x)+.31*Noise2D(p.xz*15));
+        }else if(m==26){
+            float3 bulb=lerp(float3(1,.36,.10),float3(1,.61,.27),saturate(k-.65));
+            return bulb*(156*k+58*k*k)*exp(-.027*(p.z-55));
+        }else{
+            float2 loc=p.xz*float2(.71,.52)+p.y*float2(.18,-.21);
+            float crags=Fbm4(loc*1.12);
+            float face=saturate(dot(n,normalize(float3(-.84,.46,-.23))));
+            float gullies=abs(Fbm4(loc*float2(1.27,.53)+1.4*crags)-.49);
+            float trees=Noise2D(p.xz*3.18);
+            float treeLine=smoothstep(7.5,13.4,p.y+crags*3.1);
+            float3 spruce=lerp(float3(1.41,2.23,2.89),float3(4.07,5.13,5.12),trees);
+            float3 shale=lerp(float3(2.2,2.96,4.83),float3(11.9,13.6,17.4),
+                 saturate(.86*face+.5*crags-.18));
+            float ledge=smoothstep(.57,.84,face*.43+crags*.57+gullies*.42);
+            shale+=float3(36,38,43)*ledge*smoothstep(11,17,p.y);
+            base=lerp(spruce,shale,treeLine)*(.54+.61*crags+.33*face);
+            base+=float3(3.2,3.83,6.7)*k*(.35+.65*face);
+            haze*=1-.24*treeLine;
+        }
+        return lerp(base,scatter,haze);
+    }else if(m==27){
+        // Keep the shadows under the oak green even in the blue dusk.
+        float3 leafN=normalize(.72*n+.45*faceN*sign(dot(faceN,V)));
+        float sky=saturate(leafN.y*.65+.44);
+        float edge=saturate(dot(leafN,float3(-.86,.46,.21)));
+        float shade=DuskShadow(p,leafN);
+        float green=Noise2D(p.xz*1.24+p.y*.63);
+        float3 fol=lerp(float3(.041,.079,.031),float3(.136,.172,.042),green);
+        float3 canopyLight=fol*(float3(17,23,26)+float3(19,24,29)*sky);
+        canopyLight+=fol*float3(86,59,19)*edge*(.15+.85*shade);
+        return canopyLight*k+float3(.51,.81,1.09);
     }else if(m==2){
         float3 turf=g_TexGrassAlbedo.SampleLevel(g_AnisoWrap,p.xz*.44,lod).rgb;
         albedo=lerp(float3(.049,.074,.016),float3(.13,.175,.038),Noise2D(p.xz*1.72))*(.44+2.7*turf.g);
@@ -181,7 +223,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float skirt=pow(saturate(i.uv.y),24);
         emit=float3(1,.27,.042)*(1.6*skirt+burn*(34*skirt+2*pow(saturate(i.uv.y),10)));
         emit*=.60+.40*smoothstep(0,.06,seam);
-    }else if(m==8 || m==9 || m==17 || m==23){
+    }else if(m==8 || m==9 || m==17){
         float pick=Noise2D(p.xz*2.9);
         albedo=m==9?lerp(float3(.067,.132,.022),float3(.22,.269,.051),pick):
                      lerp(float3(.014,.047,.021),float3(.081,.128,.029),pick);
@@ -223,7 +265,6 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         ambient*=1.72+.28*Noise2D(i.uv*float2(40,18));
         emit+=float3(32,16,6)*edge*saturate(-n.x);
     }
-    if(m==23)ambient*=.57;
     if(m==3 || m==2 || m==8 || m==9 || m==14 || m==17)
         albedo=lerp(albedo,dot(albedo,float3(.26,.68,.06)).xxx,.24);
     float3 sun=float3(110,69,34)*sh;
