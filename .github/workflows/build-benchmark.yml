@@ -63,6 +63,13 @@ jobs:
           del /Q *.obj *.exp *.lib 2>nul
           del /Q dist\*.exp dist\*.lib 2>nul
 
+      - name: Check alpine firefly graphics pipeline
+        if: github.ref == 'refs/heads/feat/shader-benchmark-alpine'
+        shell: cmd
+        run: |
+          dist\BenchmarkHost12.exe --check-firefly-pipeline
+          if errorlevel 1 exit /b 1
+
       - name: Run benchmark checks
         if: github.ref != 'refs/heads/feat/shader-benchmark-alpine'
         shell: cmd

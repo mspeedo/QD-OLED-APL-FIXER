@@ -1020,6 +1020,20 @@ TerrainPSIn VSWindowMain(TerrainVSIn v)
     return o;
 }
 
+// Match PSFireflyPresent exactly, including packed interpolator registers.
+struct FireflyPresentIn {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD2;
+    float2 meta : TEXCOORD3;
+};
+FireflyPresentIn VSFireflyPresent(TerrainVSIn v)
+{
+    TerrainPSIn src=VSWindowMain(v);
+    FireflyPresentIn o;
+    o.pos=src.pos; o.uv=src.uv; o.meta=src.meta;
+    return o;
+}
+
 // Density in flue-local metres. Advect both noise octaves upward with
 // the curling plume, expanding the eddies as the exhaust mixes with air.
 float SmokeDensity(float3 p,float time)
@@ -5106,6 +5120,40 @@ static int RunBenchmark(int argc, char **argv)
     std::string postHLSL  = std::string(g_CloudParamsHLSL) + g_PostHLSL_Part1 + g_PostHLSL_Part2;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-motion-shaders")==0)sceneHLSL="#define BENCH_MOTION 1\n"+sceneHLSL;
     const std::string referenceHLSL = postHLSL + g_ReferenceHLSL;
+#ifdef BENCH_NATIVE_D3D12
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--check-firefly-pipeline")==0){
+        ComPtr<ID3DBlob> vb,pb;
+        if(!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","VSFireflyPresent","vs_5_0",vb) ||
+           !CompileShader(postHLSL.c_str(),"Post.hlsl","PSFireflyPresent","ps_5_0",pb))return 99;
+        ComPtr<ID3D11Device> dev;
+        ComPtr<ID3D11DeviceContext> ctx;
+        if(FAILED(bench12::Create(true,&dev,&ctx)))return 99;
+        ComPtr<ID3D11VertexShader> vs;
+        ComPtr<ID3D11PixelShader> ps;
+        ComPtr<ID3D11InputLayout> il;
+        D3D11_INPUT_ELEMENT_DESC desc[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",1,DXGI_FORMAT_R32G32_FLOAT,0,32,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        if(FAILED(dev->CreateVertexShader(vb->GetBufferPointer(),vb->GetBufferSize(),nullptr,&vs)) ||
+           FAILED(dev->CreatePixelShader(pb->GetBufferPointer(),pb->GetBufferSize(),nullptr,&ps)) ||
+           FAILED(dev->CreateInputLayout(desc,4,vb->GetBufferPointer(),vb->GetBufferSize(),&il)))return 99;
+        vs->name="vsFireflyPresent";ps->name="psFireflyPresent";
+        ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
+        ctx->IASetInputLayout(il.Get());
+        ctx->OMSetDepthStencilState(nullptr,0);ctx->OMSetBlendState(nullptr,nullptr,~0u);
+        for(auto format:{DXGI_FORMAT_R10G10B10A2_UNORM,DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R8G8B8A8_UNORM}){
+            auto view=bench12::adopt(new bench12::View);view->format=format;
+            bench12::View* targets[]={view.Get()};
+            ctx->OMSetRenderTargets(1,targets,nullptr);
+            ctx->pipeline();
+        }
+        ctx->clearBindings();ctx->graphics.clear();
+        std::printf("[BenchmarkHost] Firefly PSO check passed (PQ, scRGB, SDR).\n");
+        return 0;
+    }
+#endif
 
     for (int i = 1; i < argc; ++i)
     {
@@ -5116,6 +5164,7 @@ static int RunBenchmark(int argc, char **argv)
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainShadow",      "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSTerrainMain",        "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSWindowMain",           "vs_5_0" },
+                { sceneHLSL.c_str(),   "Scene.hlsl",   "VSFireflyPresent",       "vs_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSWindowMain",         "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "PSTerrainMain",        "ps_5_0" },
                 { sceneHLSL.c_str(),   "Scene.hlsl",   "VSBoulderShadow",      "vs_5_0" },
@@ -5393,8 +5442,9 @@ static int RunBenchmark(int argc, char **argv)
     if (!CompileShader(sceneHLSL.c_str(),"Scene.hlsl","PSFlowerMain","ps_5_0",bPsFlower)) return 48;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainShadow",      "vs_5_0", bVsTerSh))     return 20;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSTerrainMain",        "vs_5_0", bVsTer))       return 21;
-    ComPtr<ID3DBlob> bVsWindow;
+    ComPtr<ID3DBlob> bVsWindow,bVsFireflyPresent;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSWindowMain", "vs_5_0", bVsWindow)) return 49;
+    if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSFireflyPresent", "vs_5_0", bVsFireflyPresent)) return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSWindowMain",         "ps_5_0", bPsWindow))   return 49;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "PSTerrainMain",        "ps_5_0", bPsTer))       return 22;
     if (!CompileShader(sceneHLSL.c_str(), "Scene.hlsl", "VSBoulderShadow",      "vs_5_0", bVsBldSh))     return 23;
@@ -5440,11 +5490,12 @@ static int RunBenchmark(int argc, char **argv)
     if(FAILED(device->CreateVertexShader(bVsFlowerSh->GetBufferPointer(),bVsFlowerSh->GetBufferSize(),nullptr,&vsFlowerSh)) ||
        FAILED(device->CreateVertexShader(bVsFlower->GetBufferPointer(),bVsFlower->GetBufferSize(),nullptr,&vsFlower)) ||
        FAILED(device->CreatePixelShader(bPsFlower->GetBufferPointer(),bPsFlower->GetBufferSize(),nullptr,&psFlower))) return 48;
-    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsWindow, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
+    ComPtr<ID3D11VertexShader> vsTerSh, vsTer, vsWindow, vsFireflyPresent, vsBldSh, vsBld, vsTreeSh, vsTree, vsGrassSh, vsGrass, vsSky, vsBalloon, vsWater, vsFs;
     ComPtr<ID3D11PixelShader>  psTer, psWindow, psBld, psTreeSh, psTree, psGrassSh, psNearGrass, psMidGrass, psSky, psBalloon, psWater;
     ComPtr<ID3D11PixelShader>  psAo, psAoBlur, psComp, psTaa, psBloomExt, psBloomBlur, psPresent, psFireflyPresent;
     device->CreateVertexShader(bVsTerSh->GetBufferPointer(),     bVsTerSh->GetBufferSize(),     nullptr, &vsTerSh);
     if(FAILED(device->CreateVertexShader(bVsWindow->GetBufferPointer(),bVsWindow->GetBufferSize(),nullptr,&vsWindow))) return 49;
+    if(FAILED(device->CreateVertexShader(bVsFireflyPresent->GetBufferPointer(),bVsFireflyPresent->GetBufferSize(),nullptr,&vsFireflyPresent))) return 49;
     device->CreateVertexShader(bVsTer->GetBufferPointer(),       bVsTer->GetBufferSize(),       nullptr, &vsTer);
     if(FAILED(device->CreatePixelShader(bPsWindow->GetBufferPointer(),bPsWindow->GetBufferSize(),nullptr,&psWindow))) return 49;
     device->CreatePixelShader( bPsTer->GetBufferPointer(),       bPsTer->GetBufferSize(),       nullptr, &psTer);
@@ -5533,7 +5584,7 @@ static int RunBenchmark(int argc, char **argv)
     // Keep shader names in the native wrapper so a failed PSO identifies the
     // exact pair, even on installations without the optional debug layer.
 #define NAME_SHADER(s) if(s)s->name=#s
-    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);NAME_SHADER(vsWindow);NAME_SHADER(psWindow);
+    NAME_SHADER(vsTerSh);NAME_SHADER(vsTer);NAME_SHADER(psTer);NAME_SHADER(vsWindow);NAME_SHADER(psWindow);NAME_SHADER(vsFireflyPresent);
     NAME_SHADER(vsBldSh);NAME_SHADER(vsBld);NAME_SHADER(psBld);
     NAME_SHADER(vsTreeSh);NAME_SHADER(psTreeSh);NAME_SHADER(vsTree);NAME_SHADER(psTree);
     NAME_SHADER(vsGrassSh);NAME_SHADER(psGrassSh);NAME_SHADER(vsGrass);NAME_SHADER(psNearGrass);NAME_SHADER(psMidGrass);
@@ -5592,7 +5643,7 @@ static int RunBenchmark(int argc, char **argv)
         for(auto* ps:{psComp.Get(),psTaa.Get(),psBloomExt.Get(),psBloomBlur.Get()})
             test(vsFs.Get(),ps,nullptr,1,out,nullptr,nullptr);
         test(vsFs.Get(),psPresent.Get(),nullptr,1,hdr,nullptr,nullptr);
-        test(vsWindow.Get(),psFireflyPresent.Get(),ilTer.Get(),1,hdr,nullptr,nullptr);
+        test(vsFireflyPresent.Get(),psFireflyPresent.Get(),ilTer.Get(),1,hdr,nullptr,nullptr);
         context->clearBindings();context->graphics.clear();
         // Exercise the real HDR chart across frame allocator rotation,
         // varying temporal constants and both logical backbuffer targets.
@@ -7080,7 +7131,7 @@ static int RunBenchmark(int argc, char **argv)
             context->IASetInputLayout(ilTer.Get());
             context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             context->RSSetState(rsSolidNone.Get());
-            context->VSSetShader(vsWindow.Get(),nullptr,0);
+            context->VSSetShader(vsFireflyPresent.Get(),nullptr,0);
             context->PSSetShader(psFireflyPresent.Get(),nullptr,0);
             context->Draw(static_cast<UINT>(panes.size())-paneCount,paneCount);
             uploadCB(fcb);
