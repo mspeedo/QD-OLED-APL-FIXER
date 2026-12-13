@@ -122,14 +122,6 @@ jobs:
           Copy-Item tools\benchmark\run_bench.bat dist\
           Copy-Item tools\benchmark\run_d3d12.bat dist\
           Copy-Item tools\benchmark\run_twilight.bat dist\
-          # Decode the supplied WebP once into the host's immutable RGBA8 format.
-          if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
-            choco install imagemagick -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
-          }
-          magick tools\benchmark\TwilightLake.webp -depth 8 RGBA:dist\Textures\TwilightLake.rgba
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item tools\benchmark\run_nsight_native.bat dist\
           Copy-Item tools\benchmark\capture_cloud_comparison.bat dist\
           Copy-Item tools\benchmark\run_dlss.bat dist\

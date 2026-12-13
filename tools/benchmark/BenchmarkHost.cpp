@@ -3146,7 +3146,6 @@ static ComPtr<ID3D11ShaderResourceView> UploadMipChain(ID3D11Device *dev, const 
     return srv;
 }
 
-#include "TwilightLake.h"
 #include "TwilightShaders.h"
 
 // CloudNoise3D hashes integer corners. The wind and viewing direction
@@ -3548,6 +3547,7 @@ static BakedTextures BakeAllTexturesParallel(ID3D11Device *dev)
 // ============================================================================
 
 #include "AlpineMesh.h"
+#include "TwilightLake.h"
 #include "SceneCulling.h"
 
 static constexpr int terrainCells=512;
@@ -5249,7 +5249,7 @@ static int RunBenchmark(int argc, char **argv)
     HostConfig cfg = ParseArgs(argc, argv);
     cfg.twilight=cfg.lighting=="twilight";
     if(cfg.twilight){
-        if(cfg.rtMode) std::printf("[Twilight] Baked lighting, using raster mode.\n");
+        if(cfg.rtMode) std::printf("[Twilight] Using the dusk raster renderer with planar reflections.\n");
         cfg.rtMode=0;
         cfg.enableAo=false;
         sceneHLSL+=kTwilightHlsl;
@@ -5726,12 +5726,7 @@ static int RunBenchmark(int argc, char **argv)
         return 0;
     }
 #endif
-    BakedTextures tex{};
-    ComPtr<ID3D11ShaderResourceView> twilightTexture;
-    if(cfg.twilight){
-        twilightTexture=twilight::load(device.Get());
-        if(!twilightTexture)throw std::runtime_error("Twilight Lake texture upload failed");
-    } else tex=BakeAllTexturesParallel(device.Get());
+    BakedTextures tex=BakeAllTexturesParallel(device.Get());
 
     std::vector<DrawRange> terrainBlocks;
     std::vector<TerrainVertex> terV,panes;  std::vector<uint32_t> terI;
@@ -5740,7 +5735,7 @@ static int RunBenchmark(int argc, char **argv)
     std::vector<GrassVertex> ngV,mgV; std::vector<uint32_t> ngI,mgI;
     std::vector<Vec3> watV; std::vector<uint32_t> watI;
     SceneInstances inst;
-    UINT duskBalloon=0,duskLake=0;
+    UINT duskBalloon=0,duskSky=0,duskLake=0;
     if(cfg.twilight){
         twilight::Mesh mesh{terV,terI};
         mesh.house();
@@ -5748,6 +5743,8 @@ static int RunBenchmark(int argc, char **argv)
         mesh.shore();
         duskBalloon=UINT(terI.size());
         mesh.aerostat();
+        duskSky=UINT(terI.size());
+        mesh.panel(-1700,-1270,3200,1970,245,twilight::Sky);
         duskLake=UINT(terI.size());
         mesh.water();
     } else {
@@ -5901,8 +5898,8 @@ static int RunBenchmark(int argc, char **argv)
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {}; srvd.Format = DXGI_FORMAT_R32_FLOAT; srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srvd.Texture2D.MipLevels = 1;
         return SUCCEEDED(device->CreateShaderResourceView(t.Get(), &srvd, s.ReleaseAndGetAddressOf()));
     };
-    if (!cfg.twilight && !createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear)) return 46;
-    if (!cfg.twilight && !createShadowMap(kShadowFar, shTexFar, shDsvFar))
+    if (!createShadowMap(kShadowNear, shTexNear, shDsvNear, shSrvNear)) return 46;
+    if (!cfg.twilight && !createShadowMap(kShadowFar, shTexFar, shDsvFar, shSrvFar))
     {
         shTexFar.Reset(); shDsvFar.Reset(); shSrvFar.Reset();
         kShadowFar = 4096;
@@ -6163,6 +6160,7 @@ static int RunBenchmark(int argc, char **argv)
     int lastRtMode = -1;
 #endif
     int lastLightingMode = winState.lightingMode, lastCameraMode = winState.cameraMode;
+    bool lastTwilightBalloon=false;
     bool lastBalloons = winState.enableBalloons;
     bool lastArtifactStress = winState.enableArtifactStress;
     int taaWriteIdx = 0;
@@ -6570,6 +6568,7 @@ static int RunBenchmark(int argc, char **argv)
             fogCol  = { 145.0f, 85.0f, 54.0f };
         }
 
+        if(cfg.twilight) sunDir=Normalize({-.45f,.13f,1});
         const float zn = 0.35f, zf = 280.0f;
         Vec3 eye, lookAt;
         if(cfg.twilight) twilight::camera(winState.cameraMode,float(animTimeSec),eye,lookAt);
@@ -6605,7 +6604,7 @@ static int RunBenchmark(int argc, char **argv)
         float sunV = (scW > 0.1f) ? 0.5f - (scY / scW) * 0.5f : 0.5f;
         float sunScreenVis = (winState.lightingMode == 2) ? 0.0f : SmoothstepF(0.25f, 0.78f, Dot(Normalize(lookAt - eye), sunDir));
 
-        Vec3 c0Center = { -2.0f, 3.5f, -6.0f };
+        Vec3 c0Center = cfg.twilight ? Vec3{4,3,18} : Vec3{-2,3.5f,-6};
         Mat4 lightVPNear = MulMat(LookAtLH(c0Center + sunDir * 85.0f, c0Center, { 0, 1, 0 }), OrthoLH(46.0f, 46.0f, 10.0f, 170.0f));
         // Cascade 1 covers the full 290m mountain amphitheater (z=-45..225) so distant peaks cast real shadows on all foothills & far trees!
         Vec3 c1Center = { 0.0f, 18.0f, 90.0f };
@@ -6780,42 +6779,74 @@ static int RunBenchmark(int argc, char **argv)
         gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
         gpuProfiler.Begin(context.Get());
         if(cfg.twilight){
-            // Baked light is already in scene nits. Use a single depth-writing
-            // pass and keep the regular TAA/DLSS, bloom and HDR presentation.
+            const float zero[4]={},one[4]={1,1,1,1};
+            const UINT solids=winState.enableBalloons?duskSky:duskBalloon;
+            UINT stride=sizeof(TerrainVertex),offset=0;
+            ID3D11Buffer* vb=vbTer.Get();
+            context->IASetInputLayout(ilTer.Get());
+            context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            context->IASetIndexBuffer(ibTer.Get(),DXGI_FORMAT_R32_UINT,0);
+            context->OMSetBlendState(nullptr,nullptr,0xffffffff);
+            context->OMSetDepthStencilState(dsDefault.Get(),0);
+            context->PSSetShaderResources(0,16,nullSrvs);
+            // Static low sun. Reuse the caster map while the rig moves.
+            if(!shadowsValid || lastTwilightBalloon!=winState.enableBalloons){
+                D3D11_VIEWPORT shadowViewport={0,0,float(kShadowNear),float(kShadowNear),0,1};
+                context->RSSetViewports(1,&shadowViewport);
+                context->RSSetState(rsShadowNear.Get());
+                context->OMSetRenderTargets(0,nullptr,shDsvNear.Get());
+                context->ClearDepthStencilView(shDsvNear.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+                context->VSSetShader(vsTerSh.Get(),nullptr,0);
+                context->PSSetShader(nullptr,nullptr,0);
+                context->DrawIndexed(solids,0,0);
+                shadowsValid=true;
+                lastTwilightBalloon=winState.enableBalloons;
+            }
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::NearShadow);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::FarShadow);
             D3D11_VIEWPORT viewport={0,0,float(curW),float(curH),0,1};
             context->RSSetViewports(1,&viewport);
             context->RSSetState(rsSolidNone.Get());
-            context->OMSetBlendState(nullptr,nullptr,0xffffffff);
-            context->OMSetDepthStencilState(dsDefault.Get(),0);
+            ID3D11ShaderResourceView* materials[]={tex.grassAlb.Get(),tex.grassNrm.Get(),
+                tex.rockAlb.Get(),tex.rockNrm.Get(),tex.barkAlb.Get(),tex.barkNrm.Get(),
+                tex.singleLeafAlb.Get(),tex.singleLeafNrm.Get(),tex.coniferAlb.Get(),tex.coniferNrm.Get(),
+                tex.grassCardAlb.Get(),tex.grassCardNrm.Get(),shSrvNear.Get()};
+            context->VSSetShader(vsTer.Get(),nullptr,0);
+            context->PSSetShader(psTer.Get(),nullptr,0);
+            // Mirror world Y before projection. Render the same meshes and
+            // lights from below lake level, omitting the water itself.
+            FrameCB reflected=fcb;
+            for(int j=0;j<4;j++)reflected.viewProj.m[1][j]*=-1.f;
+            reflected.camPos[1]=-eye.y;
+            uploadCB(reflected);
+            ID3D11RenderTargetView* mirror[]={directRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+            context->OMSetRenderTargets(useSL?3:1,mirror,depthDsv.Get());
+            context->ClearRenderTargetView(mirror[0],zero);
+            context->ClearDepthStencilView(depthDsv.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+            context->PSSetShaderResources(0,13,materials);
+            context->DrawIndexed(solids,0,0);
+            context->DrawIndexed(duskLake-duskSky,duskSky,0);
+            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
+            uploadCB(fcb);
             ID3D11RenderTargetView* outputs[]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
             context->OMSetRenderTargets(useSL?3:1,outputs,depthDsv.Get());
-            const float zero[4]={},one[4]={1,1,1,1};
-            if(refAccumulating)context->ClearRenderTargetView(aoRtv[0].Get(),zero);
             context->ClearRenderTargetView(sceneRtv.Get(),zero);
             context->ClearDepthStencilView(depthDsv.Get(),D3D11_CLEAR_DEPTH,1.f,0);
             if(useSL){
                 context->ClearRenderTargetView(motionRtv.Get(),zero);
                 context->ClearRenderTargetView(slDepthRtv.Get(),one);
             }
-            UINT stride=sizeof(TerrainVertex),offset=0;
-            ID3D11Buffer* vb=vbTer.Get();
-            ID3D11ShaderResourceView* source=twilightTexture.Get();
-            context->PSSetShaderResources(0,1,&source);
-            context->IASetInputLayout(ilTer.Get());
-            context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
-            context->IASetIndexBuffer(ibTer.Get(),DXGI_FORMAT_R32_UINT,0);
-            context->VSSetShader(vsTer.Get(),nullptr,0);
-            context->PSSetShader(psTer.Get(),nullptr,0);
-            context->DrawIndexed(winState.enableBalloons?duskLake:duskBalloon,0,0);
-            gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
+            if(refAccumulating)context->ClearRenderTargetView(aoRtv[0].Get(),zero);
+            context->DrawIndexed(solids,0,0);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Trees);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
+            context->DrawIndexed(duskLake-duskSky,duskSky,0);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
+            ID3D11ShaderResourceView* reflection=directSrv.Get();
+            context->PSSetShaderResources(15,1,&reflection);
             context->DrawIndexed(UINT(terI.size())-duskLake,duskLake,0);
         } else {
         if(!shadowsValid || shadowTime!=fcb.camPos[3] || shadowLighting!=winState.lightingMode ||

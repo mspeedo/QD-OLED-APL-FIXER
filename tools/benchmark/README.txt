@@ -558,23 +558,15 @@ default. Existing --bench, reference-test and capture modes keep their
 original explicit resolution behavior.
 
 TWILIGHT LAKE  |  run_twilight.bat
-A separate single-view 3D reconstruction. The source camera is 16:9.
-Wider screens extend the view at the sides and preserve the vertical angle.
+A fully geometry-based raster scene, independent of the alpine launchers.
+The source camera is 16:9. Ultrawide screens reveal more scenery on each side.
 The launcher forwards DLSS, FG, FPS, camera, width, height, peak nits and mode.
     run_twilight.bat off 1 120 static 2560 1440 1000 pq
     run_twilight.bat quality 2 120 static 3440 1440 1000 pq
 Or pass --lighting twilight to BenchmarkHost12.exe or BenchmarkHost11.exe.
-Start in the directory containing Textures/TwilightLake.rgba.
 
-C toggles a short camera dolly. R restarts the motion, I toggles the balloon,
-Space pauses and F11 toggles fullscreen. The original alpine launchers are
-unchanged. Twilight uses fixed baked dusk lighting. The regular alpine time
-presets, GTAO and DXR are unavailable here. The camera stays close to the
-reference position since hidden faces and the distant landscape are inferred.
-Timings for the scene are grouped under terrain and water in the GPU profiler.
-
-The supplied 1536x864 WebP is the projective texture for the rest geometry.
-The release workflow decodes it once without resizing. For local builds run
-    magick TwilightLake.webp -depth 8 RGBA:Textures/TwilightLake.rgba
-in tools/benchmark after creating Textures, and copy it next to the executable
-with the same directory structure.
+C switches between the original framing and a moving camera. R restarts the
+scene, I toggles the balloon, Space pauses and F11 toggles fullscreen.
+Twilight uses a dedicated dusk sky, a depth shadow map and a mirrored render
+of the scene for water reflections. The regular alpine time presets, GTAO
+and DXR are unavailable here. No reference photograph is loaded or required.
