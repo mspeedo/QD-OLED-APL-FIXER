@@ -109,7 +109,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float3 normalTex=g_TexGrassNormal.SampleLevel(g_AnisoWrap,p.xz*.44,lod).xyz*2-1;
         n=normalize(n+float3(normalTex.x,0,normalTex.y)*.27);
     }else if(m==3 || m==6 || m==19 || m==21 || m==22){
-        float2 board=m==21?p.zx:st;
+        float2 board=m==21 && abs(n.y)>.62?p.zx:st;
+        if(m==3 && p.y>3.64 && p.z>21 && p.z<22.5)board=board.yx;
         float id=floor(board.y*5.2);
         float seed=Hash21(float2(id,3));
         float w=frac(board.y*5.2);
@@ -130,10 +131,18 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         // fabric folds and shelving vary with the direction through the pane.
         float2 room=p.xy-V.xy*(.51/max(.18,abs(V.z)));
         float glow=Noise2D(room*float2(2.4,1.9));
+        float2 shelving=room*float2(3,3.8);
+        float2 region=frac(shelving);
+        float bookSpines=Noise2D(float2(room.x*37,floor(shelving.y)*17));
+        float interior=lerp(.22,1.,smoothstep(.27,.58,region.y+.44*bookSpines));
+        float muntin=smoothstep(.018,.056,min(region.x,1-region.x));
         float folds=.69+.31*Noise2D(room*float2(28,1.1));
         float shelf=smoothstep(.025,.079,abs(frac(room.y*2.9)-.5));
         float glass=pow(1-saturate(dot(n,V)),5);
         emit=float3(1,.416,.123)*(11+485*glow*glow*folds*(.11+.89*shelf))*(1-.66*glass);
+        emit*=lerp(.51,1.36,interior)*(.64+.36*muntin);
+        float2 lampUV=(frac(room*float2(.92,.9))-.5)*float2(14,21);
+        emit+=float3(310,165,73)*exp2(-dot(lampUV,lampUV));
         if(p.z>50)emit=float3(1,.49,.21)*(96+286*glow);
         albedo=float3(.026,.039,.061);rough=.15;
     }else if(m==5 || m==12 || m==13){
@@ -153,9 +162,12 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             rough=.69-.46*wet;
         }else{
             float2 tile=m==12?float2(p.z*.31+p.x*2.8,p.y*5.8):st*float2(2.67,5.68);
+            tile+=float2(.095,.046)*(Noise2D(tile*4.8)-.5);
+            if(m==13)tile.x+=.39*Hash21(floor(tile.y).xx);
             tile.x+=floor(tile.y)*.5;
             float2 edge=min(frac(tile),1-frac(tile));
-            float mortar=smoothstep(.02,.09,min(edge.x,edge.y));
+            float mortar=smoothstep(.017,.113,min(edge.x,edge.y));
+            n=normalize(n+float3(sign(.5-frac(tile.x)),sign(.5-frac(tile.y)),0)*.35*(1-mortar));
             albedo=m==12?float3(.053,.065,.09)*(.59+rock.r):rock*float3(.96,.82,.67);
             albedo*=lerp(.29,.76+.47*Hash21(floor(tile)),mortar);
             rough=m==12?.39:.67;
@@ -224,8 +236,19 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         float graze=saturate(dot(n,normalize(float3(-.76,.29,.45))));
         if(m==5 || m==14 || m==8 || m==9 || m==15)
             c+=float3(1,.67,.34)*(.14+.86*sh)*graze*(3.9+46*rim)*(.26+.74*Noise2D(st*83));
-        if(m==6)c+=float3(12,10,7)*smoothstep(.06,.29,p.y);
-        if(m==5)c+=albedo*(9+14*graze);
+        if(m==6)c+=float3(9,8,7)*smoothstep(.06,.29,p.y)*(.24+.76*saturate(-n.z));
+        if(m==8 || m==9 || m==15){
+            float translucency=saturate(dot(-n,L))*(.26+.74*sh);
+            float fleck=Noise2D(p.xy*9+p.z*2);
+            c+=float3(1,.61,.16)*translucency*smoothstep(.4,.8,fleck)*(m==8?64:32);
+        }
+        if(m==5)c+=albedo*(12+20*graze);
+        if(m==4 || m==3 || m==13 || m==12 || m==21){
+            float abrasion=Fbm4(st*5.7);
+            float warmEdge=saturate(dot(n,normalize(float3(-.75,.48,-.41))));
+            c*=.64+.77*abrasion;
+            c+=albedo*float3(1,.69,.34)*pow(warmEdge,3)*(3+17*abrasion);
+        }
         if(p.x>8 && p.z>13)c+=albedo*float3(64,85,6)*exp(-.43*dot(p.xz-float2(10.2,16.7),p.xz-float2(10.2,16.7)));
     }
     if(m==19 && p.z>100)c+=albedo*float3(42,14,2)*DuskBurn(t);
@@ -247,12 +270,12 @@ float DuskLobe(float3 ray,float3 source,float width,float spread){
 float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float t=g_CamPos.w;
     float3 N=LakeNormal(p.xz,t,dist,V,.74*g_ScreenParams.w);
-    N.xz*=float2(.29,.40);
+    N.xz*=float2(.29,.45);
     float2 swell=LakeRippleSlope(p.xz*float2(.54,1.92)-float2(.29,.58)*t);
     N.xz+=swell*float2(.0018,.0032)/(1+.28*dot(footprint,footprint));
     float2 q=p.xz*float2(1.63,5.25);
     float2 r=LakeRippleSlope(q-float2(t*.96,t*.54));
-    N=normalize(N+float3(r.x*.0021,0,r.y*.0029)/(1+dot(footprint,footprint)));
+    N=normalize(N+float3(r.x*.0037,0,r.y*.0044)/(1+dot(footprint,footprint)));
     float3 R=LakeReflection(-V,N);
     // Look up the mirrored camera along the reflected ray. At grazing
     // incidence, attenuate the offset if it would pass the frame boundary.
@@ -279,20 +302,23 @@ float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float3 L=normalize(float3(duskWest,1));
     float azimuth=R.x*L.z-R.z*L.x;
     float2 sun=float2(azimuth*40,(R.y-L.y)*6.3);
-    float flash=smoothstep(-.012,.024,N.z+.25*N.x);
+    float2 capillary=p.xz*float2(2.4,12.7)-t*float2(.85,.51);
+    float ridge=Noise2D(capillary+6*N.xz);
+    float specTilt=N.z+.28*N.x+.041*(ridge-.5);
+    float flash=smoothstep(.002,.021,specTilt);
     float glint=exp2(-dot(sun,sun));
-    c+=float3(102,51,26)*glint*(.21+1.52*flash);
+    c+=float3(94,49,26)*glint*(.12+1.83*flash);
     float pier=DuskLobe(R,float3(-5.34,1.10,15.6),.013,.09)
               +DuskLobe(R,float3(-2.17,1.07,15.6),.013,.09)
               +DuskLobe(R,float3(-.805,2.17,16.1),.012,.10);
     float cabin=DuskLobe(R,float3(3.54,2.89,19.5),.016,.115)
                +DuskLobe(R,float3(5.78,2.81,21.8),.025,.11)
                +DuskLobe(R,float3(6.91,2.69,21.8),.033,.11);
-    c+=float3(1,.52,.21)*(.14+1.32*flash)*
-        (pier*185*(1-smoothstep(14,16,p.z))+cabin*121*(1-smoothstep(15,19,p.z)));
+    c+=float3(1,.49,.18)*(.018+1.76*flash*flash)*
+        (pier*137*(1-smoothstep(14,16,p.z))+cabin*86*(1-smoothstep(15,19,p.z)));
     float2 dock=abs(p.xz-float2(-2.77,17.05))-float2(2.94,1.16);
     float2 boat=(p.xz-float2(-1.14,14.85))/float2(1.12,.81);
-    c*=1-.76*exp2(-2.3*length(max(dock,0)));
+    c*=1-.64*exp2(-2.3*length(max(dock,0)));
     c*=1-.84*exp2(-1.4*dot(boat,boat));
     return c;
 }

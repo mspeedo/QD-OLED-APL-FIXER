@@ -14,13 +14,13 @@ float3 DuskSky(float3 ray,float t){
     float2 q=ray.xy/max(.01,ray.z);
     float h=max(q.y,0);
     float2 delta=q-duskWest;
-    float2 halo=delta*float2(3.9,12.5);
+    float2 halo=delta*float2(4.5,15.5);
     float warm=exp2(-dot(halo,halo));
-    float3 c=lerp(float3(37,34,41),float3(14,19,32),smoothstep(.025,.25,h));
+    float3 c=lerp(float3(31,30,39),float3(15,19,30),smoothstep(.025,.25,h));
     c=lerp(c,float3(6,9,17),smoothstep(.17,.43,h));
-    c+=float3(72,21,3)*warm;
+    c+=float3(87,23,3)*warm;
     float2 band=delta*float2(10.2,32);
-    c+=float3(198,53,7)*exp2(-dot(band,band));
+    c+=float3(224,55,6)*exp2(-dot(band,band));
     // Crescent relief and earthshine. The lunar limb stays independent
     // of the sun scattering term and uses the same ray in the lake.
     float2 moon=(q-float2(-.519,.343))/.016;
@@ -42,20 +42,23 @@ float3 DuskSky(float3 ray,float t){
     // Low stratus in perspective. A distorted density field is sampled a
     // second time on the sunward side to expose silver and copper fringes.
     [branch] if(h<.359){
-        float2 p=float2(q.x*9,13*log2(.084+h))-float2(.017*t,.011*t);
-        p+=float2(.43,-.83)*Noise2D(p*.72);
-        p+=float2(.19,.32)*Noise2D(p*1.91);
+        float2 p=float2(q.x*10.4,8.8*log2(.085+h))-float2(.017*t,.011*t);
+        p+=float2(.35,-.58)*Noise2D(p*.72);
+        p+=float2(.14,.19)*Noise2D(p*1.91);
         float n=.66*Fbm4(p)+.25*Fbm4(p*4.77)+.09*Noise2D(p*32);
         float lit=.7*Fbm4(p+float2(-.024,-.183))+.30*Noise2D(p*5+float2(0,-.8));
-        float a=smoothstep(.366,.588,n)*(1-smoothstep(.185,.359,h));
+        float a=smoothstep(.392,.567,n)*(1-smoothstep(.185,.355,h));
+        a*=.68+.32*smoothstep(.055,.122,h);
         float edge=saturate((n-lit)*4.2+.22);
         float3 cloud=lerp(float3(24,18,24),float3(6,8,14),smoothstep(.05,.225,h));
         cloud*=1.24-.60*smoothstep(.43,.64,n);
         cloud+=float3(1,.38,.16)*(.18+warm)*(.64+edge*edge*87);
-        cloud+=float3(21,8,3)*warm;
+        cloud+=float3(17,7,3)*warm;
         c=lerp(c,cloud,a);
     }
-    float2 core=delta*float2(26,79);
+    float2 core=delta*float2(29,93);
+    float strata=Fbm4(float2(37*q.x-.025*t,489*h));
+    c*=1+warm*.8*(strata-.51);
     return c+float3(812,350,73)*exp2(-dot(core,core));
 }
 
@@ -76,17 +79,20 @@ float3 ValleyAir(float3 color,float3 world,float3 ray,float t){
         float3 p=g_CamPos.xyz+slope*(z0+.5*dz-g_CamPos.z);
         float2 wind=p.xz-float2(.125,.043)*t;
         float lift=Noise2D(wind*.044);
-        float top=farBank?5.4:2.33;
-        top+=1.38*smoothstep(19,70,-p.x)+1.85*(lift-.5);
-        float layer=(p.y-top)/(farBank?1.13:.77);
+        float top=farBank?5.45:2.10;
+        float patch=Noise2D(wind*float2(.103,.023)+1.4);
+        float distanceFromLake=1-smoothstep(-52,-19,p.x);
+        top+=1.17*(patch-.5)+.57*distanceFromLake;
+        top+=1.63*smoothstep(19,70,-p.x)+2.6*(lift-.5);
+        float layer=(p.y-top)/(farBank?.91:.58);
         [branch] if(abs(layer)<2.8){
-            float3 q=float3(wind.x*.157,layer*.72,wind.y*.115);
+            float3 q=float3(wind.x*.275,layer*.63,wind.y*.086);
             float roll=DuskNoise3(q);
             float detail=DuskNoise3(q*2.85+float3(7,.083*t,4));
-            float n=.52*roll+.29*detail+.19*lift;
+            float n=.36*roll+.25*detail+.15*lift+.24*patch;
             float v=layer+1.53*(.49-n);
-            float density=exp2(-2.41*v*v)*smoothstep(.335,.718,n);
-            float tau=density*dz*(farBank?.045:.077)/max(ray.z,.45);
+            float density=exp2(-2.11*v*v)*smoothstep(.36,.67,n)*(.16+.96*patch);
+            float tau=density*dz*(farBank?.040:.082)/max(ray.z,.45);
             float lost=1-exp(-tau);
             float3 air=lerp(float3(12,16,23),float3(28,34,43),saturate(.58+.33*layer+.33*(detail-.5)));
             scatter+=trans*lost*air;

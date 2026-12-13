@@ -71,7 +71,11 @@ struct Mesh {
             for(int i=0;i<sides;i++){
                 float b=tau*i/sides;
                 Vec3 n={std::cos(a)*std::cos(b),std::sin(a),std::cos(a)*std::sin(b)};
-                float s=m==Stone?.86f+.23f*rand01():1;
+                float s=m==Stone?.85f+.25f*rand01():1;
+                if(m==Stone){
+                    n.y=std::copysign(std::pow(std::abs(n.y),.77f),n.y);
+                    n.x+=n.y*.18f*std::sin(x);
+                }
                 if(m==Stone && (j==0||j==rings))s=1;
                 vertex(p+Vec3{n.x*rx*z/focal,n.y*ry*z/focal,n.z*rz}*s,n,m);
                 if(j){
@@ -80,6 +84,19 @@ struct Mesh {
                     ids.insert(ids.end(),{l,r,r+k,l,r+k,l+k});
                 }
             }
+        }
+    }
+    void lantern(float x,float y,float z,float scale){
+        float r=.081f*scale;
+        Vec3 center=at(x,y,z),u={0,r,0};
+        tube(center-u*1.04f,center+u,r*.72f,r*.83f,Lamp,8);
+        tube(center-u*1.28f,center-u*1.04f,r*.93f,r,Metal,8);
+        tube(center+u,center+u*1.54f,r*1.18f,r*.39f,Metal,8);
+        tube(center+u*1.5f,center+u*1.82f,r*.33f,r*.24f,Metal,8);
+        for(int i=0;i<5;i++){
+            float a=i*tau/5;
+            Vec3 v={r*std::cos(a),0,r*std::sin(a)};
+            tube(center+v*.78f-u,center+v*.92f+u,r*.069f,r*.069f,Metal,5);
         }
     }
     void house(){
@@ -99,6 +116,8 @@ struct Mesh {
         }
         auto window=[&](float x,float y,float w,float h,float z,int cols){
             panel(x,y,x+w,y+h,z,Glass);
+            block(x-3,y+h,x+w+3,y+h+3,z-.13f,0,-.8f,z+.015f,Wood);
+            block(x-3,y-3,x+w+3,y,z-.12f,0,1,z+.02f,Wood);
             for(int i=0;i<=cols;i++)beam(x+w*i/cols,y,x+w*i/cols,y+h,z-.08f,(i==0||i==cols)?2.4f:1.1f);
             for(int j=0;j<=2;j++)beam(x,y+j*h/2,x+w,y+j*h/2,z-.09f,j==1?1.2f:2.5f);
         };
@@ -113,12 +132,34 @@ struct Mesh {
         window(985,393,25,26,21.51f,2);
         oval(1010,448,21.5f,2.1f,2.1f,.04f,Metal,5,8);
         beam(964,365,964,388,19.65f,.85f,Metal);
-        oval(964,394,19.6f,6,9,.095f,Lamp);
+        lantern(964,394,19.6f,1.22f);
+        // Mortised porch beams, joists and exposed gable battens.
+        for(int j=0;j<20;j++){
+            float x=936+10.3f*j;
+            float top=242+std::abs(x-1024)*(x<1024?1.26f:.87f);
+            if(top<345 && (x<1025 || x>1054))
+                block(x,top,x+2.7f,354,21.64f,.4f,1,21.83f,Wood);
+        }
+        for(int j=0;j<15;j++){
+            float x=845+j*21.7f;
+            float y=373-(x-837)*.175f;
+            tube(at(x,y+5,18.79f),at(x+36,354,21.89f),.048f,.059f,Wood,5);
+        }
+        for(float x:{946.f,1071.f,1161.f}){
+            float y=373-(x-837)*.175f;
+            beam(x,y+35,x-23,y+5,18.85f,2.1f);
+            tube(at(x,y+7,18.93f),at(x+30,355,21.79f),.067f,.077f,Wood);
+        }
         for(float x:{874.f,943.f,1081.f,1152.f})beam(x,489,x,517,19,4.4f);
         for(int j=0;j<4;j++)beam(978+13.f*j,385,978+13.f*j,480,21.58f,1.3f);
         // Veranda with open bays, steps, railings and chair.
         quad(at(837,372,18.9f),at(1171,311,18.9f),at(1182,337,22),at(930,346,22),Roof);
         beam(837,372,1171,311,18.85f,6);
+        for(int row=1;row<=6;row++){
+            float f=row/7.f;
+            Vec3 a=at(837,372,18.9f),b=at(1171,311,18.9f);
+            tube(a+(at(930,346,22)-a)*f,b+(at(1182,337,22)-b)*f,.023f,.023f,Roof,5);
+        }
         block(862,483,1161,495,18.7f,37,-12,22,Wood);
         for(float x:{871.f,950.f,1073.f,1163.f}){
             float y=373-(x-837)*.175f;
@@ -160,15 +201,23 @@ struct Mesh {
         for(float x:{396.f,429.f,501.f,529.f,541.f,565.f,604.f,617.f,687.f,746.f,775.f}){
             bool nearSide=x==396||x==501||x==565||x==617||x==775;
             float z=nearSide?15.7f:18.4f;
-            beam(x,nearSide?506.f:495.f,x,592,z,nearSide?8.f:6.f);
+            bool lampPost=x==396||x==617;
+            beam(x,lampPost?515.f:nearSide?506.f:495.f,x,592,z,nearSide?8.f:6.f);
             for(int j=0;j<4;j++)beam(x-7,518+j*2.f,x+7,519+j*2.f,z-.13f,.85f);
         }
         beam(744,401,744,532,16.3f,4.8f);beam(707,405,749,409,16.2f,3.8f);
         beam(723,407,744,437,16.2f,2.4f);beam(714,405,714,425,16.2f,.85f);
         for(Vec3 l:{Vec3{398,508,15.6f},Vec3{618,510,15.6f},Vec3{714,434,16.1f}}){
-            block(l.x-5,l.y-7,l.x+5,l.y+7,l.z,2,-1,l.z+.16f,Lamp);
-            beam(l.x-7,l.y-8,l.x+7,l.y-8,l.z-.02f,1.9f);
-            beam(l.x-7,l.y+8,l.x+7,l.y+8,l.z-.02f,1.9f);
+            lantern(l.x,l.y,l.z-.12f,1.12f);
+        }
+        // Tapered coopered barrel with iron hoops.
+        Vec3 cask=at(723,525,17.41f);
+        Vec3 up={0,1,0};
+        tube(cask,cask+up*.26f,.204f,.236f,Wood,16);
+        tube(cask+up*.26f,cask+up*.54f,.236f,.204f,Wood,16);
+        for(float h:{.03f,.14f,.39f,.50f}){
+            float r=.249f-.12f*std::abs(h-.26f);
+            tube(cask+up*h,cask+up*(h+.021f),r,r,Metal,16);
         }
         for(int j=0;j<2;j++){
             // Rope tails have a short catenary-like sag at the tie points.
@@ -326,7 +375,7 @@ struct Mesh {
             }
         }
         // Tufts with roots sampled from the same height field as the mesh.
-        for(int i=0;i<41000;i++){
+        for(int i=0;i<49700;i++){
             float z=4+rand01()*21,x=waterline(z)+.1f+rand01()*12;
             if(x>1.47f*z || (x>1.5f && x<11.f && z>18) ||
                (x>2.7f && x<4.8f && z>15.9f)) continue;
@@ -341,23 +390,36 @@ struct Mesh {
                 Vec3 top=p+lean*height;
                 quad(p-side,p+side,top+side*.035f,top-side*.035f,Grass,.55f+.45f*rand01());
             }
-            if(rand01()<.025f)flower({x,y,z},height*1.6f,rand01());
+            if(rand01()<.024f)flower({x,y,z},height*1.6f,rand01());
+            if((x>3.9f && z<11) && rand01()<.014f){
+                Vec3 base={x,y,z};
+                float stalk=.33f+rand01()*.46f;
+                for(int s=0;s<7;s++)
+                    flower(base+Vec3{rand01()*.04f,s*.031f,rand01()*.036f},stalk,.44f);
+            }
         }
         for(float x:{918.f,941.f,1051.f,1125.f,1159.f}){
             Vec3 p=at(x,511,17.55f);p.y=terrain(p.x,p.z);
             tube(p,p+Vec3{0,.32f,0},.17f,.25f,Basket,12);
-            for(int j=0;j<31;j++)flower(p+Vec3{(rand01()-.5f)*.51f,.28f,(rand01()-.5f)*.4f},.23f+.48f*rand01(),.16f);
+            for(int j=0;j<46;j++){
+                float a=j*2.399f;
+                Vec3 root=p+Vec3{(rand01()-.5f)*.35f,.28f,(rand01()-.5f)*.33f};
+                Vec3 stem=Vec3{std::cos(a)*.32f,.11f+.27f*rand01(),std::sin(a)*.32f};
+                Vec3 w=Vec3{-stem.z,0,stem.x}*.23f;
+                quad(root,root+stem*.7f+w,root+stem,root+stem*.43f-w,Leaves,.91f);
+                flower(root+stem*.55f,.13f+.36f*rand01(),.16f);
+            }
         }
     }
     void flower(Vec3 p,float h,float tint){
         Vec3 top=p+Vec3{.07f*std::sin(p.x*42),h,.06f*std::sin(p.z*54)};
         tube(p,top,.005f,.003f,Grass,3);
-        float r=.015f+.048f*h;
+        float r=(.013f+.047f*h)*(h>.49f?.78f:1.f);
         for(int j=0;j<5;j++){
             float a=tau*j/5;
             Vec3 u={r*std::cos(a),r*std::sin(a),.33f*r*std::sin(3*a)};
-            Vec3 v={-u.y*.53f,u.x*.53f,0};
-            quad(top,top+u*.58f+v,top+u*1.2f,top+u*.58f-v,Petals,tint);
+            Vec3 v={-u.y*.43f,u.x*.43f,.36f*r};
+            quad(top,top+u*.63f+v,top+u*1.16f-Vec3{0,0,r*.39f},top+u*.63f-v,Petals,tint);
         }
     }
     void oak(Vec3 a,Vec3 b,float radius,int level){
@@ -424,6 +486,23 @@ struct Mesh {
             float a=(j+.5f)/12.f;
             Vec3 root=branch+(tip-branch)*a;
             oak(root,root+Vec3{-1.14f,rand01()*1.5f-1.03f,rand01()-.5f},.046f,3);
+        }
+        // Secondary oak limbs cross the brightest sky at the top.
+        for(int i=1;i<8;i++){
+            Vec3 start=elbow+(branch-elbow)*(i/8.f);
+            oak(start,start+Vec3{-.82f,.34f*std::cos(i*3.1f),.33f},.036f,2);
+        }
+        // Broad crowns fill the gap beyond the firefly meadow.
+        for(int i=0;i<16;i++){
+            Vec3 foot={11.8f+rand01()*14,0,22+10*rand01()};
+            foot.y=terrain(foot.x,foot.z);
+            Vec3 crown=foot+Vec3{rand01()-.5f,3.8f+rand01()*2.2f,rand01()-.5f};
+            tube(foot,crown,.19f,.081f,Bark,8);
+            for(int j=0;j<7;j++){
+                float a=j*2.39f;
+                Vec3 limb=crown+Vec3{1.37f*std::sin(a),rand01()*1.7f,1.37f*std::cos(a)};
+                oak(crown-Vec3{0,.74f,0},limb,.08f,2);
+            }
         }
         for(Vec3 r:{Vec3{819,551,18},Vec3{853,570,16.6f},Vec3{908,581,15.9f},
                     Vec3{958,571,15.4f},Vec3{997,579,15},Vec3{1057,580,14.5f},

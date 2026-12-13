@@ -568,8 +568,8 @@ Or pass --lighting twilight to BenchmarkHost12.exe or BenchmarkHost11.exe.
 C switches between the original framing and a moving camera. R restarts the
 scene, I toggles the balloon, Space pauses and F11 toggles fullscreen.
 Twilight uses a dedicated dusk sky, a depth shadow map and a mirrored render
-of the scene for water reflections. The regular alpine time presets, GTAO
-and DXR are unavailable here. No reference photograph is loaded or required.
+of the scene for water reflections. The regular alpine time presets and DXR
+are unavailable here. A toggles ambient occlusion. No reference photograph is loaded or required.
 
 The burner fires in uneven bursts. Press R to return to the first ignition.
 BenchmarkHost11.exe --twilight-preview --width 2560 --height 1440

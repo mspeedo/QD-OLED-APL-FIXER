@@ -450,7 +450,7 @@ struct alignas(16) FrameCB
     float jitterParams[4];
     float sunScreen[4];
     float extraParams[4]; // x=aoEnable, y=frameMod64, z=shadowCascadePass, w=HDR peak nits
-    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=reserved; w=SSAA weight or legacy cloud motion in SL
+    float testParams[4]; // x=reference patterns, y=identical unjittered view, z=twilight; w=SSAA weight or legacy cloud motion in SL
     float temporalParams[4]; // x=previous animation time, y=stable stress sampling, zw=projection jitter
 };
 
@@ -1016,6 +1016,7 @@ TerrainPSIn VSWindowMain(TerrainVSIn v)
         o.pos=mul(float4(o.worldPos,1),g_ViewProj);
         // Keep the tiny emitter visible at the current draw resolution.
         float radius=max(.145,7.5*o.pos.w*g_ScreenParams.w);
+        if(g_TestParams.z>.5)radius=.022*o.pos.w;
         o.pos.xy+=v.uv*radius*float2(g_ScreenParams.y*g_ScreenParams.z,1);
         float beat=sin(t*(1.68+.72*seed)+phase*3.1+.36*sin(a));
         o.meta.y=.045+.955*smoothstep(-.32,.85,beat);
@@ -2527,6 +2528,7 @@ float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
     if (d0 >= 0.99995) return float2(1.0, 1.0);
 
     float2 px = g_ScreenParams.zw;
+    if(g_TestParams.z>.5 && LinearizeDepthPost(d0)>45) return float2(1,1);
     float3 wp0 = ReconstructWorldPos(i.uv, d0);
     float  z0  = LinearizeDepthPost(d0);
 
@@ -2578,6 +2580,7 @@ float2 PSAoAndContactShadow(FullscreenPSIn i) : SV_Target
         }
     }
     float gtao = saturate(1.0 - (occSum * (1.0 / 6.0)) * 1.18);
+    if(g_TestParams.z>.5) return float2(gtao,1);
 
     float rayLen = clamp(0.32 + z0 * 0.042, 0.35, 2.4);
     float3 rayStart = wp0 + N * (0.012 + z0 * 0.0015) + g_SunDir.xyz * (0.018 + z0 * 0.0018);
@@ -2668,6 +2671,13 @@ float MeadowSun(float3 wp)
 
 float4 PSComposite(FullscreenPSIn i) : SV_Target
 {
+    [branch] if(g_TestParams.z>.5){
+        int3 xy=int3(i.pos.xy,0);
+        float3 rgb=g_PostTex1.Load(xy).rgb;
+        float ao=saturate(g_PostTex2.Load(xy).x);
+        float ambient=1-smoothstep(29,108,max(rgb.r,max(rgb.g,rgb.b)));
+        return float4(rgb*lerp(1,ao*ao,.77*ambient),1);
+    }
     int3 pixel = int3(i.pos.xy, 0);
     float d0 = g_DepthTex.Load(pixel);
     if (d0 >= 0.99995)
@@ -3001,6 +3011,13 @@ float4 PSFireflyPresent(FireflyPresentIn i) : SV_Target
     float2 footprint=fwidth(i.uv);
     float core=exp2(-47*max(0.0,dot(i.uv,i.uv)-max(.026,.25*dot(footprint,footprint))));
     float alpha=i.meta.y*core;
+    if(g_TestParams.z>.5){
+        float d2=dot(i.uv,i.uv);
+        float pin=exp2(-2450*max(0,d2-.00135));
+        float aura=.011*exp2(-111*d2)+.0023*exp2(-7*d2);
+        float sparkle=.019*exp2(-1500*min(i.uv.x*i.uv.x,i.uv.y*i.uv.y)-24*d2);
+        alpha=i.meta.y*saturate(pin+aura+sparkle);
+    }
     clip(alpha-0.00005);
     float2 uv=i.pos.xy*g_ScreenParams.zw;
     // The opaque depth buffer is at the jittered input resolution.
@@ -3019,7 +3036,8 @@ float4 PSFireflyPresent(FireflyPresentIn i) : SV_Target
     float4 visible=step(i.pos.z-1e-6,z);
     alpha*=lerp(lerp(visible.x,visible.y,f.x),lerp(visible.z,visible.w,f.x),f.y);
     clip(alpha-0.00005);
-    float3 nits=lerp(SamplePresentScene(uv),float3(.21,1,.047)*10000.0,alpha);
+    float3 insect=g_TestParams.z>.5?float3(.724,1,.068):float3(.21,1,.047);
+    float3 nits=lerp(SamplePresentScene(uv),insect*10000.0,alpha);
     int modeId=int(g_SunColorNits.w+0.5);
     if(modeId!=0)nits=MapHDRPeak(nits,g_ExtraParams.w);
     return EncodePresentNits(nits,modeId);
@@ -4585,9 +4603,9 @@ static void UpdateInteractiveTitle(HWND hwnd, const WindowState &st)
     }
     if(st.twilight){
         wchar_t title[320];
-        std::swprintf(title,320,L"Twilight Lake | C:Camera %ls | R:Restart | %ls | B:Bloom %ls | I:Balloon %ls | Space:Pause | F11:Fullscreen | H:Stats | G:GPU",
+        std::swprintf(title,320,L"Twilight Lake | C:Camera %ls | R:Restart | %ls | B:Bloom %ls | I:Balloon %ls | A:AO %ls | Space:Pause | F11:Fullscreen | H:Stats | G:GPU",
             CameraLabel(st.cameraMode),st.dlss?L"DLSS":(st.enableTaa?L"T:TAA ON":L"T:TAA OFF"),
-            st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF");
+            st.enableBloom?L"ON":L"OFF",st.enableBalloons?L"ON":L"OFF",st.enableAo?L"ON":L"OFF");
         SetWindowTextW(hwnd,title);
         return;
     }
@@ -4765,7 +4783,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == 'H' && !(lParam & (1L << 30))) { st->hdrStats = !st->hdrStats; st->titleDirty = true; return 0; }
             if (wParam == 'G' && !(lParam & (1L << 30))) { st->gpuProfile = !st->gpuProfile; st->titleDirty = true; return 0; }
             if (wParam == 'C' && !(lParam & (1L << 30)))      { st->cameraMode = 1 - st->cameraMode; st->freezeDirty = true; st->titleDirty = true; return 0; }
-            if(st->twilight && (wParam=='1'||wParam=='2'||wParam=='3'||wParam=='A'||wParam=='J')) return 0;
+            if(st->twilight && (wParam=='1'||wParam=='2'||wParam=='3'||wParam=='J')) return 0;
             if (wParam == '1' && !(lParam & (1L << 30)))      { st->lightingMode = 0; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '2' && !(lParam & (1L << 30)))      { st->lightingMode = 1; st->freezeDirty = true; st->titleDirty = true; return 0; }
             if (wParam == '3' && !(lParam & (1L << 30)))      { st->lightingMode = 2; st->freezeDirty = true; st->titleDirty = true; return 0; }
@@ -5270,7 +5288,6 @@ static int RunBenchmark(int argc, char **argv)
     if(cfg.twilight){
         if(cfg.rtMode) std::printf("[Twilight] Using the dusk raster renderer with planar reflections.\n");
         cfg.rtMode=0;
-        cfg.enableAo=false;
         sceneHLSL+=kTwilightAirHlsl;
         sceneHLSL+=kTwilightHlsl;
         sceneHLSL+=kTwilightWaterHlsl;
@@ -6682,6 +6699,7 @@ static int RunBenchmark(int argc, char **argv)
         fcb.extraParams[2] = 0.0f;
         fcb.extraParams[3] = cfg.peakNits;
         fcb.testParams[0] = winState.patterns ? 1.0f : 0.0f;
+        fcb.testParams[2] = cfg.twilight ? 1.0f : 0.0f;
         fcb.testParams[1] = std::memcmp(&vpNoJit,&prevViewProjNoJit,sizeof(Mat4))==0 ? 1.0f : 0.0f;
         if (refAccumulating) fcb.testParams[3]=1.0f/float(cfg.ssaaSamples);
         else if(useSL&&cfg.legacyCloudMotion)fcb.testParams[3]=1.0f;
@@ -6809,6 +6827,23 @@ static int RunBenchmark(int argc, char **argv)
         };
 
         gpuProfiler.SetEnabled(winState.gpuProfile,device.Get());
+        auto drawAo=[&](){
+                ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
+                context->OMSetRenderTargets(1, aoOut0, nullptr);
+                ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
+                context->PSSetShaderResources(0, 3, aoIn0);
+                context->PSSetShader(psAo.Get(), nullptr, 0);
+                context->Draw(3, 0);
+                context->PSSetShaderResources(0, 3, nullSrvs);
+
+                ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
+                context->OMSetRenderTargets(1, aoOut1, nullptr);
+                ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
+                context->PSSetShaderResources(0, 3, aoIn1);
+                context->PSSetShader(psAoBlur.Get(), nullptr, 0);
+                context->Draw(3, 0);
+                context->PSSetShaderResources(0, 3, nullSrvs);
+        };
         gpuProfiler.Begin(context.Get());
         if(cfg.twilight){
             const float zero[4]={},one[4]={1,1,1,1};
@@ -6860,9 +6895,9 @@ static int RunBenchmark(int argc, char **argv)
             context->DrawIndexed(duskLake-duskSky,duskSky,0);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::TerrainRock);
             uploadCB(fcb);
-            ID3D11RenderTargetView* outputs[]={sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
+            ID3D11RenderTargetView* outputs[]={winState.enableAo?ambientRtv.Get():sceneRtv.Get(),motionRtv.Get(),slDepthRtv.Get()};
             context->OMSetRenderTargets(useSL?3:1,outputs,depthDsv.Get());
-            context->ClearRenderTargetView(sceneRtv.Get(),zero);
+            context->ClearRenderTargetView(outputs[0],zero);
             context->ClearDepthStencilView(depthDsv.Get(),D3D11_CLEAR_DEPTH,1.f,0);
             if(useSL){
                 context->ClearRenderTargetView(motionRtv.Get(),zero);
@@ -6873,7 +6908,27 @@ static int RunBenchmark(int argc, char **argv)
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Trees);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Grass);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Flowers);
+            if(winState.enableAo){
+                context->OMSetDepthStencilState(dsDisabled.Get(),0);
+                context->IASetInputLayout(nullptr);
+                context->VSSetShader(vsFs.Get(),nullptr,0);
+                drawAo();
+            }
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
+            if(winState.enableAo){
+                outputs[0]=sceneRtv.Get();
+                context->OMSetRenderTargets(1,outputs,nullptr);
+                ID3D11ShaderResourceView* aoInputs[]={nullptr,ambientSrv.Get(),nullptr,aoSrv[1].Get()};
+                context->PSSetShaderResources(0,4,aoInputs);
+                context->PSSetShader(psComp.Get(),nullptr,0);
+                context->Draw(3,0);
+                context->PSSetShaderResources(0,13,materials);
+                context->OMSetDepthStencilState(dsDefault.Get(),0);
+                context->OMSetRenderTargets(useSL?3:1,outputs,depthDsv.Get());
+                context->IASetInputLayout(ilTer.Get());
+                context->VSSetShader(vsTer.Get(),nullptr,0);
+                context->PSSetShader(psTer.Get(),nullptr,0);
+            }
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Composite);
             context->DrawIndexed(duskLake-duskSky,duskSky,0);
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::Sky);
@@ -7094,21 +7149,7 @@ static int RunBenchmark(int argc, char **argv)
         {
             if(winState.enableAo)
             {
-                ID3D11RenderTargetView *aoOut0[1] = { aoRtv[0].Get() };
-                context->OMSetRenderTargets(1, aoOut0, nullptr);
-                ID3D11ShaderResourceView *aoIn0[3] = { nullptr, nullptr, depthSrv.Get() };
-                context->PSSetShaderResources(0, 3, aoIn0);
-                context->PSSetShader(psAo.Get(), nullptr, 0);
-                context->Draw(3, 0);
-                context->PSSetShaderResources(0, 3, nullSrvs);
-
-                ID3D11RenderTargetView *aoOut1[1] = { aoRtv[1].Get() };
-                context->OMSetRenderTargets(1, aoOut1, nullptr);
-                ID3D11ShaderResourceView *aoIn1[3] = { aoSrv[0].Get(), nullptr, depthSrv.Get() };
-                context->PSSetShaderResources(0, 3, aoIn1);
-                context->PSSetShader(psAoBlur.Get(), nullptr, 0);
-                context->Draw(3, 0);
-                context->PSSetShaderResources(0, 3, nullSrvs);
+                drawAo();
             }
 
             gpuProfiler.EndPass(context.Get(),SceneGpuProfiler::AO);
