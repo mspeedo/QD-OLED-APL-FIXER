@@ -238,8 +238,11 @@ struct Mesh {
                     float valley=std::min(1.f,std::abs(a+.45f)*2.65f);
                     float n=FbmCPU(x*.065f,z*.08f,6);
                     float r=FbmCPU(x*.027f-13,z*.054f,5);
-                    float h=layer==0?.022f+.011f*valley:.037f+.036f*valley+.007f*(layer-1);
-                    h+=(.045f*n+.04f*r-.037f)*(.23f+.77f*valley);
+                    float h=layer==0?.005f+.028f*valley:
+                            layer==1?.019f+.055f*valley:.035f+.084f*valley;
+                    h+=.0075f*std::sin(a*39+layer*7)*(.4f+.6f*valley);
+                    h+=(.060f*n+.055f*r-.055f)*(.24f+.76f*valley);
+                    h+=.009f*(Noise2DCPU(x*.78f,z*.45f)-.5f)*valley;
                     float y=-.35f+(2.55f+depth*h)*std::pow(u,.93f);
                     vertex({x,y,z},{0,1,0},Mountain,layer*.5f);
                     if(i&&j){
@@ -251,22 +254,31 @@ struct Mesh {
         }
         // Village and bell tower. Warm points are separate facets on the
         // buildings, so their reflections follow the actual window locations.
-        for(int i=0;i<95;i++){
-            float x=rand01()*840-170,z=57+rand01()*9;
-            float y=471-(z-57)*2.9f,w=4+rand01()*11,h=3+rand01()*6;
+        for(int i=0;i<156;i++){
+            float x=rand01()*980-280,z=57+rand01()*11;
+            float y=469-(z-57)*2.7f,w=5+rand01()*13,h=4+rand01()*6;
             block(x,y-h,x+w,y+8,z,1,-1,z+.61f,Wood);
-            block(x-1,y-h-2,x+w+1,y-h,z-.075f,1,-1,z+.7f,Roof);
+            Vec3 l=at(x-1,y-h,z-.075f),r=at(x+w+1,y-h,z-.075f),peak=at(x+w*.5f,y-h-4,z-.075f);
+            Vec3 depth={0,0,.8f};
+            quad(l,peak,r,r,Masonry);
+            quad(l,peak,peak+depth,l+depth,Roof);quad(peak,r,r+depth,peak+depth,Roof);
+            if(i%4==0)panel(x-2,y-2,x-.6f,y-.4f,z-.21f,Lamp);
             if(rand01()>.27f) panel(x+1,y-h+1,x+2.7f,y-h+3,z-.125f,Glass);
             if(w>9)panel(x+w-4,y-h+1,x+w-2,y-h+3,z-.12f,Glass);
         }
-        block(188,420,197,458,63,3,-2,64,Masonry);
+        block(186,417,198,458,63,3,-2,64,Masonry);
+        block(169,438,213,456,63.4f,3,-2,64.5f,Masonry);
+        for(int i=0;i<6;i++)panel(171+i*7.f,440,173+i*7.f,447,62.9f,Glass);
         panel(190,423,195,432,62.94f,Glass);
-        tube(at(193,420,63),at(193,408,63),.39f,.012f,Roof,6);
-        for(int i=0;i<3200;i++){
-            float z=65+22*rand01(),x=(rand01()-.5f)*2.85f*z;
-            float y=(z-55)*.14f+rand01()*1.1f;
-            float h=1.1f+rand01()*2.9f;
-            tube({x,y-1,z},{x,y+h,z},h*.28f,.005f,DistantPine,5);
+        tube(at(193,417,63),at(193,402,63),.54f,.012f,Roof,6);
+        for(int i=0;i<4600;i++){
+            float z=65+16*rand01(),x=(rand01()-.5f)*2.85f*z;
+            float y=(z-55)*.084f+.35f*Noise2DCPU(x*.7f,z);
+            float h=.37f+rand01()*1.14f;
+            for(int j=0;j<3;j++){
+                float level=j*.24f;
+                tube({x,y+h*level-.25f,z},{x,y+h*(.59f+level),z},h*(.34f-.079f*j),.003f,DistantPine,5);
+            }
         }
     }
     static float waterline(float z){
@@ -301,7 +313,7 @@ struct Mesh {
             }
         }
         // Tufts with roots sampled from the same height field as the mesh.
-        for(int i=0;i<31000;i++){
+        for(int i=0;i<41000;i++){
             float z=4+rand01()*21,x=waterline(z)+.1f+rand01()*12;
             if(x>1.47f*z || (x>1.5f && x<11.f && z>18) ||
                (x>2.7f && x<4.8f && z>15.9f)) continue;
@@ -327,7 +339,7 @@ struct Mesh {
     void flower(Vec3 p,float h,float tint){
         Vec3 top=p+Vec3{.07f*std::sin(p.x*42),h,.06f*std::sin(p.z*54)};
         tube(p,top,.005f,.003f,Grass,3);
-        float r=.023f+.060f*h;
+        float r=.015f+.048f*h;
         for(int j=0;j<5;j++){
             float a=tau*j/5;
             Vec3 u={r*std::cos(a),r*std::sin(a),.33f*r*std::sin(3*a)};
@@ -344,30 +356,47 @@ struct Mesh {
                 Vec3 root=a+(b-a)*(.58f+.42f*rand01());
                 oak(root,root+d*(Length(b-a)*(.49f+.25f*rand01())),radius*.56f,level-1);
             }
-        }else for(int j=0;j<28;j++){
+        }else for(int j=0;j<21;j++){
             Vec3 p=b+Vec3{rand01()-.5f,rand01()-.5f,rand01()-.5f}*.51f;
-            float a0=tau*rand01(),r=.057f+rand01()*.078f;
+            float a0=tau*rand01(),r=.043f+rand01()*.053f;
             Vec3 u={r*std::cos(a0),r*std::sin(a0),r*(rand01()-.5f)};
             Vec3 w={-u.y*.53f,u.x*.53f,r*(rand01()-.5f)};
-            quad(p-u,p+w,p+u,p-w,Leaves,.61f+.56f*rand01());
+            float tint=.69f+.58f*rand01();
+            quad(p-u,p-u*.23f+w,p+u*.44f+w*.81f,p+u,Leaves,tint);
+            quad(p-u,p-u*.23f-w,p+u*.44f-w*.81f,p+u,Leaves,tint);
         }
     }
     void shore(){
         mountains();
         meadow();
-        alpine::Mesh trees{verts,ids};
-        auto start=verts.size();
+        auto fir=[&](Vec3 foot,float h,int count){
+            tube(foot,foot+Vec3{0,h,0},h*.011f,.004f,Bark,7);
+            for(int j=0;j<count;j++){
+                float t=.1f+.89f*(j+rand01())/count;
+                float angle=j*2.39996f+rand01()*.93f;
+                Vec3 f={std::cos(angle),0,std::sin(angle)},s={-f.z,0,f.x},up={0,1,0};
+                float r=h*(.198f-.17f*t)*(.69f+.64f*rand01());
+                Vec3 p=foot+up*(h*t),q=p+f*r-up*(r*(.09f+.29f*rand01()));
+                tube(p,q,r*.028f,.004f,Bark,3);
+                for(int k=0;k<4;k++){
+                    Vec3 c=p+(q-p)*(.21f+.18f*k);
+                    float w=r*(.33f-.057f*k);
+                    Vec3 side=(k%2==0?s:s*(-1.f))*w;
+                    Vec3 b=c+side+f*(.36f*r)-up*(.14f*r);
+                    Vec3 tip=q+side*.28f+up*(.06f*r);
+                    float tint=.61f+.51f*rand01();
+                    quad(c-up*.09f*r,c+up*.115f*r,b,tip,Needles,tint);
+                    quad(c+up*.09f*r,b-up*.11f*r,tip,q,Needles,tint);
+                }
+            }
+        };
         for(Vec3 t:{Vec3{846,181,34},Vec3{938,204,36},Vec3{995,155,33},Vec3{1076,133,35}}){
             Vec3 p=at(t.x,t.y,t.z);
-            trees.spruce({p.x,.72f,p.z},p.y-.72f,rand01()*96);
+            fir({p.x,.72f,p.z},p.y-.72f,263);
         }
         for(int i=0;i<85;i++){
             float x=rand01()*36,z=30+rand01()*20;
-            trees.spruce({x,terrain(x,z)-.1f,z},3.5f+rand01()*5.4f,rand01()*82);
-        }
-        for(auto j=start;j<verts.size();j++){
-            auto& v=verts[j];
-            v.meta[0]=v.meta[0]==-float(alpine::Needles)?float(Needles):float(Bark);
+            fir({x,terrain(x,z)-.1f,z},3.5f+rand01()*5.4f,95);
         }
         Vec3 trunk=at(1542,593,8.9f);trunk.y=terrain(trunk.x,trunk.z)-.23f;
         Vec3 fork=at(1494,104,9.3f);
@@ -389,8 +418,15 @@ struct Mesh {
                     Vec3{1502,694,8.9f},Vec3{1164,765,6.55f},Vec3{1285,812,5.7f},
                     Vec3{1500,831,5.4f},Vec3{961,865,5.23f},Vec3{759,801,6.35f},
                     Vec3{908,742,7.55f},Vec3{1020,736,7.6f},Vec3{625,878,5.23f}}){
-            float s=r.z<11? (r.x>1050?104.f:51.f):r.x>1070?59.f:36.f;
+            float s=r.z<11? (r.x>1050?110.f:51.f):r.x>1070?60.f:36.f;
             oval(r.x,r.y,r.z,s,s*(.42f+.43f*rand01()),s*r.z/focal*.66f,Stone);
+            for(int i=0;i<5;i++){
+                float z=r.z+rand01()*.53f-.35f;
+                float x=r.x+(rand01()-.5f)*3.2f*s;
+                float y=432+(2.2f-std::max(0.f,terrain((x-768)*z/focal,z)))*focal/z;
+                float rad=s*(.17f+.33f*rand01());
+                oval(x,y,z,rad,rad*.75f,z*rad/focal*.8f,Stone,7,10);
+            }
         }
     }
     void water(){
