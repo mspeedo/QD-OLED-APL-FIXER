@@ -67,18 +67,38 @@ struct Mesh {
     void oval(float x,float y,float z,float rx,float ry,float rz,Surface m,int rings=10,int sides=18){
         Vec3 p=at(x,y,z);
         uint32_t base=uint32_t(verts.size());
+        bool boulder=m==Stone && rx>=34;
+        if(boulder){
+            // Preserve the smaller stones' positions when changing tessellation.
+            for(int i=0;i<(rings+1)*sides;i++)rand01();
+            rings=24;sides=44;
+        }
         for(int j=0;j<=rings;++j){
             float a=(float(j)/rings-.5f)*tau*.5f;
             for(int i=0;i<sides;i++){
                 float b=tau*i/sides;
                 Vec3 n={std::cos(a)*std::cos(b),std::sin(a),std::cos(a)*std::sin(b)};
-                float s=m==Stone?.85f+.25f*rand01():1;
-                if(m==Stone){
+                float s=1;
+                if(boulder){
+                    // Weathered facets with broad fracture planes and a sloping cap.
+                    if(!j || j==rings)n={0,j?1.f:-1.f,0};
+                    float u=n.x+.47f*n.z,v=n.y-.34f*n.z;
+                    float mass=FbmCPU(x+u*1.72f,z+v*1.84f,4);
+                    float joint=std::abs(Noise2DCPU(x+u*3,z+v*2)-.5f);
+                    s=.93f+.32f*(mass-.46f)+.10f*std::min(.4f,joint*3);
+                    Vec3 q=n*s;
+                    q.y=std::min(q.y,.78f+.16f*q.x*std::sin(x)-.14f*q.z);
+                    q.x=ClampF(q.x,-.84f+.17f*q.y,.88f-.28f*q.y);
+                    q.y+=.13f*q.x*std::cos(z)+.014f*std::sin(17*u+13*v);
+                    uint32_t id=vertex(p+Vec3{q.x*rx*z/focal,q.y*ry*z/focal,q.z*rz},n,m);
+                    verts[id].uv[0]=1-SmoothstepF(.005f,.06f,joint);
+                }else if(m==Stone){
+                    s=.85f+.25f*rand01();
                     n.y=std::copysign(std::pow(std::abs(n.y),.77f),n.y);
                     n.x+=n.y*.18f*std::sin(x);
                 }
                 if(m==Stone && (j==0||j==rings))s=1;
-                vertex(p+Vec3{n.x*rx*z/focal,n.y*ry*z/focal,n.z*rz}*s,n,m);
+                if(!boulder)vertex(p+Vec3{n.x*rx*z/focal,n.y*ry*z/focal,n.z*rz}*s,n,m);
                 if(j){
                     auto l=base+(j-1)*sides+i,r=base+(j-1)*sides+(i+1)%sides;
                     uint32_t k=sides;
@@ -291,7 +311,7 @@ struct Mesh {
         if(u<=split) return (1-v)*y(a)+v*LerpF(y(b),y(b+1),u/std::max(split,.00001f));
         return v*y(b+1)+(1-v)*LerpF(y(a),y(a+1),(u-split)/(1-split));
     }
-    struct Lot { float x,z,r; };
+    struct Lot { float x,z,r,w,d,c,s; };
     static bool occupied(const std::vector<Lot>& lots,float x,float z,float radius){
         for(const auto& l:lots){
             float dx=x-l.x,dz=z-l.z;
@@ -385,7 +405,7 @@ struct Mesh {
             float grade=std::abs(ground(valley,x+w,z)-ground(valley,x-w,z))
                        +std::abs(ground(valley,x,z+d)-ground(valley,x,z-d));
             if(!church && grade>.36f)return;
-            lots.push_back({x,z,radius});
+            lots.push_back({x,z,radius,w,d,std::cos(yaw),std::sin(yaw)});
             chalet({x,y,z},yaw,w,d,church?.49f:scale*(.29f+.14f*rand01()+(rand01()<.24f?.23f:0)),church);
         };
         build(-36.27f,68.6f,.37f,1,true);
@@ -431,6 +451,41 @@ struct Mesh {
             }
             turn+=1.34f;
         }
+    }
+    void gardens(const Range& r,const std::vector<Lot>& lots){
+        uint32_t saved=seed;
+        for(const auto& l:lots){
+            // Bake contact falloff around the rotated foundation into ground vertices.
+            for(int j=0;j<=r.nz;j++){
+                float z=LerpF(r.start,r.end,float(j)/r.nz);
+                if(std::abs(z-l.z)>l.r+1)continue;
+                int mid=int((l.x/z+1.32f)*r.nx/2.64f);
+                for(int i=std::max(0,mid-17);i<=std::min(r.nx,mid+17);i++){
+                    auto& v=verts[r.first+j*(r.nx+1)+i];
+                    float x=v.pos[0]-l.x,dz=z-l.z;
+                    float dx=std::max(0.f,std::abs(x*l.c+dz*l.s)-l.w);
+                    float dy=std::max(0.f,std::abs(dz*l.c-x*l.s)-l.d);
+                    v.uv[1]=std::max(v.uv[1],1-SmoothstepF(.02f,.56f,std::sqrt(dx*dx+dy*dy)));
+                }
+            }
+            for(int k=0;k<135;k++){
+                float u=(rand01()*2-1)*(l.w+.56f),v=(rand01()*2-1)*(l.d+.56f);
+                if(std::abs(u)<l.w && std::abs(v)<l.d)continue;
+                float x=l.x+l.c*u-l.s*v,z=l.z+l.s*u+l.c*v;
+                float y=ground(r,x,z);
+                if(y<.03f)continue;
+                float h=.049f+.115f*rand01();
+                for(int a=-1;a<=1;a++){
+                    Vec3 root={x+.038f*a,y-.023f,z};
+                    Vec3 side={.033f,0,.013f*a};
+                    uint32_t id=vertex(root-side,{0,0,-1},DistantPine,.46f);
+                    vertex(root+side,{0,0,-1},DistantPine,.46f);
+                    vertex(root+Vec3{.04f*a,h*(.72f+.47f*rand01()),0},{0,1,0},DistantPine,1.49f);
+                    ids.insert(ids.end(),{id,id+1,id+2});
+                }
+            }
+        }
+        seed=saved;
     }
     // Low round alder thickets around the houses break up the shore.
     void thickets(const Range& r,const std::vector<Lot>& lots){
@@ -572,7 +627,7 @@ struct Mesh {
                     }
                 }
             }
-            if(layer==0){village(r,lots);thickets(r,lots);}
+            if(layer==0){village(r,lots);gardens(r,lots);thickets(r,lots);}
             forest(r,layer,lots);
         }
     }

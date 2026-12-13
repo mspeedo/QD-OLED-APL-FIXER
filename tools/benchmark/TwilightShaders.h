@@ -114,11 +114,11 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             }
         }else if(m==24){
             float wall=.49+.47*saturate(-n.z)+.17*Noise2D(p.xz*17+p.y*8);
-            float foundation=smoothstep(-.04,.105,i.uv.x);
+            float foundation=smoothstep(-.015,.17,i.uv.x);
             float eaves=smoothstep(0,.152,i.uv.y-i.uv.x);
             float beam=1-smoothstep(.04,.12,abs(frac(i.uv.x*3.1)-.5));
             float warmth=smoothstep(.15,.83,Noise2D(float2(p.x+p.z,p.y)*4.7));
-            float ao=i.uv.y>0 ? (.37+.63*foundation)*(.42+.58*eaves) : 1;
+            float ao=i.uv.y>0 ? (.18+.82*foundation)*(.42+.58*eaves) : 1;
             base=float3(6.7,6.22,5.1)*k*wall*ao*(1-.38*beam);
             base+=float3(10,4.1,1.1)*max(0,k-1.27)+float3(3.9,1.16,.19)*warmth*ao;
         }else if(m==25){
@@ -141,6 +141,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             shale+=float3(36,38,43)*ledge*smoothstep(11,17,p.y);
             base=lerp(spruce,shale,treeLine)*(.54+.61*crags+.33*face);
             base+=float3(3.2,3.83,6.7)*k*(.35+.65*face)*(.19+.81*treeLine);
+            base*=1-.76*i.uv.y;
             haze*=1-.24*treeLine;
         }
         return lerp(base,scatter,haze);
@@ -235,8 +236,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             float grain=Noise2D(p.xz*82+p.y*35);
             float split=Fbm4(float2(p.x+p.z,p.y*1.72)*3.9);
             albedo=lerp(float3(.051,.055,.06),float3(.26,.26,.23),saturate((split-.29)*2.1));
-            albedo*=(.57+.82*grain)*(1-.47*wet);
-            n=normalize(lerp(n,faceN*sign(dot(faceN,V)),.31));
+            albedo*=(.57+.82*grain)*(1-.47*wet)*(1-.43*i.uv.x);
+            n=normalize(lerp(n,faceN*sign(dot(faceN,V)),.59));
             albedo=lerp(albedo,float3(.057,.092,.02),smoothstep(.48,.8,Noise2D(p.xz*3))*saturate(n.y));
             rough=.69-.46*wet;
         }else{
