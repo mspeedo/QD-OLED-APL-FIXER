@@ -16,11 +16,11 @@ float3 DuskSky(float3 ray,float t){
     float2 delta=q-duskWest;
     float2 halo=delta*float2(4.5,15.5);
     float warm=exp2(-dot(halo,halo));
-    float3 c=lerp(float3(31,30,39),float3(15,19,30),smoothstep(.025,.25,h));
-    c=lerp(c,float3(6,9,17),smoothstep(.17,.43,h));
-    c+=float3(87,23,3)*warm;
+    float3 c=lerp(float3(31,30,39),float3(18,21,34),smoothstep(.025,.25,h));
+    c=lerp(c,float3(8,10,19),smoothstep(.17,.43,h));
+    c+=float3(77,23,5)*warm;
     float2 band=delta*float2(10.2,32);
-    c+=float3(224,55,6)*exp2(-dot(band,band));
+    c+=float3(161,40,6)*exp2(-dot(band,band));
     // Crescent relief and earthshine. The lunar limb stays independent
     // of the sun scattering term and uses the same ray in the lake.
     float2 moon=(q-float2(-.519,.343))/.016;
@@ -31,7 +31,7 @@ float3 DuskSky(float3 ray,float t){
         float phase=smoothstep(-.30,.49,dot(n,float3(.91,.18,.36)));
         float maria=Fbm4(n.xy*3.1+n.z*1.27);
         float relief=.29+.58*smoothstep(.31,.65,maria)+.30*Noise2D(moon*19);
-        float3 stone=float3(152,161,188)*relief*(.073+.92*phase);
+        float3 stone=float3(11,14,24)+float3(121,135,182)*relief*(.09+.91*phase);
         c=lerp(c,stone,1-smoothstep(.952,1.02,d));
     }
     float2 g=q*63;
@@ -50,16 +50,16 @@ float3 DuskSky(float3 ray,float t){
         float a=smoothstep(.392,.567,n)*(1-smoothstep(.185,.355,h));
         a*=.68+.32*smoothstep(.055,.122,h);
         float edge=saturate((n-lit)*4.2+.22);
-        float3 cloud=lerp(float3(24,18,24),float3(6,8,14),smoothstep(.05,.225,h));
+        float3 cloud=lerp(float3(17,14,23),float3(7,9,16),smoothstep(.05,.225,h));
         cloud*=1.24-.60*smoothstep(.43,.64,n);
         cloud+=float3(1,.38,.16)*(.18+warm)*(.64+edge*edge*87);
         cloud+=float3(17,7,3)*warm;
         c=lerp(c,cloud,a);
     }
     float2 core=delta*float2(29,93);
-    float strata=Fbm4(float2(37*q.x-.025*t,489*h));
-    c*=1+warm*.8*(strata-.51);
-    return c+float3(812,350,73)*exp2(-dot(core,core));
+    float strata=Fbm4(float2(27*q.x-.025*t,369*h));
+    c*=1+warm*1.14*(strata-.51);
+    return c+float3(968,400,73)*exp2(-dot(core,core));
 }
 
 // The terrain is at 55..83, 86..141 and 156..211 m. Integrate two
@@ -84,17 +84,22 @@ float3 ValleyAir(float3 color,float3 world,float3 ray,float t){
         float distanceFromLake=1-smoothstep(-52,-19,p.x);
         top+=1.17*(patch-.5)+.57*distanceFromLake;
         top+=1.63*smoothstep(19,70,-p.x)+2.6*(lift-.5);
-        float layer=(p.y-top)/(farBank?.91:.58);
+        // Correlated valley gaps break up the layer across all depth samples.
+        float breaks=Noise2D(float2(wind.x*.096,.008*wind.y+3));
+        top+=.53*(Noise2D(wind*float2(.33,.145))-.5);
+        float layer=(p.y-top)/(farBank?.81:.61);
         [branch] if(abs(layer)<2.8){
             float3 q=float3(wind.x*.275,layer*.63,wind.y*.086);
             float roll=DuskNoise3(q);
             float detail=DuskNoise3(q*2.85+float3(7,.083*t,4));
-            float n=.36*roll+.25*detail+.15*lift+.24*patch;
-            float v=layer+1.53*(.49-n);
-            float density=exp2(-2.11*v*v)*smoothstep(.36,.67,n)*(.16+.96*patch);
+            float wisp=DuskNoise3(q*6.37+float3(0,.15*t,6));
+            float n=.32*roll+.23*detail+.14*lift+.17*patch+.14*wisp;
+            float v=layer+2.61*(.49-n);
+            float density=exp2(-1.65*v*v)*smoothstep(.38,.66,n)*(.15+.99*patch);
+            density*=.24+1.32*smoothstep(.22,.74,breaks);
             float tau=density*dz*(farBank?.040:.082)/max(ray.z,.45);
             float lost=1-exp(-tau);
-            float3 air=lerp(float3(12,16,23),float3(28,34,43),saturate(.58+.33*layer+.33*(detail-.5)));
+            float3 air=lerp(float3(12,16,23),float3(26,30,42),saturate(.58+.33*layer+.33*(detail-.5)));
             scatter+=trans*lost*air;
             trans*=1-lost;
         }

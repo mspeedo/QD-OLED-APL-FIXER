@@ -318,7 +318,7 @@ struct Mesh {
         // buildings, so their reflections follow the actual window locations.
         for(int i=0;i<156;i++){
             float x=rand01()*980-280,z=57+rand01()*11;
-            float y=469-(z-57)*2.7f,w=5+rand01()*13,h=4+rand01()*6;
+            float y=469-(z-57)*(2.2f+1.6f*Noise2DCPU(x*.021f,z*.03f)),w=5+rand01()*13,h=4+rand01()*6;
             block(x,y-h,x+w,y+8,z,1,-1,z+.61f,Wood);
             Vec3 l=at(x-1,y-h,z-.075f),r=at(x+w+1,y-h,z-.075f),peak=at(x+w*.5f,y-h-4,z-.075f);
             Vec3 depth={0,0,.8f};
@@ -332,11 +332,11 @@ struct Mesh {
         block(169,438,213,456,63.4f,3,-2,64.5f,Masonry);
         for(int i=0;i<6;i++)panel(171+i*7.f,440,173+i*7.f,447,62.9f,Glass);
         panel(190,423,195,432,62.94f,Glass);
-        tube(at(193,417,63),at(193,402,63),.54f,.012f,Roof,6);
+        tube(at(193,417,63),at(193,407,63),.395f,.012f,Roof,6);
         for(int i=0;i<4600;i++){
             float z=65+16*rand01(),x=(rand01()-.5f)*2.85f*z;
             float y=(z-55)*.071f+.30f*Noise2DCPU(x*.7f,z);
-            float h=.31f+rand01()*(.65f+.45f*Noise2DCPU(x*.17f,z*.08f));
+            float h=.24f+rand01()*(.37f+.81f*Noise2DCPU(x*.17f,z*.08f));
             for(int j=0;j<3;j++){
                 float level=j*.24f;
                 tube({x,y+h*level-.25f,z},{x,y+h*(.59f+level),z},h*(.34f-.079f*j),.003f,DistantPine,5);
@@ -354,9 +354,11 @@ struct Mesh {
     }
     static float terrain(float x,float z){
         float d=x-waterline(z);
-        float h=std::min(.89f,.34f*d);
+        // Keep the foreshore low enough to expose the water-worn boulders.
+        float shelf=SmoothstepF(5.15f,10.75f,z);
+        float h=std::min(.105f+.785f*shelf,(.13f+.21f*shelf)*d);
         float away=SmoothstepF(0,3,std::max({3.f-x,x-11.f,18.f-z,z-28.f}));
-        return h+away*(.20f*(FbmCPU(x*.9f,z*.91f,4)-.48f)+.024f*std::max(0.f,d-4));
+        return h+away*(.20f*(FbmCPU(x*.9f,z*.91f,4)-.48f)+.024f*shelf*std::max(0.f,d-4));
     }
     void meadow(){
         const int nx=100,nz=260;
@@ -376,11 +378,11 @@ struct Mesh {
         }
         // Tufts with roots sampled from the same height field as the mesh.
         for(int i=0;i<49700;i++){
-            float z=4+rand01()*21,x=waterline(z)+.1f+rand01()*12;
+            float z=3.45f+rand01()*21.55f,x=waterline(z)+.1f+rand01()*12;
             if(x>1.47f*z || (x>1.5f && x<11.f && z>18) ||
                (x>2.7f && x<4.8f && z>15.9f)) continue;
             float y=terrain(x,z);
-            if(y<.08f)continue;
+            if(y<.039f)continue;
             float height=(.05f+.17f*rand01())*(.63f+.57f*Noise2DCPU(x,z));
             for(int j=0;j<3;j++){
                 float a=rand01()*tau;
@@ -393,7 +395,7 @@ struct Mesh {
             if(rand01()<.024f)flower({x,y,z},height*1.6f,rand01());
             if((x>3.9f && z<11) && rand01()<.014f){
                 Vec3 base={x,y,z};
-                float stalk=.33f+rand01()*.46f;
+                float stalk=.26f+rand01()*.35f;
                 for(int s=0;s<7;s++)
                     flower(base+Vec3{rand01()*.04f,s*.031f,rand01()*.036f},stalk,.44f);
             }
@@ -433,7 +435,7 @@ struct Mesh {
             }
         }else for(int j=0;j<21;j++){
             Vec3 p=b+Vec3{rand01()-.5f,rand01()-.5f,rand01()-.5f}*.51f;
-            float a0=tau*rand01(),r=.043f+rand01()*.053f;
+            float a0=tau*rand01(),r=.033f+rand01()*.045f;
             Vec3 u={r*std::cos(a0),r*std::sin(a0),r*(rand01()-.5f)};
             Vec3 w={-u.y*.53f,u.x*.53f,r*(rand01()-.5f)};
             float tint=.69f+.58f*rand01();
@@ -475,18 +477,47 @@ struct Mesh {
         }
         Vec3 trunk=at(1542,593,8.9f);trunk.y=terrain(trunk.x,trunk.z)-.23f;
         Vec3 fork=at(1494,104,9.3f);
-        tube(trunk,fork,.51f,.34f,Bark,18);
+        // Lobed, slightly twisted bole with a root flare. Keep the same
+        // angular samples along the trunk so the silhouette stays continuous.
+        constexpr int rings=34,sides=52;
+        uint32_t first=uint32_t(verts.size());
+        for(int j=0;j<=rings;j++){
+            float u=float(j)/rings;
+            Vec3 center=trunk+(fork-trunk)*u+Vec3{.186f*std::sin(u*3.14f),
+                0,.053f*std::sin(u*6.28f)};
+            for(int i=0;i<sides;i++){
+                float a=tau*i/sides;
+                Vec3 n={std::cos(a),0,std::sin(a)};
+                float ridge=std::sin(a*9+2.7f*u)+.53f*std::sin(a*19+u*5);
+                float r=.425f-.087f*u+.025f*ridge+.36f*std::exp(-11*u)*(1+.37f*ridge);
+                vertex(center+n*r,Normalize(n+Vec3{0,.10f,-.03f}),Bark);
+                if(j){
+                    uint32_t l=first+(j-1)*sides+i,k=first+(j-1)*sides+(i+1)%sides;
+                    ids.insert(ids.end(),{l,k,k+sides,l,k+sides,l+sides});
+                }
+            }
+        }
+        for(int j=0;j<9;j++){
+            float a=tau*j/9;
+            Vec3 toe=trunk+Vec3{std::cos(a)*1.24f,0,std::sin(a)*1.24f};
+            toe.y=terrain(toe.x,toe.z)-.04f;
+            tube(trunk+Vec3{0,.64f,0},toe,.25f,.055f,Bark,7);
+        }
         oak(fork,at(1490,-117,9.75f),.34f,4);
         oak(fork,at(1339,-16,10.4f),.21f,4);
-        Vec3 elbow=at(1339,-16,10.4f),branch=at(1055,40,11.15f),tip=at(790,46,11.9f);
+        Vec3 elbow=at(1339,-16,10.4f),branch=at(1055,-28,11.15f),tip=at(833,38,11.9f);
         tube(elbow,branch,.141f,.082f,Bark);
         tube(branch,tip,.082f,.034f,Bark);
-        oak(tip,at(660,69,12.15f),.033f,3);
-        for(int j=0;j<12;j++){
-            float a=(j+.5f)/12.f;
+        oak(tip,at(710,42,12.15f),.033f,2);
+        for(int j=0;j<7;j++){
+            float a=(j+.5f)/7.f;
             Vec3 root=branch+(tip-branch)*a;
-            oak(root,root+Vec3{-1.14f,rand01()*1.5f-1.03f,rand01()-.5f},.046f,3);
+            oak(root,root+Vec3{-.84f,rand01()*1.05f-.77f,rand01()-.5f},.043f,2);
         }
+        Vec3 offshoot=at(916,108,11.28f);
+        tube(branch,offshoot,.052f,.026f,Bark);
+        oak(offshoot,at(879,148,11.6f),.026f,2);
+        oak(offshoot,at(821,127,11.7f),.025f,2);
         // Secondary oak limbs cross the brightest sky at the top.
         for(int i=1;i<8;i++){
             Vec3 start=elbow+(branch-elbow)*(i/8.f);
@@ -504,14 +535,15 @@ struct Mesh {
                 oak(crown-Vec3{0,.74f,0},limb,.08f,2);
             }
         }
+        seed=129486u;
         for(Vec3 r:{Vec3{819,551,18},Vec3{853,570,16.6f},Vec3{908,581,15.9f},
                     Vec3{958,571,15.4f},Vec3{997,579,15},Vec3{1057,580,14.5f},
                     Vec3{1144,542,14},Vec3{1126,605,13.4f},Vec3{1382,637,10.8f},
                     Vec3{1502,694,8.9f},Vec3{1164,765,6.55f},Vec3{1285,812,5.7f},
                     Vec3{1500,831,5.4f},Vec3{961,865,5.23f},Vec3{759,801,6.35f},
-                    Vec3{908,742,7.55f},Vec3{1020,736,7.6f},Vec3{625,878,5.23f}}){
+                    Vec3{908,742,7.55f},Vec3{1020,736,7.6f},Vec3{1650,788,5.61f},Vec3{1801,857,5.2f}}){
             float s=r.z<11? (r.x>1050?110.f:51.f):r.x>1070?60.f:36.f;
-            oval(r.x,r.y,r.z,s,s*(.42f+.43f*rand01()),s*r.z/focal*.66f,Stone);
+            oval(r.x,r.y,r.z,s,s*(.53f+.29f*rand01()),s*r.z/focal*.66f,Stone);
             for(int i=0;i<5;i++){
                 float z=r.z+rand01()*.53f-.35f;
                 float x=r.x+(rand01()-.5f)*3.2f*s;
