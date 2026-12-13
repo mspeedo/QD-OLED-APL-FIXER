@@ -556,3 +556,26 @@ startup mode (the standalone default). No startup window resize or
 Streamline FG suspension is needed. The bridge passes --fullscreen by
 default. Existing --bench, reference-test and capture modes keep their
 original explicit resolution behavior.
+
+
+Machine-readable capability discovery (AI/bridge)
+-------------------------------------------------
+Run BenchmarkHost12.exe --capabilities or BenchmarkHost11.exe --capabilities.
+The executable writes JSON to stdout and exits before creating a window, GPU
+device, ReShade or Streamline runtime. It reports every declared command-line
+option, type, accepted values, default, intended scope, description and
+availability in the compiled backend, plus current live bridge IPC commands.
+This does not test the installed GPU, driver, runtime DLLs or active feature
+state. Use actual benchmark telemetry and diagnostics to verify activation.
+The bridge can query this installed executable even when no scene is running.
+For example: --dlss dlaa --framegen 4 requests DLAA plus 4x FG. On RTX 40-series,
+the optional --mfg-unlocker flag requires an independently installed local
+third-party module as described above; it does not install or activate it
+without an explicit request.
+
+Developer rule: define every new CLI option in BenchmarkOptions.h and refer to
+its descriptor in BenchmarkHost.cpp or HdrImageReplay.h. Update the descriptor
+when the option's accepted values/default/meaning changes. CI checks the
+catalog against both executable manifests and guards against raw parser
+comparisons bypassing the catalog. Generated JSON manifests are also packaged
+with the benchmark artifacts for offline inspection.
