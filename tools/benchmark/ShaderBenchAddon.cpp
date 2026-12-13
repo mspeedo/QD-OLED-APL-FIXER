@@ -24,6 +24,7 @@ static_assert(RESHADE_API_VERSION == 20, "Build ShaderBench against ReShade SDK 
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <numeric>
 #include <sstream>
@@ -206,6 +207,8 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
     bool enabled = false;
     bool referenceCapture = false;
     benchmark_capture::Request bridgeCapture;
+    benchmark_capture::Image bypassFrame;
+    bool bypassReady=false;
     bool inspection=false, overlayOpen=false, zoomApplied=false, zoomErrorLogged=false;
     inspection_zoom::Renderer zoom;
     InspectionZoom12 zoom12;
@@ -256,6 +259,11 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
     LARGE_INTEGER qpcStart = {};
     bool qpcActive = false;
 };
+
+// The public swapchain present event precedes the runtime's effects and GUI.
+// Track runtime ownership explicitly; only the selected swapchain may supply a bypass image.
+static std::mutex captureRuntimeMutex;
+static std::vector<reshade::api::effect_runtime *> captureRuntimes;
 
 static std::string Trim(const std::string &s)
 {
@@ -854,6 +862,7 @@ static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
 {
     auto &data = *runtime->create_private_data<BenchRuntimeData>();
     try { data.bridgeCapture.init(); } catch (...) { data.bridgeCapture.root.clear(); }
+    { std::lock_guard<std::mutex> lock(captureRuntimeMutex); captureRuntimes.push_back(runtime); }
     data.inspection=inspection_zoom::Flag(inspection_zoom::kEnabled) &&
         !inspection_zoom::Flag("SHADER_BENCH_AUTO") &&
         (runtime->get_device()->get_api()==reshade::api::device_api::d3d11 ||
@@ -913,6 +922,8 @@ static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
 
 static void OnDestroyEffectRuntime(reshade::api::effect_runtime *runtime)
 {
+    { std::lock_guard<std::mutex> lock(captureRuntimeMutex);
+      captureRuntimes.erase(std::remove(captureRuntimes.begin(),captureRuntimes.end(),runtime),captureRuntimes.end()); }
     auto *data = runtime->get_private_data<BenchRuntimeData>();
     if (data && data->d12Readback && data->d12Mapped)
     {
@@ -942,6 +953,9 @@ static void OnBeginEffects(
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
     if(data) {
+        // If effects execute, only their actual begin/end targets may be used.
+        data->bypassReady=false;
+        data->bypassFrame=benchmark_capture::Image{};
         try { data->bridgeCapture.begin(runtime,cmd_list,rtv,!data->enabled&&!data->referenceCapture&&!data->overlayOpen); }
         catch (...) { data->bridgeCapture.error(); }
     }
@@ -1134,9 +1148,55 @@ static void OnFinishEffects(
     }
 }
 
+static void OnSwapchainPresent(reshade::api::command_queue *queue,reshade::api::swapchain *chain,
+                               const reshade::api::rect *,const reshade::api::rect *,uint32_t,const reshade::api::rect *) {
+    // No readback (or registry traversal) unless a capture is pending.
+    char request[64]={},reference[512]={};
+    const bool bridge=GetEnvironmentVariableA("X36_BENCH_CAPTURE_REQUEST",request,sizeof(request))>0;
+    const bool manual=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",reference,sizeof(reference))>0;
+    if(!bridge && !manual)return;
+    std::lock_guard<std::mutex> lock(captureRuntimeMutex);
+    for(auto *rt:captureRuntimes) {
+        if(rt->get_command_queue()!=queue || rt->get_current_back_buffer().handle!=chain->get_current_back_buffer().handle)continue;
+        auto *data=rt->get_private_data<BenchRuntimeData>();
+        if(!data)continue;
+        data->bypassReady=false;
+        data->bypassFrame=benchmark_capture::Image{};
+        if(rt->get_effects_state() || data->overlayOpen || data->enabled ||
+           !((manual&&data->referenceCapture)||(bridge&&!data->bridgeCapture.root.empty()&&!data->referenceCapture)))continue;
+        try {
+            // Save the original backbuffer BEFORE any ReShade GUI (including FPS text).
+            data->bypassReady=benchmark_capture::read_resource(rt,queue->get_immediate_command_list(),
+                chain->get_current_back_buffer(),reshade::api::resource_usage::present,
+                benchmark_capture::color_mode(),data->bypassFrame);
+        }catch(...){data->bypassReady=false;}
+        break;
+    }
+}
+
 static void OnPresent(reshade::api::effect_runtime *runtime)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
+    if(data && data->bypassReady) {
+        // A begin-effects callback would have invalidated this candidate.
+        // Confirm global bypass is still active; never mislabel a processed frame.
+        if(!runtime->get_effects_state() && !data->overlayOpen && !data->enabled) {
+            try {
+                if(data->referenceCapture) {
+                    char path[512]={};
+                    const DWORD n=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",path,sizeof(path));
+                    if(n>0&&n<sizeof(path)) {
+                        SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",nullptr);
+                        const bool ok=benchmark_capture::write_hdrraw(std::filesystem::path(path),data->bypassFrame);
+                        reshade::log::message(ok?reshade::log::level::info:reshade::log::level::error,
+                            ok?"[ShaderBench] Native bypass HDR capture saved.":"[ShaderBench] Native bypass HDR capture failed.");
+                    }
+                } else data->bridgeCapture.bypass(data->bypassFrame,true);
+            }catch(...){data->bridgeCapture.error();}
+        }
+        data->bypassReady=false;
+        data->bypassFrame=benchmark_capture::Image{};
+    }
     if(data && data->inspection && !data->enabled) {
         // ReShade can skip finish_effects when effects are globally disabled.
         // Fall back to the real back buffer only with the overlay closed.
@@ -1369,6 +1429,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID)
         reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(OnReloadedEffects);
         reshade::register_event<reshade::addon_event::reshade_begin_effects>(OnBeginEffects);
         reshade::register_event<reshade::addon_event::reshade_finish_effects>(OnFinishEffects);
+        reshade::register_event<reshade::addon_event::present>(OnSwapchainPresent);
         reshade::register_event<reshade::addon_event::reshade_present>(OnPresent);
         reshade::register_event<reshade::addon_event::reshade_open_overlay>(OnOpenOverlay);
         break;
