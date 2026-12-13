@@ -41,6 +41,34 @@ using Microsoft::WRL::ComPtr;
 #define INSPECTION_ZOOM_HOST
 #include "InspectionZoom.h"
 #include "BenchmarkOptions.h"
+// Execution state is thread-scoped and automatically released if the process
+// terminates. Keep the display/system awake without touching the power plan.
+class BenchmarkKeepAwake {
+public:
+    BenchmarkKeepAwake() noexcept
+        : previous_(SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)) {
+        if (!previous_)
+            std::fprintf(stderr, "[BenchmarkHost] Warning: Windows keep-awake request failed.\n");
+    }
+    ~BenchmarkKeepAwake() {
+        if (previous_) SetThreadExecutionState(previous_ | ES_CONTINUOUS);
+    }
+    BenchmarkKeepAwake(const BenchmarkKeepAwake&) = delete;
+    BenchmarkKeepAwake& operator=(const BenchmarkKeepAwake&) = delete;
+private:
+    EXECUTION_STATE previous_;
+};
+
+// SetThreadExecutionState does not prevent screen savers. Suppress ordinary
+// idle display commands delivered to our own windows, but respect secure
+// screen savers and explicit system sleep/lock requests.
+static bool IsIdleDisplayCommand(UINT message, WPARAM command, LPARAM parameter) noexcept {
+    if (message != WM_SYSCOMMAND) return false;
+    const auto kind = command & 0xFFF0u;
+    return (kind == SC_SCREENSAVE && !(command & SCF_ISSECURE)) ||
+        (kind == SC_MONITORPOWER && parameter > 0);
+}
+
 #include "HdrImageReplay.h"
 
 #ifdef BENCH_NATIVE_D3D12
@@ -4622,6 +4650,7 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (IsIdleDisplayCommand(msg,wParam,lParam)) return 0;
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     static inspection_zoom::Mouse zoom;
     if(st && !st->benchMode && !st->bridgePhaseEpoch && zoom.handle(hwnd,msg,wParam,lParam))return 0;
@@ -6151,6 +6180,8 @@ static int RunBenchmark(int argc, char **argv)
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             if (msg.message == WM_QUIT) { running = false; exitCode = cfg.benchMode ? 10 : 0; break; }
+            // Do not let an idle display command suspend Streamline FG.
+            if (msg.hwnd == hwnd && IsIdleDisplayCommand(msg.message,msg.wParam,msg.lParam)) continue;
 #ifdef BENCH_STREAMLINE
             if(useSL&&(msg.message==WM_SYSCOMMAND||msg.message==WM_NCLBUTTONDOWN)){
                 streamline.enableFG(false);
@@ -7435,6 +7466,7 @@ static int RunBenchmark(int argc, char **argv)
 
 int main(int argc,char** argv){
     if(argc==2 && std::strcmp(argv[1],bench_options::capabilities.name)==0){bench_options::PrintCapabilities();return 0;}
+    const BenchmarkKeepAwake keepAwake;
     try{return RunBenchmark(argc,argv);}
     catch(const std::exception& e){std::fprintf(stderr,"BenchmarkHost: %s\n",e.what());return 1;}
 }

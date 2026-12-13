@@ -579,3 +579,15 @@ when the option's accepted values/default/meaning changes. CI checks the
 catalog against both executable manifests and guards against raw parser
 comparisons bypassing the catalog. Generated JSON manifests are also packaged
 with the benchmark artifacts for offline inspection.
+
+
+Display and system idle protection
+----------------------------------
+BenchmarkHost11 and BenchmarkHost12 request continuous Windows display and
+system activity for their execution lifetime, including paused/static scenes
+and HDR image replay. Ordinary nonsecure screen saver and idle monitor-power
+commands delivered to the benchmark window are suppressed. These requests
+are released on exit (including errors); no power-plan or screen saver
+settings are changed. Capability discovery exits without requesting activity.
+Explicit user sleep/lock, enforced security policies, and monitor firmware
+protection such as OLED panel care are not overridden.

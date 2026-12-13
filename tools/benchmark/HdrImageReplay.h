@@ -195,6 +195,7 @@ struct State {
     inspection_zoom::Mouse zoom;
 };
 static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    if (IsIdleDisplayCommand(msg,wp,lp)) return 0;
     auto* s=reinterpret_cast<State*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if(s && !s->automated && s->zoom.handle(hwnd,msg,wp,lp))return 0;
     switch(msg) {
