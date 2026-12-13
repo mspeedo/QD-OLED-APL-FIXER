@@ -161,21 +161,25 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         // down each blade. Only the free end moves in the wind.
         float tips=saturate(k);
         float patch=Noise2D(p.xz*1.53);
-        float3 green=lerp(float3(.060,.105,.018),float3(.19,.235,.047),patch)*i.uv.x;
-        float3 sky=float3(23,30,43)*(.52+.48*abs(n.y));
+        float3 green=lerp(float3(.079,.122,.034),float3(.202,.243,.069),patch)*i.uv.x;
+        float3 sky=float3(32,38,53)*(.78+.22*abs(n.y));
         float3 L=g_SunDir.xyz;
         float shadow=DuskShadow(p,n);
         float back=abs(dot(n,L));
         float3 light=sky+float3(69,47,19)*shadow*(.27+.73*back);
+        // Thin blades transmit light from the porch on both sides. Tilt
+        // the diffuse normal upward to soften the transitions between tufts.
         if(p.z>12 && p.z<25){
-            float porch=DuskLamp(p,n,float3(3.62,1.55,17.25),73)
-                       +DuskLamp(p,n,float3(6.17,2.8,18.3),83)
-                       +DuskLamp(p,n,float3(10.98,2.62,23.6),83);
-            light+=float3(1,.66,.29)*porch;
+            float3 lawnN=normalize(float3(n.x*.30,.92,n.z*.30));
+            float porch=DuskLamp(p,lawnN,float3(3.62,1.55,17.25),107)
+                       +DuskLamp(p,lawnN,float3(6.17,2.8,18.3),132)
+                       +DuskLamp(p,lawnN,float3(10.98,2.62,23.6),102);
+            light+=float3(1,.67,.36)*porch;
             float2 d=p.xz-float2(10.2,16.7);
             light+=float3(56,73,6)*exp(-.38*dot(d,d));
         }
-        return DuskFog(green*light*(.21+1.18*tips*tips),p,dist);
+        float3 edge=float3(8.7,5.25,2.3)*tips*tips*back*(.32+.68*shadow);
+        return DuskFog(green*light*(.43+.97*tips)+edge,p,dist);
     }else if(m==2){
         float3 turf=g_TexGrassAlbedo.SampleLevel(g_AnisoWrap,p.xz*.44,lod).rgb;
         albedo=lerp(float3(.049,.074,.016),float3(.13,.175,.038),Noise2D(p.xz*1.72))*(.44+2.7*turf.g);
