@@ -108,7 +108,7 @@ inline void Field(const char* key,const char* value){
     JsonString(key);std::putchar(':');JsonString(value);
 }
 inline void PrintCapabilities(){
-    std::printf("{\"schema\":1,\"application\":\"QDOLEDShaderBenchHost\",\"backend\":");
+    std::printf("{\"schema\":1,\"protocol\":\"QDOLED_BENCH_CAPABILITIES_V1\",\"application\":\"QDOLEDShaderBenchHost\",\"backend\":");
 #ifdef BENCH_NATIVE_D3D12
     JsonString("d3d12");
 #else
@@ -125,6 +125,8 @@ inline void PrintCapabilities(){
         Field("scope",o->scope);std::putchar(',');Field("description",o->description);
         std::printf(",\"available_in_build\":%s}",BuiltFor(o->backend)?"true":"false");
     }
-    std::printf("]}\n");
+    std::printf("],\"live_ipc\":{\"protocol\":1,\"reset\":true,\"settings\":[");
+    std::printf(R"JSON({"key":"paused","id":2,"type":"boolean"},{"key":"taa","id":3,"type":"boolean"},{"key":"ao","id":4,"type":"boolean"},{"key":"bloom","id":5,"type":"boolean"},{"key":"balloons","id":6,"type":"boolean"},{"key":"artifact_stress","id":7,"type":"boolean"},{"key":"patterns","id":8,"type":"boolean"},{"key":"gpu_profile","id":9,"type":"boolean"},{"key":"hdr_stats","id":10,"type":"boolean"},{"key":"camera","id":11,"values":["pan","static"]},{"key":"lighting","id":12,"values":["sunset","daylight","night"]},{"key":"fullscreen","id":13,"type":"boolean"}]}})JSON");
+    std::putchar('\n');
 }
 } // namespace bench_options
