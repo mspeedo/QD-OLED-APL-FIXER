@@ -57,7 +57,7 @@ public:
     bool fg()const{return multiplier>1;}
     bool fgActive()const{return initialized&&fgOn;}
     bool active()const{return initialized;}
-    void start(const std::string& mode,uint32_t m,uint32_t w,uint32_t h){
+    void start(const std::string& mode,uint32_t m,uint32_t w,uint32_t h,bool loadMfgUnlocker=false){
         if(initialized)throw std::runtime_error("Streamline already initialized");
         if(mode=="off")srMode=sl::DLSSMode::eOff;
         else if(mode=="dlaa")srMode=sl::DLSSMode::eDLAA;
@@ -70,7 +70,22 @@ public:
         if(!sr()&&!fg())return;
         wchar_t exe[32768];DWORD n=GetModuleFileNameW(nullptr,exe,32768);
         if(!n||n>=32768)throw std::runtime_error("Cannot determine benchmark directory");
-        auto dir=std::filesystem::path(exe).parent_path()/L"Streamline";
+        auto root=std::filesystem::path(exe).parent_path();
+        if(loadMfgUnlocker){
+            // Explicit opt-in only. Do not copy or replace system, ReShade or
+            // NVIDIA DLLs. The user supplies the third-party module separately.
+            auto mod=(root/L"MFG"/L"version.dll").wstring();
+            std::printf("[MFG] Experimental third-party unlocker requested.\n");
+            HMODULE unlocker=LoadLibraryExW(mod.c_str(),nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if(!unlocker){
+                std::fprintf(stderr,"[MFG] Load failed: %lu\n",static_cast<unsigned long>(GetLastError()));
+                throw std::runtime_error("Cannot load MFG/version.dll. See benchmark README.");
+            }
+            // Keep it mapped for process lifetime, as its hooks can be live.
+            std::printf("[MFG] Module loaded; querying normal Streamline capabilities.\n");
+        }
+        auto dir=root/L"Streamline";
         pluginPath=dir.wstring();
         auto dll=(dir/L"sl.interposer.dll").wstring();
         // The installer verifies the pinned official SDK archive. Avoid
@@ -150,7 +165,7 @@ public:
             fgOptions.mvecBufferFormat=DXGI_FORMAT_R16G16_FLOAT;fgOptions.depthBufferFormat=DXGI_FORMAT_R32_FLOAT;
             sl::DLSSGState state{};result(fgStateFn(viewport,state,&fgOptions),"slDLSSGGetState");
             std::printf("[Streamline] SDK maximum FG multiplier: %ux\n",state.numFramesToGenerateMax+1);
-            if(multiplier-1>state.numFramesToGenerateMax)throw std::runtime_error("Requested FG multiplier exceeds supported maximum");
+            if(multiplier-1>state.numFramesToGenerateMax)throw std::runtime_error("Requested FG multiplier exceeds supported maximum (third-party unlocker may not support this runtime)");
             if(std::min(outputW,outputH)<state.minWidthOrHeight)throw std::runtime_error("FG output resolution too small");
             fgOptions.numFramesToGenerate=multiplier-1;
             // Do not enable until the first frame's temporal inputs are ready.

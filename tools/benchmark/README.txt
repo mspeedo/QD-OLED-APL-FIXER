@@ -1,33 +1,83 @@
 QD-OLED EOTF Boost 3D HDR Landscape GPU Shader Benchmark
 ========================================================
 
-Renders a real-time native-DPI D3D11 or native D3D12 rasterized 3D HDR Alpine Valley landscape:
-  - BenchmarkHost12.exe: native D3D12 with optional NVIDIA Streamline DLSS and Frame Generation (see setup below)
-  - BenchmarkHost.exe / BenchmarkHost11.exe: legacy D3D11 renderer
-  - Per-Monitor-V2 DPI aware (true 1:1 native 3440x1440 / 4K rendering with zero blurry Windows scaling)
-  - 512x512 (524k tris) eroded alpine terrain with jagged granite peaks, stepped cliff strata, three-scale 1024x1024 tri-planar cliff/scree/snow-gully textures, and embedded 3D boulders and sparse shelf scree
-  - Up to ~925 instanced 2-LOD real 3D broadleaf leaf trees (50% of generated instances per LOD) (NO conifers, NO crossing 2D sprite blobs!):
-      * Hero/Mid Broadleaf: 307 real 3D branches + ~10,800 REAL INDIVIDUAL 3D CURVED LEAVES per tree (each mapped to a crisp 512x512 serrated veined leaf albedo + 3D normal/cuticle map with independent 3D tilt, hue, wind flutter & GGX glints)
-      * Far Broadleaf: 54 real 3D branches + ~2,800 real individual 3D leaves per tree
-  - Deterministic size-aware tree spacing across both LODs: at least 4.25 m between trunks, or 72% of both measured crown radii plus 0.15 m, whichever is larger. Hand-placed foreground trees have priority; overlapping groups are thinned without moving retained trees.
-  - Ultra-dense 3-tier wind-swept meadow grass (420,000 clumps across near 3D blades, mid & far 1024x1024 normal-mapped hillside cards with dielectric GGX sun highlights)
-  - 2-Cascade Directional Shadow Maps:
-      * Cascade 0 (4096x4096, ~1.1cm/texel): ALL 135k foreground 3D grass clumps (1.2M swaying blades!), real 3D leaf trees, boulders & terrain cast real-time shadows
-      * Cascade 1 (8192x8192, 4096 fallback): full 290m mountain amphitheater, valley outcrops & all trees; tighter foliage bias and sharper filtering
-  - Real-time Screen-Space Ray-Traced GTAO (Ground Truth Ambient Occlusion) + 16-Step Screen-Space Ray-Traced Sun Contact Shadows + Depth-Aware Bilateral Blur
-  - Daylight/sunset shadows use material-colored indirect skylight and subtle ground bounce; less aggressive compounded ambient occlusion preserves canopy and grass detail without lifting the output black level. Night, direct sunlight, shadow maps, specular BRDF and peak mapping are unchanged.
-  - High-contrast OLED HDR lighting, depth-aware alpine lake water, HDR volumetric sky/clouds, clear air without distance fog or artificial sun shafts, 5-tap Catmull-Rom TAA & 1/4-res HDR bloom
-  - Mountain rise reduced by 20%; left-hand mountain replaced by low rolling foothills (90% reduction above 3 m in the fully opened region) to expose more bright sky. The right-hand mountain, lake basin and foreground meadow are retained. A gentle additional 1.2-3.2 m left shoulder (tapered by terrain masks) restores relief without closing the skyline.
-  - A continuous distant granite range spans the left skyline, joining the original massif (x=-103 m, z=112 m) with outer-left and inner-left ridges using a smooth terrain envelope. The existing 25-45 m peak-rise scale, central meadow and foreground remain open. It uses the same detailed rock material and continuous terrain geometry, without protruding rock instances.
-  - Static daylight is the default in interactive and automated mode. The sole moving camera is a smooth, horizontal figure-eight pan: fixed eye, no roll, 12-second loop, about +/-39 degrees yaw and +/-9 degrees pitch around the static view. Spherical arc-length timing keeps angular speed nearly constant, including the vertical outer turns. Select with C or --camera pan (figure-eight and old apl-sweep/sweep aliases also work).
-  - Steep cliff faces use continuous eroded terrain and three-scale rock strata rather than protruding boulder instances. Small scree is restricted to stable shelves, with footprint support checks and deeper embedding.
-  - Camera vertical FOV widened to 57.3 degrees (all camera modes); nearest visible left foreground hero tree removed to open the sunlit meadow.
-  - Front mountain replaced by rolling grass foothills with three-scale terrain detail and expanded far grass coverage; right-hand ridge retained.
-  - Up to 36,000 fully geometric instanced wildflowers (white daisies, yellow buttercups, violet-blue alpine flowers plus saturated red, orange and blue variants), with tapered stems, folded leaves, cupped petals, wind animation, GGX highlights and both shadow cascades. Flower stem heights follow the existing grass LOD height bands (approximately 0.56-0.90 m near, 0.68-1.02 m mid, 0.78-1.16 m far), with smooth spatial transitions. Bloom diameter is unchanged. Flowers grow in irregular colonies of 1-3 stems with coherent species/color patches, varied heights and natural lean. All instances are rendered at the original high quality.
-  - Three distant animated hot-air balloons below the cloud layer, separated in altitude, depth and azimuth, with two colored envelopes and a silver satin envelope with an antialiased alpine emblem, concentric rings, fine engraving-like lines and mixed-contrast printed artwork, fabric gores, horizontal sewn seams, subtle ripstop weave, patterned bands, baskets and suspension cables. Cloud-filtered direct light, sky/cloud ambient radiance, soft cloth specular and restrained backlighting; no change to global lighting, bloom or peak mapping. Deterministic gentle wind drift, bob and sway follow the scene clock. Toggle with I or --no-balloons. Analytic world-space geometry in the sky pass; no extra draw calls/textures, no balloon terrain shadows or water reflections. Conventional TAA retains its camera-only reprojection; Streamline receives individual per-surface balloon motion and depth.
-  - HDR stress features: bright granular snow with wind-sculpted relief, sparse blade-UV dew glints, multi-scale water reflection glints, saturated flower variants and enhanced cloud silver linings. All remain part of the natural scene; no additional draw calls.
-  - World-space 3D cumulus density with fine edge erosion, Beer-Lambert extinction, sunlight ray-marched cloud self-shadowing, directional scattering and coherent water reflections.
-    Sky view/light samples are fixed at 48/8; water reflections use 20/4. High quality is the only preset.
+Alpine lake scene
+-----------------
+BenchmarkHost12.exe runs the native D3D12 renderer with optional DXR, DLSS
+and Frame Generation. BenchmarkHost11.exe and BenchmarkHost.exe run D3D11.
+Both render the same procedurally generated valley at native display scale.
+
+A worn dirt trail with scattered stones leads up to the cedar chalet. A split
+rail fence, roof slates, window muntins and the planks of the landing add
+fine geometry at different depths. The static mesh participates in shadow
+maps, camera motion vectors and the DXR scene. Transparent panes reveal
+curtains, lamps and shelving. The panes reflect the environment at grazing
+angles. DXR adds reflections of nearby geometry. The depth buffer retains
+the surfaces visible through the glass. Lamps are off during the day.
+A small volume above the chimney carries smoke in the valley wind.
+
+The foreground contains wind-driven grasses, trail-side wildflowers and
+broadleaf trees. The higher slopes carry small groups of static spruce.
+Displaced rock ledges on the right, snow pockets and a distant cirque
+frame the central valley.
+Daylight and sunset use aerial perspective beyond 50 metres. The lake
+uses the underlying bed in shallow water and blends into deeper water
+with distance along the view ray. Wind, fine ripples and foam are animated
+from the same scene clock as the foliage. DXR adds geometry reflections.
+
+The scene retains the original static view and 12-second figure-eight pan,
+volumetric clouds, animated balloons, HDR bloom and PQ / scRGB output.
+Press C to switch cameras, 1 / 2 / 3 for sunset, daylight or night, and I
+to toggle the balloons. Use the same scene revision for both sides of a
+ReShade comparison. The new scene changes luminance and GPU workload.
+
+D3D12 hybrid ray tracing
+------------------------
+Run install_streamline.bat once for DLSS and Frame Generation. Try
+
+  run_dlss_fg_rt.bat high quality 2 0 static 3440 1440 1300 daylight pq
+  run_dlss_fg_rt.bat high quality 2 0 pan 3440 1440 1300 daylight pq
+
+For native-resolution rendering with only 2x Frame Generation (no DLSS SR):
+  run_fg_2x.bat       (RT High, static camera, uncapped FPS, PQ HDR)
+  run_fg_2x.bat off   (same settings, ray tracing disabled)
+  run_fg_2x.bat pt    (path tracing)
+  The official Streamline runtime is still required; no MFG mod is loaded.
+
+For native resolution without Streamline use
+  BenchmarkHost12.exe --mode pq --rt high --camera static --lighting daylight --fps 0
+
+X cycles Off / High / PT. DXR 1.1 and Shader Model 6.5 are
+required for RT. Check the title for the active preset or raster fallback.
+Use --rt off, --rt high or --rt pt (0, 2 and 3 respectively). High traces
+two diffuse rays per receiver and two sun rays on static surfaces. PT uses
+four of each and samples a second diffuse bounce for nearby hits. Both use
+raster primary visibility, the same denoiser and two lake reflection rays.
+PT is a hybrid preset. The second bounce uses approximate solar visibility
+and contributes only when it intersects geometry.
+
+The scene uses mesh normals at secondary hits, a slope-aware material
+approximation, and one wave field for the lake, reflected sky and geometry.
+Wind-driven vegetation casts animated shadows. Grass cards use their alpha
+masks in both shadow cascades. In RT modes, the denoiser also estimates
+local occlusion from visible grass depths. Moving blades stay outside the
+static ray tracing geometry. Trees in the acceleration structure retain
+their rest pose for indirect rays and reflections.
+The static acceleration structure is reused. Async compute overlaps the
+sky pass and finishes before compositing. No synthetic probe dispatch
+runs during ReShade. The optional --flush-l2 stress test remains separate.
+
+Use G to inspect pre-ReShade GPU time. The combined DXR and sky interval
+includes queue synchronization. Use ReShade timing for the effect itself.
+Compare shader off / on / off on the same host build, preset and camera.
+Keep --fps 0 for throughput. For a reproducible pan add --fixed-scene-step
+to the executable command (120 simulation steps/s when uncapped). Compare
+matching frame indices after warm-up. Generated FPS includes interpolated
+frames and cannot be used as the render frame time. Changing RT presets
+resets temporal history and the scene profiler sample window.
+
+--check-rt-filter runs a small WARP readback test without an RTX GPU.
+--reference-test uses rasterization throughout for a consistent SSAA source.
 
 Automated benchmark tests whatever shader is placed in `Shaders\EOTF_Boost_X36.fx`
 across the 8 combinations of:
@@ -153,13 +203,36 @@ Frame Generation:
   --framegen 1 = disabled; 2 = one generated frame per rendered frame.
   Values 3 through 6 request higher multipliers, only if the SDK, hardware
   and driver support them. The program checks the supported maximum and
-  rejects unsupported requests; it does not unlock unsupported modes.
+  rejects unsupported requests; the stock runtime is not modified by the host.
   FG requires PQ HDR10; DLSS without FG also supports scRGB.
   --fps limits host/rendered FPS, not the SDK-presented FPS. At the default 120 FPS
   render cap and 2x FG, the target is approximately 240 presented FPS if
   the workload, driver and display permit it. 0 removes the render cap.
   Read the console's separate Rendered FPS, SDK presented FPS, and FG
   requested/active status; requested options alone do not prove activation.
+
+Experimental RTX 40 multi-frame generation (optional, third-party):
+  1. Install the normal official Streamline runtime first.
+  2. Obtain and independently verify MFGUnlocker.dll from:
+     https://github.com/dashdogy/MFG-Unlocker/releases
+     Review its license, third-party notices and NVIDIA RTX SDK terms.
+  3. Create an MFG subfolder beside BenchmarkHost12.exe and place that
+     module there as MFG\version.dll. Do not overwrite any existing DLLs.
+  4. Run run_dlss_fg_rt_mfg4.bat, or append --mfg-unlocker to an explicit
+     BenchmarkHost12.exe command with --framegen 4.
+  For native resolution with no DLSS Super Resolution, run run_fg_mfg4.bat.
+  Optional first argument: off, high or pt (RT preset, default high).
+  The DLSS Quality launcher uses RT High, DLSS Quality, 4x FG, static camera, uncapped
+  FPS, daylight and PQ HDR. Leave the external mod on Follow game if offered.
+  No third-party module is bundled or downloaded automatically. The normal
+  launcher does not request the mod. Remove the MFG directory to uninstall.
+  Compatibility with the pinned SDK is experimental. The host still checks
+  the runtime's maximum multiplier and fails clearly if 4x is unavailable.
+  Compare rendered FPS and SDK presented FPS in the console; a requested
+  4x or a high reported maximum alone is not proof of distinct generated
+  frames or correct pacing. Treat mod results separately from stock results.
+  This third-party mod modifies driver/runtime behavior and may conflict
+  with ReShade or other overlays. Use only a trusted build.
 
 Limitations:
   DLSS/FG is an interactive preview, not the automated --bench sweep.
@@ -186,6 +259,9 @@ Interactive Hotkeys (BenchmarkHost.exe without --bench)
   Drag    Left-button pan while zoomed; Z resets to 1x
   F11     Toggle borderless fullscreen
   Space   Pause / resume scene animation
+  R       Restart the scene at time zero with the current settings and zoom.
+          Press Space then R to hold the start pose for shader comparisons.
+          In reference mode R still selects the SSAA reference view.
   C       Toggle camera mode: Static <-> Figure-eight pan
   1/2/3   Switch lighting: 1=Sunset, 2=Daylight, 3=Night (campfires/stars; APL varies with camera and peak)
   T       Toggle TAA, camera jitter and temporal AO/contact-shadow noise together.
@@ -259,8 +335,8 @@ The balloons are enabled by default in interactive and automated modes. Use
 Space to pause their animation, and optionally T to remove TAA/jitter, for
 repeatable visual comparisons of Boost, Highlight Detail Recovery, Sharpening
 and Saturation. To compare GPU timings against the earlier scene, launch the
-host with --no-balloons and otherwise matching arguments. The new scene can
-change APL and GPU workload; the disabled path retains only a uniform check.
+host with --no-balloons and otherwise matching arguments. This skips
+the entire balloon draw and changes both APL and GPU workload.
 
   Space   Pause/resume animation independently (camera motion, wind, water, clouds).
   P       Toggle full-screen HDR reference chart; normal scene is default.
@@ -298,11 +374,13 @@ independently of HDR readback; H toggles the statistics window.
 
 Performance optimizations (full high quality)
 --------------------------------------------
-Conservative animated tree bounds cull instances independently for the camera
-and each light frustum. Offscreen shadow casters are retained if they intersect
-the light volume. Visible instance order, geometry, LODs, shadow map sizes and
-filter taps are unchanged. Small dynamic instance buffers fall back to original
-immutable buffers if allocation or mapping fails. The tree shaders evaluate only
+Terrain blocks, spruce trees, rocks and vegetation use separate camera
+and shadow bounds. Shadow passes keep offscreen casters whose shadows can
+reach visible surfaces. The far cascade skips groups fully covered by the
+near-only region. Grass cards use a separate sun-first shadow buffer.
+Geometry density, LODs, shadow map sizes and filter taps are unchanged.
+Dynamic instance buffers fall back to the original immutable buffers if
+allocation or mapping fails. The tree shaders evaluate only
 the active bark/broadleaf material, with explicit texture gradients preserving
 anisotropic sampling. The removed conifer geometry is no longer shaded.
 The clear solar opening skips cloud noise when density is exactly zero; detailed
@@ -310,7 +388,13 @@ noise is skipped at exactly unit density. Cloud sample counts remain unchanged.
 TAA skips depth reprojection when the unjittered view matrix is identical to the
 previous frame, retaining the temporal filter and all neighborhood samples.
 AO-disabled mode skips both AO passes; animation-paused frames reuse identical
-shadow maps until lighting or animation time changes.
+shadow maps until lighting, camera view or animation time changes.
+
+The DXR denoiser shares a 22x22 input region among 16x16 output pixels.
+It reuses the loaded depth for reprojection and skips grass horizon work
+when the bilateral filter finds no blades nearby. Sky pixels bypass raw
+lighting reads and writes. The filter keeps all 25 taps and the original
+ray counts.
 
 Vegetation tiles cull only fully clipped grass/flower groups in each camera or
 light frustum, using conservative wind/lean-expanded bounds. Visible groups
@@ -400,13 +484,16 @@ Compare with the same output dimensions, scene time and AA settings; to
 separate D3D12 rasterization from temporal reconstruction, run native D3D12
 with both DLSS and FG off first.
 
-Native D3D12 cloud rendering: the confirmed correction is enabled by
-default (validated visually on RTX 4080 in native D3D12 without DLSS/FG).
+Native D3D12 cloud rendering uses strict arithmetic by default.
 The combined sky pixel shader uses strict floating-point compilation,
 FXC optimization level 1, the original lattice hash with explicit
 rounding boundaries and masked cloud ray loops rather than divergent
 breaks. Sample positions, thresholds, cloud density and lighting are
-retained. The unsuccessful split-pass experiment has been removed.
+retained. The sky and lake reflections share a 4.25 MiB FP32 texture that
+caches lattice faces and the four hash values per weather cell. Out-of-range
+coordinates or a missing texture fall back to the arithmetic hash.
+The sky skips later noise octaves when their maximum possible contribution
+cannot raise a sample above the coverage threshold.
 D3D11 and other shaders retain their original compilation options.
 --legacy-cloud-shader remains available for diagnostic A/B comparisons.
 The individual cause and performance cost have not been isolated.
@@ -443,9 +530,9 @@ throat, basket, cables) is transformed from its existing object-local
 intersection into the previous pose of the same balloon, including
 translation, bob and angular sway. The motion MRT uses unjittered
 current-to-previous projection and the depth MRT uses the actual hit
-depth. Hardware sky depth, cloud shader settings, radiance and non-SL
-rendering remain unchanged. Animated fabric shading itself is not a
-rigid motion signal. Hardware temporal-quality validation is pending.
+depth. All three balloons write hardware depth in the opaque pass. The
+rainbow balloon floats in front of the distant ridge. Nearby branches can
+occlude its envelope and basket. Fabric shading varies independently. Hardware temporal-quality validation is pending.
 
 Phase-matched X36 bridge comparisons: matching profiler/bridge versions
 automatically reset the scene and temporal history per A-B-A window and
