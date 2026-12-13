@@ -104,7 +104,11 @@ struct Mesh {
         };
         window(1028,284,24,33,21.61f,2);
         window(1038,382,32,55,21.9f,2);window(1083,377,54,60,21.9f,3);
-        window(1265,384,36,52,24.3f,3);
+        // The side window follows the oblique wall in depth.
+        auto side=[](float x,float y){return at(x,y,1.f/((1347-x)/(157*22.f)+(x-1190)/(157*27.8f))-.16f);};
+        quad(side(1265,384),side(1301,384),side(1301,436),side(1265,436),Glass);
+        for(int j=0;j<=3;j++)tube(side(1265+j*12.f,384),side(1265+j*12.f,436),.045f,.045f,Wood);
+        for(float y:{384.f,410.f,436.f})tube(side(1265,y),side(1301,y),.04f,.04f,Wood);
         block(979,383,1017,480,21.7f,0,0,22,Door);
         window(985,393,25,26,21.51f,2);
         oval(1010,448,21.5f,2.1f,2.1f,.04f,Metal,5,8);
@@ -131,9 +135,15 @@ struct Mesh {
         }
         for(int i=0;i<6;i++)beam(1001+i*4.8f,458,1006+i*4.8f,435,19.55f,.83f);
         beam(1001,434,1031,434,19.45f,2);beam(992,461,1024,461,19.46f,2);
+        block(993,459,1025,463,19.1f,0,-2,19.55f,Wood);
+        for(float x:{994.f,1024.f}){
+            beam(x,461,x,482,19.1f,1.5f);
+            tube(at(x,481,19.1f),at(x,479,19.55f),.032f,.032f,Wood);
+        }
         // Tapered chimney and individual courses of masonry.
         block(1155,218,1190,495,18.5f,21,5,19.6f,Masonry);
         block(1148,215,1194,224,18.4f,20,1,19.6f,Masonry);
+        block(1146,489,1215,519,18.29f,20,-7,19.7f,Masonry);
         for(int j=0;j<29;j++){
             float w=std::max(0.f,j-15.f)*1.3f;
             block(1155-w*.3f,225+9.4f*j,1191+w,233.8f+9.4f*j,18.43f,22,4,19.55f,Masonry);
@@ -143,7 +153,7 @@ struct Mesh {
     }
     void pier(){
         block(388,528,818,544,15.8f,33,-7,18.3f,Planks);
-        for(int j=0;j<39;j++){
+        for(int j=0;j<44;j++){
             float x=390+j*9.8f;
             quad(at(x,527,15.8f),at(x+9.3f,527,15.8f),at(x+40,519,18.3f),at(x+31,519,18.3f),Planks);
         }
@@ -159,6 +169,12 @@ struct Mesh {
             block(l.x-5,l.y-7,l.x+5,l.y+7,l.z,2,-1,l.z+.16f,Lamp);
             beam(l.x-7,l.y-8,l.x+7,l.y-8,l.z-.02f,1.9f);
             beam(l.x-7,l.y+8,l.x+7,l.y+8,l.z-.02f,1.9f);
+        }
+        for(int j=0;j<2;j++){
+            // Rope tails have a short catenary-like sag at the tie points.
+            Vec3 a=at(j?775:617,517,15.57f),b=at(j?756:616,j?561:552,14.85f);
+            auto rope=[&](float t){return a+(b-a)*t-Vec3{0,.43f*t*(1-t),0};};
+            for(int i=0;i<14;i++)tube(rope(i/14.f),rope((i+1)/14.f),.013f,.013f,Planks,5);
         }
         auto ring=[](float a){return at(529+15*std::cos(a),544+18*std::sin(a),15.39f);};
         for(int j=0;j<32;j++)tube(ring(j*tau/32),ring((j+1)*tau/32),.059f,.059f,(j%8<2)?Planks:Ring);
@@ -358,11 +374,14 @@ struct Mesh {
         tube(trunk,fork,.51f,.34f,Bark,18);
         oak(fork,at(1490,-117,9.75f),.34f,4);
         oak(fork,at(1339,-16,10.4f),.21f,4);
-        tube(at(1381,12,10.1f),at(1030,48,11.3f),.141f,.071f,Bark);
-        oak(at(1075,40,11.15f),at(835,52,11.9f),.081f,4);
-        for(int j=0;j<11;j++){
-            float x=698+rand01()*375;
-            oak(at(x+115,24,11.2f),at(x,rand01()*107,11.51f),.051f,2);
+        Vec3 elbow=at(1339,-16,10.4f),branch=at(1055,40,11.15f),tip=at(790,46,11.9f);
+        tube(elbow,branch,.141f,.082f,Bark);
+        tube(branch,tip,.082f,.034f,Bark);
+        oak(tip,at(660,69,12.15f),.033f,3);
+        for(int j=0;j<12;j++){
+            float a=(j+.5f)/12.f;
+            Vec3 root=branch+(tip-branch)*a;
+            oak(root,root+Vec3{-1.14f,rand01()*1.5f-1.03f,rand01()-.5f},.046f,3);
         }
         for(Vec3 r:{Vec3{819,551,18},Vec3{853,570,16.6f},Vec3{908,581,15.9f},
                     Vec3{958,571,15.4f},Vec3{997,579,15},Vec3{1057,580,14.5f},

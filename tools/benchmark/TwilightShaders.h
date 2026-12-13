@@ -66,7 +66,7 @@ float3 DuskSky(float3 ray,float t){
     float rnd=Hash21(floor(g));
     float2 star=frac(g)-.18-.64*float2(Hash21(floor(g)+27),Hash21(floor(g)-39));
     c+=float3(122,159,201)*step(.935,rnd)*exp2(-dot(star,star)*512)*smoothstep(.16,.33,h);
-    // March through the cloud layer in world space. Warm light catches
+    // Evaluate staggered layers of drifting cloud noise. Warm light catches
     // the lower rims. Modulate density at a second wind speed.
     float2 p=float2(q.x*4.2,h*14.1);
     float cloud=0;
@@ -195,7 +195,8 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         }
     }else if(m==7){
         float stripe=1-smoothstep(.031,.041,abs(i.uv.y-.36));
-        float seam=abs(frac(16*i.uv.x+.5)-.5);
+        float angle=atan2(n.z,n.x);
+        float seam=abs(frac(angle*2.546479+.5)-.5);
         albedo=lerp(float3(.015,.083,.32),float3(.59,.66,.73),stripe)*(.52+.48*smoothstep(0,.052,seam));
         emit=float3(117,36,3)*pow(saturate(i.uv.y),19)*(.84+.16*sin(8*t));
     }else if(m==8 || m==9 || m==17 || m==23){
@@ -250,9 +251,7 @@ float3 DuskWater(float3 p,float3 V,float dist,float2 footprint){
     float2 q=p.xz*float2(2.9,7.4);
     float2 r=LakeRippleSlope(q-float2(t*.96,t*.54));
     N=normalize(N+float3(r.x*.004,0,r.y*.009)/(1+dot(footprint,footprint)));
-    float3 R=reflect(-V,N);
-    R.y=max(.003,R.y);
-    R=normalize(R);
+    float3 R=LakeReflection(-V,N);
     // Look up the mirrored camera along the reflected ray. At grazing
     // incidence, attenuate the offset if it would pass the frame boundary.
     float4 clipPos=mul(float4(R.x,-R.y,R.z,0),g_ViewProj);
