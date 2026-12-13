@@ -125,7 +125,7 @@ inline void PrintCapabilities(){
         Field("scope",o->scope);std::putchar(',');Field("description",o->description);
         std::printf(",\"available_in_build\":%s}",BuiltFor(o->backend)?"true":"false");
     }
-    std::printf("],\"live_ipc\":{\"protocol\":1,\"reset\":true,\"settings\":[");
+    std::printf("],\"live_ipc\":{\"protocol\":1,\"reset\":true,\"capture\":{\"protocol\":1,\"query_id\":20,\"arm_id\":21,\"requires_benchmark_addon\":true},\"settings\":[");
     std::printf(R"JSON({"key":"paused","id":2,"type":"boolean"},{"key":"taa","id":3,"type":"boolean"},{"key":"ao","id":4,"type":"boolean"},{"key":"bloom","id":5,"type":"boolean"},{"key":"balloons","id":6,"type":"boolean"},{"key":"artifact_stress","id":7,"type":"boolean"},{"key":"patterns","id":8,"type":"boolean"},{"key":"gpu_profile","id":9,"type":"boolean"},{"key":"hdr_stats","id":10,"type":"boolean"},{"key":"camera","id":11,"values":["pan","static"]},{"key":"lighting","id":12,"values":["sunset","daylight","night"]},{"key":"fullscreen","id":13,"type":"boolean"}]}})JSON");
     std::putchar('\n');
 }

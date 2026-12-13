@@ -33,6 +33,7 @@ static_assert(RESHADE_API_VERSION == 20, "Build ShaderBench against ReShade SDK 
 
 using Microsoft::WRL::ComPtr;
 #include "ReferenceTest.h"
+#include "BenchmarkCapture.h"
 #include "InspectionZoom.h"
 
 extern "C" __declspec(dllexport) const char *NAME = "QD-OLED Shader Benchmark";
@@ -204,6 +205,7 @@ struct __declspec(uuid("7c4a9b12-8e34-4f1a-9d21-6c5e8a2f3b91")) BenchRuntimeData
 {
     bool enabled = false;
     bool referenceCapture = false;
+    benchmark_capture::Request bridgeCapture;
     bool inspection=false, overlayOpen=false, zoomApplied=false, zoomErrorLogged=false;
     inspection_zoom::Renderer zoom;
     InspectionZoom12 zoom12;
@@ -851,6 +853,7 @@ static void FinishCurrentCase(reshade::api::effect_runtime *runtime, BenchRuntim
 static void OnInitEffectRuntime(reshade::api::effect_runtime *runtime)
 {
     auto &data = *runtime->create_private_data<BenchRuntimeData>();
+    try { data.bridgeCapture.init(); } catch (...) { data.bridgeCapture.root.clear(); }
     data.inspection=inspection_zoom::Flag(inspection_zoom::kEnabled) &&
         !inspection_zoom::Flag("SHADER_BENCH_AUTO") &&
         (runtime->get_device()->get_api()==reshade::api::device_api::d3d11 ||
@@ -934,10 +937,14 @@ static void OnReloadedEffects(reshade::api::effect_runtime *runtime)
 static void OnBeginEffects(
     reshade::api::effect_runtime *runtime,
     reshade::api::command_list *cmd_list,
-    reshade::api::resource_view,
+    reshade::api::resource_view rtv,
     reshade::api::resource_view)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
+    if(data) {
+        try { data->bridgeCapture.begin(runtime,cmd_list,rtv,!data->enabled&&!data->referenceCapture&&!data->overlayOpen); }
+        catch (...) { data->bridgeCapture.error(); }
+    }
     if(!data || !data->enabled)return;
     if(data->sceneSync.Valid())
     {
@@ -1023,33 +1030,23 @@ static void OnFinishEffects(
     reshade::api::resource_view)
 {
     auto *data = runtime->get_private_data<BenchRuntimeData>();
+    if(data) {
+        try { data->bridgeCapture.finish(runtime,cmd_list,rtv,!data->enabled&&!data->referenceCapture&&!data->overlayOpen); }
+        catch (...) { data->bridgeCapture.error(); }
+    }
     if (data && data->referenceCapture)
     {
         char path[512]={};
         const DWORD n=GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",path,sizeof(path));
-        if (n>0 && n<sizeof(path) && rtv.handle!=0 && runtime->get_device()->get_api()==reshade::api::device_api::d3d11)
+        if (n>0 && n<sizeof(path) && rtv.handle!=0)
         {
-            // Callback target is the final effect render target, before overlay.
             SetEnvironmentVariableA("SHADER_BENCH_REFERENCE_CAPTURE",nullptr);
-            const auto resource=runtime->get_device()->get_resource_from_view(rtv);
-            auto *ctx=reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-            ComPtr<ID3D11Texture2D> tex;
             bool ok=false;
-            if (resource.handle!=0 && ctx && SUCCEEDED(reinterpret_cast<ID3D11Resource*>(resource.handle)->QueryInterface(IID_PPV_ARGS(&tex))))
-            {
-                D3D11_TEXTURE2D_DESC desc={}; tex->GetDesc(&desc);
-                const int mode=(desc.Format==DXGI_FORMAT_R10G10B10A2_UNORM || desc.Format==DXGI_FORMAT_R10G10B10A2_TYPELESS) ? 2 :
-                    (desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format==DXGI_FORMAT_R16G16B16A16_TYPELESS) ? 1 : 0;
-                char expectedMode[8]={}; GetEnvironmentVariableA("SHADER_BENCH_REFERENCE_MODE",expectedMode,sizeof(expectedMode));
-                const int expected=std::strcmp(expectedMode,"pq")==0 ? 2 : std::strcmp(expectedMode,"scrgb")==0 ? 1 : 0;
-                // Refuse unknown/intermediate-sized targets rather than save incorrect signal.
-                uint32_t w=0,h=0; runtime->get_screenshot_width_and_height(&w,&h);
-                if (mode && mode==expected && desc.Width==w && desc.Height==h && desc.ArraySize==1 && desc.MipLevels==1 && desc.SampleDesc.Count==1)
-                {
-                    ComPtr<ID3D11Device> dev; ctx->GetDevice(&dev);
-                    ok=SaveReferenceNative(dev.Get(),ctx,tex.Get(),mode,path);
-                }
-            }
+            try {
+                benchmark_capture::Image image;
+                ok=benchmark_capture::read(runtime,cmd_list,rtv,benchmark_capture::color_mode(),image) &&
+                   benchmark_capture::write_hdrraw(std::filesystem::path(path),image);
+            } catch (...) { ok=false; }
             reshade::log::message(ok?reshade::log::level::info:reshade::log::level::error,
                 ok?"[ShaderBench] Native post-effect HDR capture saved.":"[ShaderBench] Native HDR capture failed (unsupported target or readback).");
         }

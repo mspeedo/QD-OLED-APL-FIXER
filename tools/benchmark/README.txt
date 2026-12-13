@@ -591,3 +591,21 @@ are released on exit (including errors); no power-plan or screen saver
 settings are changed. Capability discovery exits without requesting activity.
 Explicit user sleep/lock, enforced security policies, and monitor firmware
 protection such as OLED panel care are not overridden.
+
+
+Bridge-controlled HDR capture
+-----------------------------
+Install the matching ShaderBench.addon64 alongside BenchmarkHost11/12.
+The bridge authorizes a local capture directory at launch. Host IPC command
+20 advertises capture support; 21 arms a bounded one-shot capture ID/stage.
+The benchmark add-on uses official ReShade begin/finish-effects events and
+native staging readback to capture before/after the same effect execution,
+including D3D12 and DLSS/FG host frames. The existing HDRRAW1 format is retained.
+Reference-mode post-effect captures use the same readback backend. The capture
+does not represent a generated FG frame or a measured monitor output. It
+requires an active effect runtime with begin/finish callbacks, a supported
+target, no overlay/inspection zoom, and no active timing window. Globally
+disabled effects can skip those events; leave global effects enabled and
+disable individual techniques for a bypass reference. No custom capture
+export in ReShade is required. Readbacks are one-shot and stall the GPU
+only on the capture frame.
