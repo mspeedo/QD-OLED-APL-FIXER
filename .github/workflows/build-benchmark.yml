@@ -5,6 +5,7 @@ on:
     branches:
       - tools/shader-benchmark
       - test/shader-benchmark-reference
+      - test/benchmark-capability-manifest
       - test/shader-benchmark-artifact-stress
       - test/shader-benchmark-native-reshade
       - test/shader-benchmark-dxr
@@ -62,6 +63,35 @@ jobs:
 
           del /Q *.obj *.exp *.lib 2>nul
           del /Q dist\*.exp dist\*.lib 2>nul
+
+      - name: Verify executable capability manifests
+        if: ${{ hashFiles('tools/benchmark/BenchmarkOptions.h') != '' }}
+        shell: pwsh
+        run: |
+          $header = Get-Content tools/benchmark/BenchmarkOptions.h -Raw
+          $expected = @([regex]::Matches($header, 'X\(\w+,\s*"(--[a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value })
+          if ($expected.Count -lt 1 -or ($expected | Sort-Object -Unique).Count -ne $expected.Count) { throw "Invalid option catalog" }
+          $hostSource = Get-Content tools/benchmark/BenchmarkHost.cpp -Raw
+          $replaySource = Get-Content tools/benchmark/HdrImageReplay.h -Raw
+          if (($hostSource + $replaySource) -match '(?:strcmp|wcscmp)\s*\(\s*argv\[[^\]]+\]\s*,\s*L?"--[a-z0-9-]+"|a\s*==\s*L"--[a-z0-9-]+"') { throw "CLI option bypasses shared capability catalog" }
+          foreach ($exe in @("BenchmarkHost11.exe", "BenchmarkHost12.exe")) {
+            $json = & ".\dist\$exe" --capabilities
+            if ($LASTEXITCODE -ne 0) { throw "Capability query failed: $exe" }
+            $manifest = ($json -join "\n") | ConvertFrom-Json
+            if ($manifest.schema -ne 1 -or $manifest.protocol -ne "QDOLED_BENCH_CAPABILITIES_V1" -or $manifest.hardware_verified) { throw "Invalid manifest: $exe" }
+            if (@(Compare-Object ($expected | Sort-Object) ($manifest.options.flag | Sort-Object)).Count) { throw "Incomplete option manifest: $exe" }
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path ".\dist\$exe").Path)
+            if (![Text.Encoding]::ASCII.GetString($bytes).Contains("QDOLED_BENCH_CAPABILITIES_V1")) { throw "Discovery marker missing: $exe" }
+            $dlss = $manifest.options | Where-Object flag -eq "--dlss"
+            $rt = $manifest.options | Where-Object flag -eq "--rt"
+            $mfg = $manifest.options | Where-Object flag -eq "--mfg-unlocker"
+            if ($exe -eq "BenchmarkHost12.exe") {
+              if ($manifest.backend -ne "d3d12" -or !$dlss.available_in_build -or !$rt.available_in_build -or !$mfg.available_in_build) { throw "D3D12 capability mismatch" }
+            } else {
+              if ($manifest.backend -ne "d3d11" -or $dlss.available_in_build -or $rt.available_in_build -or $mfg.available_in_build) { throw "D3D11 capability mismatch" }
+            }
+            $manifest | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 "dist/$exe.capabilities.json"
+          }
 
       - name: Check alpine firefly graphics pipeline
         if: github.ref == 'refs/heads/feat/shader-benchmark-alpine'
