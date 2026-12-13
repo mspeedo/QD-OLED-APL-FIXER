@@ -17,7 +17,7 @@ inline void camera(int mode, float t, Vec3& eye, Vec3& target) {
 
 enum Surface { Ring, Mountain, Bank, Wood, Glass, Stone, Boat, Balloon, Leaves, Grass,
     Lake, Sky, Roof, Masonry, Bark, Petals, Lamp, Needles, Metal, Basket, Flame, Planks, Door, DistantPine,
-    VillageWall, VillageRoof, VillageLight, Canopy };
+    VillageWall, VillageRoof, VillageLight, Canopy, Sward };
 struct Mesh {
     std::vector<TerrainVertex>& verts;
     std::vector<uint32_t>& ids;
@@ -412,12 +412,11 @@ struct Mesh {
             tube({x,y+.22f,z},{x,y+.294f,z},.039f,.046f,VillageLight,5);
         }
     }
-    // Each conifer has a tapered, irregular set of radial branch skirts.
-    // Share vertices within a tree and reduce tiers on the more distant slopes.
-    void spruce(Vec3 base,float h,float tint,int tiers){
+    // Detailed radial branch skirts around the village.
+    void spruce(Vec3 base,float h,float tint){
+        constexpr int tiers=3,sides=6;
         float width=h*(.166f+.135f*rand01()),turn=tau*rand01();
         Vec3 lean={h*(rand01()-.5f)*.136f,h,0};
-        const int sides=tiers==3?6:5;
         for(int j=0;j<tiers;j++){
             float u=float(j)/tiers;
             uint32_t first=vertex(base+lean*std::min(1.f,u+1.55f/tiers),
@@ -457,27 +456,63 @@ struct Mesh {
             }
         }
     }
+    // A continuous, locally varying timberline shared by ground and trees.
+    // Above it the exposed crags remain visible through the valley mist.
+    static float timberline(float x,float z){
+        return 12.35f+4.8f*(Noise2DCPU(.057f*x,.081f*z)-.5f)
+                     +1.31f*(Noise2DCPU(.31f*x,.24f*z)-.5f);
+    }
     void forest(const Range& r,int layer,const std::vector<Lot>& lots){
-        float cell=layer==0?.42f:layer==1?.51f:.61f;
-        for(float row=r.start+.05f;row<r.end;row+=cell){
-            for(float col=-1.13f*row;col<.14f*row;col+=cell){
-                float x=col+cell*rand01(),z=std::min(row+cell*rand01(),r.end-.001f);
-                float y=ground(r,x,z);
-                if(y<.19f)continue;
-                float stand=Noise2DCPU(x*.34f,z*.32f);
-                float grove=.59f*Noise2DCPU(x*.11f,z*.15f)+.41f*stand;
-                float density=SmoothstepF(.16f,.60f,grove);
-                if(layer==0){
-                    density*=.15f+.85f*SmoothstepF(57,66,z);
+        if(layer==0){
+            // Preserve clearings around the buildings and the lights on the lake.
+            constexpr float cell=.42f;
+            for(float row=r.start+.05f;row<r.end;row+=cell){
+                for(float col=-1.13f*row;col<.14f*row;col+=cell){
+                    float x=col+cell*rand01(),z=std::min(row+cell*rand01(),r.end-.001f);
+                    float y=ground(r,x,z);
+                    if(y<.19f)continue;
+                    float stand=Noise2DCPU(x*.34f,z*.32f);
+                    float grove=.59f*Noise2DCPU(x*.11f,z*.15f)+.41f*stand;
+                    float density=SmoothstepF(.16f,.60f,grove)*(.15f+.85f*SmoothstepF(57,66,z));
                     if(z<72 && occupied(lots,x,z,.27f))continue;
-                }else if(layer==2){
-                    density*=1-SmoothstepF(6.7f,11.3f,y+2.7f*(stand-.5f));
+                    if(rand01()>density)continue;
+                    float h=(.34f+rand01()*.61f)*(.52f+.97f*grove)*(.61f+.64f*SmoothstepF(57,69,z));
+                    spruce({x,y-.054f,z},h,.58f+.49f*rand01()+.27f*stand);
                 }
-                if(rand01()>density)continue;
-                float h=(.34f+rand01()*.61f)*(.52f+.97f*grove);
-                if(layer==0)h*=.61f+.64f*SmoothstepF(57,69,z);
-                if(layer==2)h*=.83f;
-                spruce({x,y-.054f,z},h,.58f+.49f*rand01()+.27f*stand,3-layer);
+            }
+            return;
+        }
+
+        // Stagger the rows along the hillside. Change crown size with the
+        // stand, not the probability of each tree surviving in isolation.
+        float spacing=layer==1?.254f:layer==2?.234f:.258f;
+        float stride=layer==1?.54f:layer==2?.49f:.55f;
+        for(float row=r.start;row<r.end;row+=stride){
+            float offset=rand01()*spacing;
+            for(float col=-1.11f*row+offset;col<.115f*row;col+=spacing){
+                float x=col+spacing*(.12f+.76f*rand01());
+                float z=std::min(row+stride*(.09f+.82f*rand01()),r.end-.001f);
+                float y=ground(r,x,z);
+                if(y<.16f)continue;
+                float margin=timberline(x,z)-y;
+                if(margin<0)continue;
+                float stand=.64f*Noise2DCPU(.15f*x,.21f*z)+.36f*Noise2DCPU(.69f*x,.44f*z);
+                float taper=.64f+.36f*SmoothstepF(0,1.58f,margin);
+                float h=(.58f+.43f*stand+.36f*rand01())*taper;
+                float tint=.53f+.36f*stand+.32f*rand01();
+                // Each crown is a closed silhouette from every azimuth, including
+                // the water view. Four shared facets suffice for the far stands.
+                float radius=spacing*(.83f+.31f*rand01())*(.87f+.13f*taper);
+                float angle=tau*rand01();
+                Vec3 u={std::cos(angle),0,std::sin(angle)},v={-u.z,0,u.x};
+                Vec3 root={x,y-.086f,z};
+                uint32_t tip=vertex(root+Vec3{.096f*(rand01()-.5f),h,0},{0,1,0},DistantPine,tint*1.41f);
+                vertex(root+u*radius,u,DistantPine,tint*.72f);
+                vertex(root+v*radius,v,DistantPine,tint*.60f);
+                vertex(root-u*radius,u*(-1.f),DistantPine,tint*.65f);
+                vertex(root-v*radius,v*(-1.f),DistantPine,tint*.55f);
+                ids.insert(ids.end(),{tip,tip+1,tip+2,tip,tip+2,tip+3,
+                                      tip,tip+3,tip+4,tip,tip+4,tip+1});
             }
         }
     }
@@ -529,7 +564,8 @@ struct Mesh {
                         float amp=layer==3?3.5f:1.55f;
                         y=LerpF(-.46f,crest,std::pow(u,1.18f))+amp*u*(1.26f-.83f*u)*relief;
                     }
-                    vertex({x,y,z},{0,1,0},Mountain,layer/3.f);
+                    uint32_t id=vertex({x,y,z},{0,1,0},Mountain,layer/3.f);
+                    verts[id].uv[0]=layer<2?0.f:SmoothstepF(-.93f,.73f,y-timberline(x,z));
                     if(i&&j){
                         uint32_t a0=r.first+(j-1)*(r.nx+1)+i-1,b0=a0+r.nx+1;
                         ids.insert(ids.end(),{a0,b0,b0+1,a0,b0+1,a0+1});
@@ -537,7 +573,7 @@ struct Mesh {
                 }
             }
             if(layer==0){village(r,lots);thickets(r,lots);}
-            if(layer<3)forest(r,layer,lots);
+            forest(r,layer,lots);
         }
     }
     static float waterline(float z){
@@ -557,6 +593,54 @@ struct Mesh {
         float away=SmoothstepF(0,3,std::max({3.f-x,x-11.f,18.f-z,z-28.f}));
         return h+away*(.20f*(FbmCPU(x*.9f,z*.91f,4)-.48f)+.024f*shelf*std::max(0.f,d-4));
     }
+    // A continuous lower storey below the wildflowers, including the ground
+    // under the eaves and beyond the firefly clearing. No alpha-tested cards.
+    void groundCover(){
+        uint32_t saved=seed;
+        seed=519287u;
+        for(float row=3.15f;row<56.f;){
+            // Keep the apparent blade density approximately constant in depth.
+            float cell=.071f+.042f*SmoothstepF(7,16,row)+.098f*SmoothstepF(18,30,row)
+                       +.14f*SmoothstepF(30,53,row);
+            float start=waterline(row)-.23f;
+            float limit=std::min(start+40.5f,1.08f*row+2.55f);
+            for(float col=start;col<limit;col+=cell){
+                float x=col+cell*rand01(),z=row+cell*rand01();
+                float y=terrain(x,z);
+                if(y<.027f)continue;
+                // Only omit the hidden interior of the cabin. Taper the lawn
+                // where people walk up the steps instead of removing the turf.
+                if(z>22.1f && z<27.7f && x>4.65f && x<8.38f)continue;
+                float path=SmoothstepF(.36f,.91f,std::abs(x-3.72f+.19f*std::sin(z*1.9f)));
+                float wear=(1-path)*SmoothstepF(14.7f,17.4f,z)*(1-SmoothstepF(18.9f,20.1f,z));
+                float under=Noise2DCPU(.78f*x,.81f*z);
+                float vigor=.48f*under+.52f*Noise2DCPU(3.21f*x,2.77f*z);
+                float length=(.088f+.138f*vigor+.042f*rand01())*(1-.65f*wear);
+                length*=.69f+.31f*SmoothstepF(.03f,.25f,y)+.52f*SmoothstepF(21,36,z);
+                float yaw=rand01()*tau;
+                int count=row<20?5:4;
+                for(int j=0;j<count;j++){
+                    float a=yaw+j*2.39996f;
+                    float h=length*(.62f+.55f*rand01());
+                    Vec3 out={std::cos(a),0,std::sin(a)};
+                    Vec3 p=Vec3{x,y-.014f,z}+out*(cell*.28f);
+                    float bend=.22f+.47f*rand01();
+                    Vec3 tip=p+out*(bend*h)+Vec3{(.37f*under-.17f)*h,h,0};
+                    float w=cell*(.094f+.065f*rand01());
+                    Vec3 side=Vec3{-out.z,0,out.x}*w;
+                    Vec3 normal=Normalize(out+Vec3{0,.54f,0});
+                    float tint=.65f+.41f*vigor+.32f*rand01();
+                    uint32_t i=vertex(p-side,normal,Sward,0);
+                    vertex(p+side,normal,Sward,0);
+                    vertex(tip,normal,Sward,1);
+                    for(int k=0;k<3;k++)verts[i+k].uv[0]=tint;
+                    ids.insert(ids.end(),{i,i+1,i+2});
+                }
+            }
+            row+=cell;
+        }
+        seed=saved;
+    }
     void meadow(){
         const int nx=100,nz=260;
         uint32_t base=uint32_t(verts.size());
@@ -573,7 +657,8 @@ struct Mesh {
                 }
             }
         }
-        // Tufts with roots sampled from the same height field as the mesh.
+        groundCover();
+        // Taller seed grasses and flowering plants above the short lawn.
         for(int i=0;i<49700;i++){
             float z=3.45f+rand01()*21.55f,x=waterline(z)+.1f+rand01()*12;
             if(x>1.47f*z || (x>1.5f && x<11.f && z>18) ||

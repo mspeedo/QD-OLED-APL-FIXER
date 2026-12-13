@@ -38,9 +38,9 @@ float3 DuskPosition(float3 p,float2 surface,float t) {
             p=base+(p-base)*float3(.16+.84*burn,.11+1.53*burn,.16+.84*burn);
         }
         p+=float3(1.86*sin(t*.097),.77*sin(t*.21),1.1*sin(t*.11));
-    } else if(m==8 || m==9 || m==15 || m==17 || m==27){
+    } else if(m==8 || m==9 || m==15 || m==17 || m==27 || m==28){
         float wind=sin(p.x*.72+p.z*1.35-t*1.7)+.4*sin(3.21*t+p.x*2.7);
-        p.x+=(m==9?.009:.013)*wind*surface.y;
+        p.x+=(m==9?.009:m==28?.018:.013)*wind*surface.y;
     } else if(m==10){
         float2 q=p.xz;
         p.y=(.013*sin(dot(q,float2(2.53,1.21))-2.12*t)
@@ -106,6 +106,12 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             base=lerp(float3(1.37,2.1,2.63),float3(3.9,5.1,4.7),patch)*k*
                  (.54+.38*needles+.47*sunward);
             base+=float3(2.6,1.9,1.17)*sunward*top*patch;
+            // Keep neighbouring stands distinct even through the blue haze.
+            if(p.z>81){
+                float canopy=Noise2D(p.xz*.19);
+                base*=.69+.66*canopy;
+                haze*=.85+.11*canopy;
+            }
         }else if(m==24){
             float wall=.49+.47*saturate(-n.z)+.17*Noise2D(p.xz*17+p.y*8);
             float foundation=smoothstep(-.04,.105,i.uv.x);
@@ -127,7 +133,7 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
             float face=saturate(dot(n,normalize(float3(-.84,.46,-.23))));
             float gullies=abs(Fbm4(loc*float2(1.27,.53)+1.4*crags)-.49);
             float trees=Noise2D(p.xz*3.18);
-            float treeLine=smoothstep(7.5,13.4,p.y+crags*3.1);
+            float treeLine=saturate(i.uv.x+.22*(crags-.48));
             float3 spruce=lerp(float3(1.41,2.23,2.89),float3(4.07,5.13,5.12),trees);
             float3 shale=lerp(float3(2.2,2.96,4.83),float3(11.9,13.6,17.4),
                  saturate(.86*face+.5*crags-.18));
@@ -150,10 +156,31 @@ float3 DuskSurface(DuskVertex i,float3 V,float dist,float3 faceN,float lod){
         canopyLight+=fol*float3(109,68,31)*edge*(.26+.74*shade);
         float rim=pow(saturate(1-abs(dot(leafN,V))),3);
         return (canopyLight+float3(12,7,3)*rim*edge)*k+float3(.64,.81,1.12);
+    }else if(m==28){
+        // Root occlusion and transmitted light at the tips are interpolated
+        // down each blade. Only the free end moves in the wind.
+        float tips=saturate(k);
+        float patch=Noise2D(p.xz*1.53);
+        float3 green=lerp(float3(.060,.105,.018),float3(.19,.235,.047),patch)*i.uv.x;
+        float3 sky=float3(23,30,43)*(.52+.48*abs(n.y));
+        float3 L=g_SunDir.xyz;
+        float shadow=DuskShadow(p,n);
+        float back=abs(dot(n,L));
+        float3 light=sky+float3(69,47,19)*shadow*(.27+.73*back);
+        if(p.z>12 && p.z<25){
+            float porch=DuskLamp(p,n,float3(3.62,1.55,17.25),73)
+                       +DuskLamp(p,n,float3(6.17,2.8,18.3),83)
+                       +DuskLamp(p,n,float3(10.98,2.62,23.6),83);
+            light+=float3(1,.66,.29)*porch;
+            float2 d=p.xz-float2(10.2,16.7);
+            light+=float3(56,73,6)*exp(-.38*dot(d,d));
+        }
+        return DuskFog(green*light*(.21+1.18*tips*tips),p,dist);
     }else if(m==2){
         float3 turf=g_TexGrassAlbedo.SampleLevel(g_AnisoWrap,p.xz*.44,lod).rgb;
         albedo=lerp(float3(.049,.074,.016),float3(.13,.175,.038),Noise2D(p.xz*1.72))*(.44+2.7*turf.g);
-        albedo*=.47+.53*smoothstep(.02,.38,p.y);
+        float thatch=Noise2D(p.xz*float2(91,64));
+        albedo*=(.26+.36*smoothstep(.02,.38,p.y))*(.57+.81*thatch);
         float3 normalTex=g_TexGrassNormal.SampleLevel(g_AnisoWrap,p.xz*.44,lod).xyz*2-1;
         n=normalize(n+float3(normalTex.x,0,normalTex.y)*.27);
     }else if(m==3 || m==6 || m==19 || m==21 || m==22){
