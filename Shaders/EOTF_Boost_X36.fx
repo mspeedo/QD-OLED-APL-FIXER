@@ -42,11 +42,9 @@
 #endif
 #define X36_TEXTURE_JOIN_IMPL(name, suffix) name ## suffix
 #define X36_TEXTURE_JOIN(name, suffix) X36_TEXTURE_JOIN_IMPL(name, suffix)
-#define TexAPL X36_TEXTURE_JOIN(X36_TexAPL_, __FILE_NAME_HASH__)
+#define TexFrameState X36_TEXTURE_JOIN(X36_TexFrameState_, __FILE_NAME_HASH__)
 #define TexCandidateBoostParams X36_TEXTURE_JOIN(X36_TexCandidateBoostParams_, __FILE_NAME_HASH__)
-#define TexBoostParams X36_TEXTURE_JOIN(X36_TexBoostParams_, __FILE_NAME_HASH__)
 #define PQHDRLUTTexture X36_TEXTURE_JOIN(X36_PQHDRLUTTexture_, __FILE_NAME_HASH__)
-#define TexAPLInstant X36_TEXTURE_JOIN(X36_TexAPLInstant_, __FILE_NAME_HASH__)
 #define TexAPLMeasurementClock X36_TEXTURE_JOIN(X36_TexAPLMeasurementClock_, __FILE_NAME_HASH__)
 #define TexAPLPrev X36_TEXTURE_JOIN(X36_TexAPLPrev_, __FILE_NAME_HASH__)
 #define TexAPLFastPQNits X36_TEXTURE_JOIN(X36_TexAPLFastPQNits_, __FILE_NAME_HASH__)
@@ -708,20 +706,30 @@ static const float COLOR_PRESERVING_BOOST_KNEE = 0.85;
 
 
 // GPU state and histogram resources.
-// Latest solved APL (r, g), history valid (b), and smoothed log gain (a).
-texture TexAPL
+// Packed 3x1 RGBA32F frame state (keeps Pass 3 within D3D11.0's 8-UAV limit):
+// [0,0] APL: latest solved APL (r, g), history valid (b), smoothed log gain (a).
+// [1,0] BoostParams: gain (r), PQ range (g), knee (b), compression span (a).
+// [2,0] APLInstant: raw APL (r), exact max nits (g), next rolling phase (b), valid (a).
+#define APL_STATE_SLOT_APL          0
+#define APL_STATE_SLOT_BOOST_PARAMS 1
+#define APL_STATE_SLOT_INSTANT      2
+
+texture TexFrameState
 {
-    Width = 1;
+    Width = 3;
     Height = 1;
     Format = RGBA32F;
 };
-sampler SamplerAPL
+sampler SamplerFrameState
 {
-    Texture = TexAPL;
+    Texture = TexFrameState;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = POINT;
 };
-storage2D<float4> StorageAPL
+storage2D<float4> StorageFrameState
 {
-    Texture = TexAPL;
+    Texture = TexFrameState;
 };
 
 
@@ -742,23 +750,6 @@ sampler SamplerCandidateBoostParams
 storage2D<float4> StorageCandidateBoostParams
 {
     Texture = TexCandidateBoostParams;
-};
-
-
-// Final boost parameters: gain, PQ range, knee, and compression span.
-texture TexBoostParams
-{
-    Width = 1;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerBoostParams
-{
-    Texture = TexBoostParams;
-};
-storage2D<float4> StorageBoostParams
-{
-    Texture = TexBoostParams;
 };
 
 #if PQHDRLUT_ENABLE
@@ -784,21 +775,6 @@ sampler3D PQHDRLUTSampler
 };
 
 #endif
-
-texture TexAPLInstant
-{
-    Width = 1;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerAPLInstant
-{
-    Texture = TexAPLInstant;
-};
-storage2D<float4> StorageAPLInstant
-{
-    Texture = TexAPLInstant;
-};
 
 // Only lane zero of the setup pass writes this clock. Single-channel R32I
 // supports typed UAV reads on D3D11.
@@ -3231,10 +3207,10 @@ void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID
     if (localIndex == 0)
     {
         float4 previousAPL = aplActive
-            ? tex2Dlod(SamplerAPL, float4(0.5, 0.5, 0.0, 0.0))
+            ? tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_APL, 0))
             : 0.0.xxxx;
         float storedPhase = aplActive
-            ? tex2Dlod(SamplerAPLInstant, float4(0.5, 0.5, 0.0, 0.0)).b
+            ? tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_INSTANT, 0)).b
             : 0.0;
         APL_SetupRollingPhase = APL_DecodeStoredRollingPhase(storedPhase);
 
@@ -3459,8 +3435,8 @@ float4 UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHis
     }
 
     float4 finalParams = ComputeBoostRolloffParamsFromSceneLogGain(smoothedLogGain);
-    tex2Dstore(StorageAPL, int2(0, 0), float4(targetAPL, targetAPL, 1.0, smoothedLogGain));
-    tex2Dstore(StorageBoostParams, int2(0, 0), finalParams);
+    tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(targetAPL, targetAPL, 1.0, smoothedLogGain));
+    tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalParams);
     return finalParams;
 }
 
@@ -3810,9 +3786,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     {
         if (localIndex == 0)
         {
-            tex2Dstore(StorageAPLInstant, int2(0, 0), 0.0.xxxx);
-            tex2Dstore(StorageAPL, int2(0, 0), 0.0.xxxx);
-            tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_INSTANT, 0), 0.0.xxxx);
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), 0.0.xxxx);
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), float4(1.0, 0.0, 1.0, 0.0));
         }
         if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
         {
@@ -4014,8 +3990,8 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             }
             else
             {
-                tex2Dstore(StorageAPL, int2(0, 0), float4(prevData.r, prevData.r, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), finalBoostParams);
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(prevData.r, prevData.r, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalBoostParams);
             }
         }
         else
@@ -4047,8 +4023,8 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             int nextRollingPhase = APL_GetNextRollingPhase(currentRollingPhase);
 
             tex2Dstore(
-                StorageAPLInstant,
-                int2(0, 0),
+                StorageFrameState,
+                int2(APL_STATE_SLOT_INSTANT, 0),
                 float4(rawAPL, exactRollingMaxNits, float(nextRollingPhase), (totalPixelCount > 0.0) ? 1.0 : 0.0)
             );
 
@@ -4060,8 +4036,8 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             }
             else
             {
-                tex2Dstore(StorageAPL, int2(0, 0), float4(rawAPL, rawAPL, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), finalBoostParams);
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(rawAPL, rawAPL, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalBoostParams);
             }
         }
 
@@ -4339,7 +4315,7 @@ void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_
     if (!IsEOTFBoostActive() || !X36_STANDARD_CONTRAST_ACTIVE || BoostRollOff <= 0.0)
         return;
 
-    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    float4 boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
 
@@ -4426,7 +4402,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
     if (!IsEOTFBoostActive() || !X36_STANDARD_CONTRAST_ACTIVE || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
-    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    float4 boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
 
@@ -4746,10 +4722,10 @@ void VS_MainPass(
 
     if (boostActive)
     {
-        aplData = tex2Dlod(SamplerAPL, float4(0.5, 0.5, 0.0, 0.0));
+        aplData = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_APL, 0));
         if (aplData.a > 1e-6)
         {
-            boostParams = tex2Dlod(SamplerBoostParams, float4(0.5, 0.5, 0.0, 0.0));
+            boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
             if (boostParams.g > 0.0)
             {
                 float kneePQ = saturate(saturate(boostParams.b) * boostParams.g + PQ_BLACK);
@@ -4885,7 +4861,7 @@ float4 PS_MainPass(
         float currentMaxSceneNits = 0.0;
         if (shaderActive)
         {
-            float4 instantData = tex2Dlod(SamplerAPLInstant, float4(0.5, 0.5, 0.0, 0.0));
+            float4 instantData = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_INSTANT, 0));
             rawInputAPL = saturate(instantData.r);
             outputAPL = boostActive ? saturate(mainMeta.x) : rawInputAPL;
             currentMaxSceneNits = max(instantData.g, 0.0);
@@ -5294,7 +5270,7 @@ void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
     if(!GradEnabled()) return;
     float4 act=tex2Dfetch(SamplerMGActivation,int2(0,0));
     if(act.r<=0.5) return;
-    float4 bp=tex2Dfetch(SamplerBoostParams,int2(0,0));
+    float4 bp=tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_BOOST_PARAMS,0));
     bool historyValid=act.g>0.5;
     bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
     float knee=saturate(bp.b);
