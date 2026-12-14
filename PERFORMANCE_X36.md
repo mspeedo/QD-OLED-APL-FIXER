@@ -1,6 +1,6 @@
 # EOTF Boost v10.0 (X36) — Full Performance Measurements
 
-Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X36.fx`](Shaders/EOTF_Boost_X36.fx) (`v10.0-rc`) vs. ReShade disabled and vs. `main` (v9.9.4).
+Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X36.fx`](Shaders/EOTF_Boost_X36.fx) (`v10.0`) vs. ReShade disabled and vs. `main` (v9.9.4).
 
 ## Test Setup
 
@@ -11,21 +11,21 @@ Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X3
 - **ReShade Mode**: Configuration Mode (Performance Mode Off)
 - **Capture Protocol**: Scene reset before every test, `1.5 s` warmup, `5 s` capture (~850–960 presented frames per point). Each shader block was bracketed before and after by `Shader Disabled` (`effects_enabled = false`) FPS baselines so thermal/clock drift is excluded from every FPS loss and `ΔFT` value.
 - **Shader Builds**:
-  - `v10.0-rc` (Basic): `ADVANCED_CONTRAST_RECOVERY=0` (`c8a16ee`)
-  - `v10.0-rc` (Advanced): `ADVANCED_CONTRAST_RECOVERY=1` (`c519311` on `c8a16ee`)
+  - `v10.0` (Basic): `ADVANCED_CONTRAST_RECOVERY=0` (`c8a16ee`)
+  - `v10.0` (Advanced): `ADVANCED_CONTRAST_RECOVERY=1` (same shader `c8a16ee`)
   - `main` (v9.9.4): `6daab56`
 
 ### Shader Disabled Baselines
 
 | Block | Static Scene (`effects_enabled = false`) | Panning Scene (`effects_enabled = false`) |
 | --- | :---: | :---: |
-| `v10.0-rc` (Basic) | 183.74 → 183.37 FPS (avg 183.56 FPS, 5.448 ms) | 191.29 FPS (5.228 ms) |
-| `v10.0-rc` (Advanced) | 184.86 FPS (pre-resume) / 182.22 FPS (post-resume) | 190.23 FPS (5.257 ms) |
+| `v10.0` (Basic) | 183.74 → 183.37 FPS (avg 183.56 FPS, 5.448 ms) | 191.29 FPS (5.228 ms) |
+| `v10.0` (Advanced) | 184.86 FPS (pre-resume) / 182.22 FPS (post-resume) | 190.23 FPS (5.257 ms) |
 | `main` (v9.9.4) | 182.06 → 181.93 FPS (avg 182.00 FPS, 5.495 ms) | 190.02 FPS (5.263 ms) |
 
 ---
 
-## 1. Static Scene — `v10.0-rc` Full Configuration Matrix (vs. ~183 FPS ReShade Disabled)
+## 1. Static Scene — `v10.0` Full Configuration Matrix (vs. ~183 FPS ReShade Disabled)
 
 | Boost | Contrast Recovery | Sharpening | Motion Boost | Saturation | GPU med (ms) | GPU p95 (ms) | FPS avg | FPS Loss vs. Off | `ΔFT` vs. Off |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -63,15 +63,15 @@ Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X3
 
 | Build | Boost | Contrast Recovery | Sharpening | Motion Boost | Saturation | GPU med (ms) | GPU p95 (ms) | FPS avg | FPS Loss vs. Off | `ΔFT` vs. Off |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `v10.0-rc` | Off | Off | On | **1.0** | 100% | 0.1464 | 0.1505 | 185.47 | -5.82 (-3.04%) | +0.164 ms |
-| `v10.0-rc` | On | Off | On | **0.0** | 100% | 0.1956 | 0.1997 | 184.01 | -7.28 (-3.81%) | +0.207 ms |
-| `v10.0-rc` | On | Off | On | **1.0** | 100% | 0.1997 | 0.2028 | 184.00 | -7.29 (-3.81%) | +0.207 ms |
-| `v10.0-rc` | On | Basic (fast) | On | **0.0** | 100% | 0.2294 | 0.2376 | 183.32 | -7.97 (-4.17%) | +0.227 ms |
-| `v10.0-rc` | On | Basic (fast) | On | **1.0** | 100% | 0.2345 | 0.2417 | 182.80 | -8.49 (-4.44%) | +0.243 ms |
-| `v10.0-rc` | On | Basic (fast) | On | **1.0** | 120% | 0.2540 | 0.2611 | 182.02 | -9.27 (-4.85%) | +0.266 ms |
-| `v10.0-rc` (Adv) | On | Advanced (slow) | On | **0.0** | 100% | 0.3502 | 0.3707 | 177.92 | -12.31 (-6.47%) | +0.364 ms |
-| `v10.0-rc` (Adv) | On | Advanced (slow) | On | **1.0** | 100% | 0.3543 | 0.3748 | 177.53 | -12.69 (-6.67%) | +0.376 ms |
-| `v10.0-rc` (Adv) | On | Advanced (slow) | On | **1.0** | 120% | 0.3738 | 0.3942 | 177.16 | -13.06 (-6.87%) | +0.388 ms |
+| `v10.0` | Off | Off | On | **1.0** | 100% | 0.1464 | 0.1505 | 185.47 | -5.82 (-3.04%) | +0.164 ms |
+| `v10.0` | On | Off | On | **0.0** | 100% | 0.1956 | 0.1997 | 184.01 | -7.28 (-3.81%) | +0.207 ms |
+| `v10.0` | On | Off | On | **1.0** | 100% | 0.1997 | 0.2028 | 184.00 | -7.29 (-3.81%) | +0.207 ms |
+| `v10.0` | On | Basic (fast) | On | **0.0** | 100% | 0.2294 | 0.2376 | 183.32 | -7.97 (-4.17%) | +0.227 ms |
+| `v10.0` | On | Basic (fast) | On | **1.0** | 100% | 0.2345 | 0.2417 | 182.80 | -8.49 (-4.44%) | +0.243 ms |
+| `v10.0` | On | Basic (fast) | On | **1.0** | 120% | 0.2540 | 0.2611 | 182.02 | -9.27 (-4.85%) | +0.266 ms |
+| `v10.0` (Adv) | On | Advanced (slow) | On | **0.0** | 100% | 0.3502 | 0.3707 | 177.92 | -12.31 (-6.47%) | +0.364 ms |
+| `v10.0` (Adv) | On | Advanced (slow) | On | **1.0** | 100% | 0.3543 | 0.3748 | 177.53 | -12.69 (-6.67%) | +0.376 ms |
+| `v10.0` (Adv) | On | Advanced (slow) | On | **1.0** | 120% | 0.3738 | 0.3942 | 177.16 | -13.06 (-6.87%) | +0.388 ms |
 | `main` 9.9.4 | On | Off | On | **0.0** | 100% | 0.1874 | 0.1915 | 183.27 | -6.75 (-3.55%) | +0.194 ms |
 | `main` 9.9.4 | On | Off | On | **1.0** | 100% | 0.1905 | 0.1935 | 183.17 | -6.85 (-3.60%) | +0.197 ms |
 | `main` 9.9.4 | On | Basic (fast) | On | **0.0** | 100% | 0.2232 | 0.2314 | 181.98 | -8.03 (-4.23%) | +0.232 ms |
@@ -80,9 +80,9 @@ Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X3
 
 ---
 
-## 3. Static Scene — `main` (v9.9.4) vs. `v10.0-rc` Head-to-Head
+## 3. Static Scene — `main` (v9.9.4) vs. `v10.0` Head-to-Head
 
-| Boost | Recovery | Sharpening | MB | Sat | `main` 9.9.4 GPU med | `v10.0-rc` GPU med | `Δ GPU` | `main` 9.9.4 FPS Loss | `v10.0-rc` FPS Loss |
+| Boost | Recovery | Sharpening | MB | Sat | `main` 9.9.4 GPU med | `v10.0` GPU med | `Δ GPU` | `main` 9.9.4 FPS Loss | `v10.0` FPS Loss |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Off | Off | Off | 0.0 | 100% | 0.0686 ms | 0.0686 ms | +0.0000 ms | -2.64 (-1.45%) | -2.99 (-1.63%) |
 | Off | Off | Off | 0.0 | 120% | 0.1198 ms | 0.1198 ms | +0.0000 ms | -4.12 (-2.26%) | -4.65 (-2.53%) |

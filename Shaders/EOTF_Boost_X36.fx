@@ -12,10 +12,10 @@
     removes added boost near the configured target, optional edge-aware
     contrast recovery restores contrast inside the compressed roll-off shoulder
     using a bilateral filter (Basic) or a temporal multigrid solver (Advanced).
-    Optional fused HDR Fast neural
-    sharpening (9->4->4->1 D4 CNN with FrameGen-safe regional motion boost)
-    enhances fine detail before boost with built-in perceptual anti-halo
-    protection and zero sharpening work when disabled.
+    Optional fused HDR Fast neural sharpening (9->4->4->1 D4 CNN with
+    FrameGen-safe regional motion boost) enhances fine detail before boost
+    with built-in perceptual anti-halo protection and zero sharpening work
+    when disabled.
 
     File layout:
       1. Compile-Time Feature Switches
@@ -24,7 +24,7 @@
       4. Internal Pipeline Layout & GPU Resources
       5. Color Science, PQ/EOTF, LUT & Roll-Off Math
       6. Optional Debug Graph Simulation & Rendering
-      7. Live APL Measurement & Solver Passes (Passes 0 - 4)
+      7. Live APL Measurement & Solver Passes (Passes 1 - 3)
       8. OSD Rendering
       9. Basic Contrast Recovery
      10. HDR Neural Sharpening, Main Output, Graphs, Advanced Recovery & Technique
@@ -375,7 +375,7 @@ uniform float ABLLinearization <
     UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
 > = 0.0;
 
-// Retain preset compatibility: 0 = Off, non-zero = active mode (Basic when 0, Advanced when 1).
+// Retain preset compatibility: 0 = Off, non-zero = active mode (Basic when ADVANCED_CONTRAST_RECOVERY=0, Advanced when 1).
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
 #if ADVANCED_CONTRAST_RECOVERY
@@ -394,7 +394,7 @@ uniform int EnableHighlightDetailRecovery <
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
     ui_label = "Enable HDR Neural Sharpening";
-    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening")
+    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening.")
 > = false;
 
 uniform float NeuralSharpenIntensity <
@@ -1671,7 +1671,7 @@ float FindAPLOnsetPercent()
     return onset;
 }
 
-// Precompute (aplStart, invSpan, endStops, freezeBelowOnset) once for linearized ABL queries.
+// Precompute (aplStart, invSpan, endStops, aplEnd) once for linearized ABL queries; invSpan == 0 signals frozen below onset.
 float4 ComputeABLLinearParams()
 {
     float aplStart = FindAPLOnsetPercent();
@@ -2925,7 +2925,7 @@ float3 DrawAPLGraphOverlay(float2 texcoord, float3 sceneColor)
 
 
 // ============================================================================
-// 7. LIVE APL MEASUREMENT & SOLVER PASSES (PASSES 0 - 4)
+// 7. LIVE APL MEASUREMENT & SOLVER PASSES (PASSES 1 - 3)
 // ============================================================================
 
 // Bilinear lookup in the 129-node PQ decode table.
@@ -3049,11 +3049,6 @@ int2 APL_RowHistogramCoord(int rowIndex, int binIndex)
 int2 APL_RowExactMaxLumaCoord(int rowIndex)
 {
     return int2(APL_FFH_AUX_X, rowIndex * APL_FFH_BLOCK_H);
-}
-
-int2 APL_GlobalExactMaxLumaCoord()
-{
-    return int2(APL_FFH_AUX_X, 0);
 }
 
 int APL_DecodeStoredRollingPhase(float storedPhase)
@@ -4310,7 +4305,7 @@ float3 DrawMotionMaskOverlay(float3 sceneColor, float localMot, int inputMode)
 
 
 // ============================================================================
-// 9. NORMAL CONTRAST RECOVERY
+// 9. BASIC CONTRAST RECOVERY
 // ============================================================================
 
 #if !ADVANCED_CONTRAST_RECOVERY
@@ -4531,7 +4526,7 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
 #endif
 
 // ============================================================================
-// 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
+// 10. HDR NEURAL SHARPENING, MAIN OUTPUT, GRAPHS, ADVANCED RECOVERY & TECHNIQUE
 // ============================================================================
 
 #if HDR_PIPELINE_COMPILED

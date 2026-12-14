@@ -64,11 +64,11 @@ Set `PQHDRLUT_ENABLE=1` in ReShade’s preprocessor definitions to expose the co
 
 ## Optional EOTF debug graph & motion mask
 
-Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advanced** (plus **Show Motion Mask** under Main controls for visualizing regional Motion Boost). These settings do not affect image processing unless enabled.
+Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advanced** (plus **Show Motion Boost Mask (Debug)** under Main controls for visualizing regional Motion Boost). These settings do not affect image processing unless enabled.
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
-| Show Motion Mask | Off | Overlays the regional motion boost mask on screen for tuning Motion Boost. |
+| Show Motion Boost Mask (Debug) | Off | Overlays the regional motion boost mask on screen for tuning Motion Boost. |
 | Show APL EOTF Debug Graph | On | Displays the HDR brightness response graph. |
 | Graph Show BT.2390-Style Reference | Off | Shows an additional reference curve for comparison. |
 | Graph Use Window Projection | On | Shows the predicted response for the selected test window size. Turn off to use a fixed APL. |
