@@ -6,11 +6,16 @@ This ReShade shader compensates for the X36’s HDR brightness dimming, improvin
 
 ## Getting started
 
-Use ReShade 6.0 or newer.
-
 [Download the X36 shader](Shaders/EOTF_Boost_X36.fx), place it in your ReShade shader folder and enable `EOTF_Boost_1D_APL_LUT` in ReShade.
 
 Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrated for the X36’s Peak 1300 nits mode.
+
+## Requirements
+
+- **ReShade**: **6.0 or newer** (required for `__FILE_NAME_HASH__` automatic texture isolation and compute shaders; latest 6.x recommended).
+- **Graphics API**: **Direct3D 11** (`D3D_FEATURE_LEVEL_11_0` with typed UAV load support for `R32I`, `RGBA16F`, `RGBA32F`; strictly ≤ 8 UAV slots per pass), **Direct3D 12**, **Vulkan**, or **OpenGL 4.3+**. Direct3D 9 and 10 are not supported.
+- **GPU**: Modern compute-capable GPU with typed UAV loads (NVIDIA GeForce GTX 900 / Maxwell or newer, AMD Radeon RX 400 / GCN or newer, Intel Arc / Gen9+ or newer).
+- **HDR Output**: Windows HDR enabled with the game outputting **HDR10 (PQ)** or **scRGB**. SDR output is automatically bypassed unless `SDR_MANUAL_OVERRIDE=1` is set.
 
 ## Main controls
 
@@ -94,20 +99,20 @@ Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advance
 
 ## Performance
 
-Measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 183 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
+Measured on an **RTX 4080** at **3440×1440 HDR (PQ)** with **DLSS Quality + 2× Frame Generation** (**vs. 124 FPS baseline with ReShade effects disabled**; ReShade Configuration Mode, 5 passes Basic / 8 passes Advanced). Actual FPS impact scales with GPU, resolution, and frame rate (higher FPS = larger absolute FPS delta for the same GPU time; lower FPS = smaller FPS delta).
 
-| Feature | Added GPU time | Added FPS cost (vs. 183 FPS) |
+| Feature | Added GPU time | Added FPS cost (vs. 124 FPS) |
 | --- | :---: | :---: |
-| ReShade + shader base overhead (bypass) | ~0.07 ms | ~1.6% (~3.0 FPS) |
-| Enable EOTF Boost | +0.08 ms | ~1.0% (~1.8 FPS) |
-| Contrast Recovery: Basic (fast) | +0.04 ms | ~0.7% (~1.3 FPS) |
-| Contrast Recovery: Advanced (slow) | +0.16 ms | ~3.1% (~5.7 FPS) |
-| Enable HDR Neural Sharpening | +0.05 ms | ~1.1% (~2.0 FPS) |
-| Sharpening Motion Boost (> 0) | +0.005 ms | <0.3% (<0.5 FPS) |
-| HDR Saturation (≠ 100%, with Boost On) | +0.02 ms | ~0.5% (~1.0 FPS) |
-| HDR Saturation (≠ 100%, with Boost Off) | +0.05 ms | ~0.9% (~1.7 FPS) |
-| **Default settings total (Boost On + Basic recovery)** | **~0.18 ms** | **~3.3% (~6.1 FPS)** |
-| **Worst-case total (Boost + Advanced + Sharpening + Saturation)** | **~0.38 ms** | **~6.7% (~12.2 FPS)** |
+| ReShade + shader base overhead (bypass) | ~0.06 ms | ~2.7% (~3.3 FPS) |
+| Enable EOTF Boost | +0.07 ms | ~0.8% (~0.9 FPS) |
+| Contrast Recovery: Basic (fast) | +0.03 ms | ~0.3% (~0.4 FPS) |
+| Contrast Recovery: Advanced (slow) | +0.12 ms | ~1.3% (~1.6 FPS) |
+| Enable HDR Neural Sharpening | +0.05 ms | ~0.8% (~0.9 FPS) |
+| Sharpening Motion Boost (> 0) | +0.004–0.010 ms | <0.5% (<0.7 FPS) |
+| HDR Saturation (≠ 100%, with Boost On) | +0.02 ms | ~0.3% (~0.3 FPS) |
+| HDR Saturation (≠ 100%, with Boost Off) | +0.05 ms | ~0.6% (~0.7 FPS) |
+| **Default settings total (Boost On + Basic recovery)** | **~0.17 ms** | **~3.7% (~4.6 FPS)** |
+| **Worst-case total (Boost + Advanced + Sharpening + Saturation)** | **~0.33 ms** | **~5.6% (~7.0 FPS)** |
 
 *Note: Enabling ReShade **Performance Mode** further reduces runtime overhead slightly once your settings are finalized.*
 

@@ -2,7 +2,34 @@
 
 Complete GPU timing and real frame-rate measurements for [`Shaders/EOTF_Boost_X36.fx`](Shaders/EOTF_Boost_X36.fx) (`v10.0`) vs. ReShade disabled and vs. `main` (v9.9.4).
 
-## Test Setup
+## 0. Final v10.0 Build (`0eb4960`: 2-Pass APL + 2-Cycle Advanced MG, 5 Basic / 8 Advanced Passes, ≤ 8 UAVs)
+
+Measured on **NVIDIA GeForce RTX 4080**, `3440×1440` HDR10 (PQ), **DLSS Quality** (`2293×960 → 3440×1440`) + **2× Frame Generation**, `daylight`, RT Off, uncapped (`--fps 0`), ReShade Configuration Mode (`4 s` capture, `1.0–1.5 s` warmup, bracketed before/after by `effects_enabled = false`).
+
+- **Basic block Off baseline**: `124.34 → 124.17 FPS` (avg **124.26 FPS**, `8.048 ms`)
+- **Advanced block Off baseline**: `124.08 → 124.24 FPS` (avg **124.16 FPS**, `8.054 ms`)
+
+| Build | Boost | Contrast Recovery | Sharpening | MB | Sat | GPU med (ms) | GPU p95 (ms) | FPS avg | FPS Loss vs. Off | `ΔFT` vs. Off |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Basic (5p) | Off | Off (bypass) | Off | 0.0 | 100% | 0.0625 | 0.0635 | 120.93 | -3.33 (-2.68%) | +0.222 ms |
+| Basic (5p) | Off | Off | Off | 0.0 | 120% | 0.1126 | 0.1137 | 120.24 | -4.02 (-3.23%) | +0.269 ms |
+| Basic (5p) | On | Off | Off | 0.0 | 100% | 0.1331 | 0.1341 | 119.99 | -4.26 (-3.43%) | +0.286 ms |
+| Basic (5p) | On | Off | Off | 0.0 | 120% | 0.1464 | 0.1485 | 119.65 | -4.60 (-3.71%) | +0.310 ms |
+| **Basic (5p)** | **On** | **Basic (fast)** *(default)* | **Off** | **0.0** | **100%** | **0.1669** | **0.1690** | **119.63** | **-4.63 (-3.73%)** | **+0.312 ms** |
+| Basic (5p) | On | Basic (fast) | On | 0.0 | 100% | 0.2191 | 0.2212 | 118.63 | -5.63 (-4.53%) | +0.382 ms |
+| Basic (5p) | On | Basic (fast) | On | 0.0 | 120% | 0.2406 | 0.2427 | 118.32 | -5.94 (-4.78%) | +0.404 ms |
+| Adv (8p) | Off | Advanced (idle) | Off | 0.0 | 100% | 0.0850 | 0.0870 | 120.52 | -3.64 (-2.93%) | +0.243 ms |
+| Adv (8p) | On | Advanced (slow) | Off | 0.0 | 100% | 0.2540 | 0.2570 | 118.29 | -5.88 (-4.73%) | +0.400 ms |
+| Adv (8p) | On | Advanced (slow) | On | 0.0 | 100% | 0.3041 | 0.3072 | 117.46 | -6.70 (-5.40%) | +0.459 ms |
+| **Adv (8p)** | **On** | **Advanced (slow)** *(max)* | **On** | **1.0** | **120%** | **0.3277** | **0.3318** | **117.19** | **-6.97 (-5.61%)** | **+0.479 ms** |
+| Adv (8p) Pan | On | Advanced (slow) | On | 0.0 | 100% | 0.3041 | 0.3205 | 131.47 | — | — |
+| Adv (8p) Pan | On | Advanced (slow) | On | 1.0 | 100% | 0.3144 | 0.3267 | 130.80 | -0.67 vs MB 0.0 | +0.039 ms vs MB 0.0 |
+
+---
+
+## Earlier Pre-Pass-Reduction Matrix (`c8a16ee`: 6 Basic / 11 Advanced Passes vs. `main` v9.9.4)
+
+### Test Setup
 
 - **GPU**: NVIDIA GeForce **RTX 4080**
 - **Workload**: `BenchmarkHost12.exe` (D3D12 HDR Alpine Landscape), `daylight`, RT Off
