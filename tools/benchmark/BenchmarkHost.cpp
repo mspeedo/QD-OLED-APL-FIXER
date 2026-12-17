@@ -4664,6 +4664,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     if (IsIdleDisplayCommand(msg,wParam,lParam)) return 0;
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if(warpMode && msg==WM_APP+0x36 && wParam==22)return LRESULT(warpFrame.load()&0x7fffffff);
     if(warpMode && msg==WM_SETCURSOR && LOWORD(lParam)==HTCLIENT && GetForegroundWindow()==hwnd){
         SetCursor(nullptr);return TRUE;
     }
@@ -7477,6 +7478,30 @@ static int RunBenchmark(int argc, char **argv)
             winState.fgActive=streamline.fgActive();
         }
 #endif
+        if(warpMode && warpMode<fwpath::probe) {
+            // Buffered host intervals include the FG wait. No per-frame filesystem calls.
+            static std::string rows;
+            static LARGE_INTEGER prior{};
+            LARGE_INTEGER now{};QueryPerformanceCounter(&now);
+            if(prior.QuadPart && frameCount && frameCount<1000000) {
+                char line[128];
+                std::snprintf(line,sizeof(line),"%llu,%.6f,%.6f,%d\n",static_cast<unsigned long long>(frameCount),
+                    1000.*double(now.QuadPart)/qpcFreq.QuadPart,1000.*double(now.QuadPart-prior.QuadPart)/qpcFreq.QuadPart,
+                    int(winState.fgActive));
+                rows+=line;
+                if(rows.size()>=512) {
+                    wchar_t folder[32768];
+                    DWORD len=GetEnvironmentVariableW(L"X36_BENCH_CAPTURE_DIR",folder,32768);
+                    if(len && len<32768) {
+                        if(FILE* file=_wfopen((std::wstring(folder)+L"\\host.csv").c_str(),L"ab")) {
+                            fwrite(rows.data(),1,rows.size(),file);fclose(file);
+                        }
+                    }
+                    rows.clear();
+                }
+            }
+            prior=now;
+        }
         winState.inspectionActive=inspectionActive;
         winState.renderedFrame=true;
 
