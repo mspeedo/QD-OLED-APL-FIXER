@@ -97,7 +97,7 @@
 // 0: compile only the Basic/Off recovery pipeline (default: Basic); no Advanced dispatches,
 // textures, or main-pass sampling. 1: compile Advanced-only recovery (Off / Advanced,
 // default: Advanced); compiles out Basic bilateral passes and textures for lower overhead.
-// 2: compile both for live switching (Off / Basic / Advanced, default: Basic).
+// 2: compile both for live switching (Off / Basic / Advanced, default: Advanced).
 // Inactive passes exit early but still incur dispatch overhead.
 #ifndef ADVANCED_CONTRAST_RECOVERY
     #define ADVANCED_CONTRAST_RECOVERY 0
@@ -390,7 +390,11 @@ uniform int EnableHighlightDetailRecovery <
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Advanced recovery is disabled at compile time.")
 #endif
+#if ADVANCED_CONTRAST_RECOVERY == 2
+> = 2;
+#else
 > = 1;
+#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
