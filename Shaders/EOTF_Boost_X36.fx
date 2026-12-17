@@ -97,6 +97,8 @@
 // 0: compile only the Basic/Off recovery pipeline (default: Basic); no Advanced dispatches,
 // textures, or main-pass sampling. 1: compile Advanced-only recovery (Off / Advanced,
 // default: Advanced); compiles out Basic bilateral passes and textures for lower overhead.
+// 2: compile both for live switching (Off / Basic / Advanced, default: Basic).
+// Inactive passes exit early but still incur dispatch overhead.
 #ifndef ADVANCED_CONTRAST_RECOVERY
     #define ADVANCED_CONTRAST_RECOVERY 0
 #endif
@@ -370,16 +372,20 @@ uniform float ABLLinearization <
     UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
 > = 0.0;
 
-// Retain preset compatibility: 0 = Off, non-zero = active mode (Basic when ADVANCED_CONTRAST_RECOVERY=0, Advanced when 1).
+// Single-mode builds retain 0 = Off, nonzero = enabled. Dual mode uses the combo indices.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-#if ADVANCED_CONTRAST_RECOVERY
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    ui_items = "Off\0Basic (fast)\0Advanced (slow)\0";
+#elif ADVANCED_CONTRAST_RECOVERY
     ui_items = "Off\0Advanced (slow)\0";
 #else
     ui_items = "Off\0Basic (fast)\0";
 #endif
     ui_label = "Contrast Recovery";
-#if ADVANCED_CONTRAST_RECOVERY
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    UI_TOOLTIP("Switch between Basic bilateral filtering and Advanced temporal multigrid recovery without recompiling. Both sets of passes are scheduled.")
+#elif ADVANCED_CONTRAST_RECOVERY
     UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting using the temporal multigrid solver for natural HDR depth and highlight separation.")
 #else
     UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Advanced recovery is disabled at compile time.")
@@ -616,8 +622,16 @@ uniform uint MeasurementClockMs < source = "timer"; >;
 
 static const int HIGHLIGHT_MODE_NONE = 0;
 
-#if !ADVANCED_CONTRAST_RECOVERY
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery == 1)
+    #define X36_ADVANCED_CONTRAST_ACTIVE (EnableHighlightDetailRecovery == 2)
+#elif ADVANCED_CONTRAST_RECOVERY
+    #define X36_ADVANCED_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
+#else
     #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
+#endif
+
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 
 // Basic contrast recovery tuning constants.
 static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Bilateral recovery strength
@@ -862,7 +876,7 @@ storage2D<int> StorageAPLRowMeta
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
 // Basic contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
-#if !ADVANCED_CONTRAST_RECOVERY
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
 
@@ -904,7 +918,9 @@ storage2D<float> StorageHLPQ_B
 {
     Texture = TexHLPQ_B;
 };
-#else
+#endif
+
+#if ADVANCED_CONTRAST_RECOVERY
 uniform uint MGFrameCount < source = "framecount"; >;
 #define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
 #define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
@@ -1767,7 +1783,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
     return max(ApplyBT2390EETFToNitsWithPrecomputedParams(fullyBoostedNits, boostParams), safeInputLumaNits);
 }
 
-#if !ADVANCED_CONTRAST_RECOVERY
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
@@ -1835,7 +1851,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
 #if ADVANCED_CONTRAST_RECOVERY
-    if (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
+    if (X36_ADVANCED_CONTRAST_ACTIVE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
     {
         float rawOrig = NitsToPQ(safeInputLumaNits);
         if (rolledOffPQ <= rawOrig) return safeInputLumaNits;
@@ -1855,6 +1871,8 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
         float floorNits = (abs(sharpenDeltaPQ) > 1e-6) ? 0.0 : safeInputLumaNits;
         return max(PQToLinearScalar(x) * 10000.0, floorNits);
     }
+#endif
+#ifndef X36_STANDARD_CONTRAST_ACTIVE
     return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 #else
     if (!IsHighlightDetailActive(boostParams))
@@ -3146,7 +3164,7 @@ groupshared float APL_SolveSmoothDtMs;
 // Publish the gain-only activation state from lane 0 of the APL solve pass.
 void MGResolveActivation(float4 bp)
 {
-    bool active=IsEOTFBoostActive() && (EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_NONE) && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
+    bool active=IsEOTFBoostActive() && X36_ADVANCED_CONTRAST_ACTIVE && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
     float4 old=tex2Dfetch(StorageFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0));
     uint stamp=MGFrameCount & 1048575u;
     uint previous=(MGFrameCount-1u)&1048575u;
@@ -4226,7 +4244,7 @@ float3 DrawMotionMaskOverlay(float3 sceneColor, float localMot, int inputMode)
 // 9. BASIC CONTRAST RECOVERY
 // ============================================================================
 
-#if !ADVANCED_CONTRAST_RECOVERY
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 // Half-resolution PQ extraction and separable groupshared bilateral filtering.
 #define APL_HL_HALO 24
 
@@ -5126,7 +5144,7 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 // Global temporal ADMM with compact multigrid linear step.
 bool GradEnabled()
 {
-    return IsEOTFBoostActive() && EnableHighlightDetailRecovery!=HIGHLIGHT_MODE_NONE && BoostRollOff>0.0;
+    return IsEOTFBoostActive() && X36_ADVANCED_CONTRAST_ACTIVE && BoostRollOff>0.0;
 }
 // Temporal ADMM at 3/8 resolution, with two multigrid V-cycles per execution.
 // Source-luminance confidence gates the primal and dual warm start.
@@ -5901,7 +5919,7 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
-#if !ADVANCED_CONTRAST_RECOVERY
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
     pass HL_Extract_And_Bilateral_H
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
@@ -5919,7 +5937,9 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
-#else
+#endif
+
+#if ADVANCED_CONTRAST_RECOVERY
     pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
     pass Gradient_GlobalStep_1 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
