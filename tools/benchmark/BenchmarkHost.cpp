@@ -47,15 +47,43 @@ class BenchmarkKeepAwake {
 public:
     BenchmarkKeepAwake() noexcept
         : previous_(SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)) {
+        // Keep a process request independent of render-thread execution-state
+        // changes by graphics middleware. The timer also resets idle time at
+        // launch and while the render thread is busy loading or compiling.
+        wchar_t reason[] = L"Rendering the HDR shader benchmark";
+        REASON_CONTEXT context{};
+        context.Version = POWER_REQUEST_CONTEXT_VERSION;
+        context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        context.Reason.SimpleReasonString = reason;
+        request_ = PowerCreateRequest(&context);
+        if (request_ != INVALID_HANDLE_VALUE) {
+            system_ = PowerSetRequest(request_, PowerRequestSystemRequired) != FALSE;
+            display_ = PowerSetRequest(request_, PowerRequestDisplayRequired) != FALSE;
+        }
+        if (!CreateTimerQueueTimer(&timer_, nullptr, Pulse, nullptr, 0, 15000, WT_EXECUTEDEFAULT))
+            timer_ = nullptr;
+        std::printf("[DXGI] Keep-awake display=%d system=%d refresh=%d execution=%d\n",
+            int(display_), int(system_), int(timer_ != nullptr), int(previous_ != 0));
         if (!previous_)
             std::fprintf(stderr, "[BenchmarkHost] Warning: Windows keep-awake request failed.\n");
     }
     ~BenchmarkKeepAwake() {
+        if (timer_) DeleteTimerQueueTimer(nullptr, timer_, INVALID_HANDLE_VALUE);
+        if (request_ != INVALID_HANDLE_VALUE) {
+            if (display_) PowerClearRequest(request_, PowerRequestDisplayRequired);
+            if (system_) PowerClearRequest(request_, PowerRequestSystemRequired);
+            CloseHandle(request_);
+        }
         if (previous_) SetThreadExecutionState(previous_ | ES_CONTINUOUS);
     }
     BenchmarkKeepAwake(const BenchmarkKeepAwake&) = delete;
     BenchmarkKeepAwake& operator=(const BenchmarkKeepAwake&) = delete;
 private:
+    static VOID CALLBACK Pulse(PVOID, BOOLEAN) noexcept {
+        SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+    HANDLE request_ = INVALID_HANDLE_VALUE, timer_ = nullptr;
+    bool system_ = false, display_ = false;
     EXECUTION_STATE previous_;
 };
 
