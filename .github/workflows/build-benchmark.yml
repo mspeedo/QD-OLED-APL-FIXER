@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - tools/shader-benchmark
+      - feat/framewarp-benchmark
       - test/shader-benchmark-reference
       - test/benchmark-capability-manifest
       - test/shader-benchmark-artifact-stress
@@ -51,6 +52,8 @@ jobs:
           if errorlevel 1 exit /b 1
           if not exist tools\benchmark\RtDenoiseDXIL.h exit /b 1
 
+          cl /nologo /EHsc /std:c++17 tools\benchmark\path_test.cpp && path_test.exe
+          if errorlevel 1 exit /b 1
           cl /nologo /O2 /EHsc /W3 /std:c++17 /Fe:dist\BenchmarkHost.exe tools\benchmark\BenchmarkHost.cpp d3d11.lib dxgi.lib d3dcompiler.lib user32.lib winmm.lib
           if errorlevel 1 exit /b 1
 
@@ -177,4 +180,4 @@ jobs:
         with:
           name: QD-OLED-Shader-Benchmark-win64
           path: dist/
-          retention-days: 30
+          retention-days: 5

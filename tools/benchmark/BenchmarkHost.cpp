@@ -389,6 +389,18 @@ static Vec3 TerrainNormalCPU(float x, float z)
 // 3. HOST CONFIGURATION, CONSTANT BUFFERS & VERTEX/INSTANCE STRUCTS
 // ============================================================================
 
+#include "FrameWarpPath.h"
+#include <atomic>
+static int warpMode=0;
+static double mouseYaw=0, mousePitch=0;
+static std::atomic<unsigned long long> warpFrame{0};
+static std::atomic<double> warpTime{0};
+// Read only. The add-on asks the exact trajectory for angular ground truth.
+extern "C" __declspec(dllexport) int FrameWarpBenchV1(unsigned long long *frame,double *time,double at,double *yaw) {
+    *frame=warpFrame.load(); *time=warpTime.load(); *yaw=fwpath::pose(warpMode,at).yaw;
+    return warpMode;
+}
+
 struct HostConfig
 {
     std::string mode = "pq";
@@ -4652,6 +4664,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     if (IsIdleDisplayCommand(msg,wParam,lParam)) return 0;
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if(warpMode && msg==WM_SETCURSOR && LOWORD(lParam)==HTCLIENT && GetForegroundWindow()==hwnd){
+        SetCursor(nullptr);return TRUE;
+    }
+    if(warpMode==fwpath::mouse && msg==WM_INPUT && GET_RAWINPUT_CODE_WPARAM(wParam)==RIM_INPUT){
+        RAWINPUT r{};UINT bytes=sizeof(r);
+        if(GetRawInputData((HRAWINPUT)lParam,RID_INPUT,&r,&bytes,sizeof(RAWINPUTHEADER))==sizeof(r)
+            && r.header.dwType==RIM_TYPEMOUSE && !(r.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
+            mouseYaw+=r.data.mouse.lLastX*.04;
+            mousePitch=std::clamp(mousePitch-r.data.mouse.lLastY*.04,-80.,80.);
+        }
+    }
     static inspection_zoom::Mouse zoom;
     if(st && !st->benchMode && !st->bridgePhaseEpoch && zoom.handle(hwnd,msg,wParam,lParam))return 0;
     switch (msg)
@@ -5277,6 +5300,15 @@ static int RunBenchmark(int argc, char **argv)
     }
 #endif
     HostConfig cfg = ParseArgs(argc, argv);
+    if(cfg.camera.rfind("warp-",0)==0) {
+        const char* names[]={"","warp-mouse","warp-spin","warp-snap","warp-reverse","warp-walk","warp-probe","warp-reference"};
+        for(int n=1;n<=fwpath::reference;n++)if(cfg.camera==names[n])warpMode=n;
+        if(!warpMode || cfg.benchMode || cfg.referenceTest || cfg.captureNativeFrame || cfg.patterns)
+            throw std::runtime_error("Invalid Frame Warp camera or incompatible test mode");
+        if(warpMode>=fwpath::probe && (cfg.framegen!=1 || cfg.mode!="pq" || cfg.dlss=="off" || cfg.freezeAnimation))
+            throw std::runtime_error("Warp image checks need PQ, DLSS, FG off and unpaused rendering");
+        std::printf("[FrameWarp] %s\n",cfg.camera.c_str());
+    }
     if(cfg.nativeReShade){
 #ifdef BENCH_NATIVE_D3D12
         if(cfg.benchMode||cfg.referenceTest||cfg.captureNativeFrame||checkMotionPipelines)
@@ -5396,6 +5428,10 @@ static int RunBenchmark(int argc, char **argv)
         const LONG x=(workW-w)/2,y=(workH-h)/2;
         winState.savedPlacement.showCmd=SW_SHOWNORMAL;
         winState.savedPlacement.rcNormalPosition={x,y,x+w,y+h};
+    }
+    if(warpMode==fwpath::mouse) {
+        RAWINPUTDEVICE mouseDevice{1,2,0,hwnd};
+        if(!RegisterRawInputDevices(&mouseDevice,1,sizeof(mouseDevice)))throw std::runtime_error("Mouse registration failed");
     }
     winState.cameraMode   = ParseCameraMode(cfg.camera);
     winState.lightingMode = ParseLightingMode(cfg.lighting);
@@ -6222,6 +6258,7 @@ static int RunBenchmark(int argc, char **argv)
         if (winState.sceneResetPending)
         {
             frameCount = 0;
+            mouseYaw=mousePitch=0;
             animTimeSec = prevAnimTimeSec = 0.0;
             QueryPerformanceCounter(&prevFrameTime);
             taaWriteIdx = 0;
@@ -6522,6 +6559,8 @@ static int RunBenchmark(int argc, char **argv)
             resetTaaHistory = true;
         }
 #endif
+        // Freeze world time only. DLSS still receives the same jitter history on both runs.
+        if(warpMode>=fwpath::probe)animTimeSec=0;
         if (lastTaaEnabled != winState.enableTaa)
         {
             resetTaaHistory = true;
@@ -6570,7 +6609,15 @@ static int RunBenchmark(int argc, char **argv)
 
         const float zn = 0.35f, zf = 280.0f;
         Vec3 eye, lookAt;
-        ComputeCamera(winState.cameraMode, static_cast<float>(animTimeSec), eye, lookAt);
+        ComputeCamera(warpMode?1:winState.cameraMode, static_cast<float>(animTimeSec), eye, lookAt);
+        if(warpMode) {
+            const auto pose=fwpath::pose(warpMode,animTimeSec);
+            eye.x+=float(pose.x);eye.z+=float(pose.z);
+            double yaw=std::atan2(5.5,44.)+(pose.yaw+mouseYaw)*fwpath::rad;
+            double pitch=std::atan2(-.5,std::hypot(5.5,44.))+(pose.pitch+mousePitch)*fwpath::rad;
+            lookAt=eye+Vec3{float(std::sin(yaw)*std::cos(pitch)),float(std::sin(pitch)),float(std::cos(yaw)*std::cos(pitch))}*44.f;
+            warpTime.store(animTimeSec);warpFrame.store(frameCount);
+        }
         float aspect = static_cast<float>(curW) / std::max(1.0f, static_cast<float>(curH));
         Mat4 view = LookAtLH(eye, lookAt, { 0.0f, 1.0f, 0.0f });
         const float cameraFovY = 1.00f; // 57.3 degrees vertical (previously 52.7)

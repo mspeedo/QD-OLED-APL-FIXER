@@ -610,3 +610,14 @@ callback confirms the bypass. Both stages contain the same pixels. K capture
 in reference and replay modes uses the same fallback. No custom capture
 export in ReShade is required. Readbacks are one-shot and stall the GPU
 only on the capture frame.
+
+Frame Warp benchmark (restart to change paths)
+Use standard ReShade with full add-on support and DLSS. Set --camera to
+warp-spin (60 deg/s), warp-snap (90 deg in 250 ms with holds), warp-reverse
+(+/-30 deg), warp-walk (lateral and forward motion), or warp-mouse (raw
+foreground mouse, 0.04 deg/count). R resets the path. Close overlays.
+Use warp-probe and warp-reference for matching static scene PQ DLSS runs
+without FG. The probe asks the instrumented add-on for +1 degree at frame
+120. Reference renders that angle directly. Keep all other settings equal.
+Use the bridge Frame Warp comparison job to pair these. The legacy camera
+bit reports pan for all custom paths. Use the launch configuration instead.

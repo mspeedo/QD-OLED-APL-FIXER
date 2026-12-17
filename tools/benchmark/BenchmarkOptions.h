@@ -19,7 +19,7 @@ struct Option {
 #define BENCH_OPTIONS(X) \
     X(capabilities, "--capabilities", "flag", "", "", "all", "discovery", "Print JSON capability manifest and exit before initialization.") \
     X(mode, "--mode", "enum", "pq,scrgb,sdr", "pq", "all", "interactive", "Output color mode.") \
-    X(camera, "--camera", "enum", "static,still,pan,figure-eight,apl-sweep,sweep", "static", "all", "interactive", "Camera path; non-static aliases select the same loop.") \
+    X(camera, "--camera", "enum", "static,still,pan,figure-eight,apl-sweep,sweep,warp-mouse,warp-spin,warp-snap,warp-reverse,warp-walk,warp-probe,warp-reference", "static", "all", "interactive", "Camera path. Warp cameras require restart. Probe and reference require PQ DLSS without FG.") \
     X(lighting, "--lighting", "enum", "sunset,daylight,day,night,dark", "daylight", "all", "interactive", "Lighting preset.") \
     X(width, "--width", "integer", "0 or positive", "0", "all", "interactive", "Windowed width; zero selects monitor-relative size.") \
     X(height, "--height", "integer", "0 or positive", "0", "all", "interactive", "Windowed height; zero selects monitor-relative size.") \
