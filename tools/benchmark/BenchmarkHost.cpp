@@ -48,26 +48,32 @@ static void NudgeMouseOnLaunch() noexcept {
     MONITORINFO mi{sizeof(mi)};
     const LONG left=GetSystemMetrics(SM_XVIRTUALSCREEN), top=GetSystemMetrics(SM_YVIRTUALSCREEN);
     const LONG w=GetSystemMetrics(SM_CXVIRTUALSCREEN), h=GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if(w<2 || h<1 || !GetCursorPos(&start) ||
-       !GetMonitorInfoW(MonitorFromPoint(start,MONITOR_DEFAULTTONULL),&mi)) {
-        std::fprintf(stderr,"[BenchmarkHost] Warning: startup mouse position unavailable.\n");
-        return;
-    }
-    const LONG dx = start.x+1 < mi.rcMonitor.right ? 1 : -1;
+    // Some idle desktops cannot report a cursor position. In that case
+    // request opposite relative steps and never guess an absolute position.
+    const bool absolute=w>=2 && h>=1 && GetCursorPos(&start) &&
+        GetMonitorInfoW(MonitorFromPoint(start,MONITOR_DEFAULTTONULL),&mi);
+    const LONG dx = !absolute || start.x+1 < mi.rcMonitor.right ? 1 : -1;
     const auto pixel=[](LONG p,LONG origin,LONG span) {
         return LONG(((static_cast<long long>(p)-origin)*65536+32768)/span);
     };
     INPUT moves[2]{};
     for(int i=0;i<2;++i){
         moves[i].type=INPUT_MOUSE;
-        moves[i].mi.dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE;
-        moves[i].mi.dx=pixel(start.x+(i==0?dx:0),left,w);
-        moves[i].mi.dy=pixel(start.y,top,h);
+        moves[i].mi.dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
+        if(absolute){
+            moves[i].mi.dwFlags|=MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            moves[i].mi.dx=pixel(start.x+(i==0?dx:0),left,w);
+            moves[i].mi.dy=pixel(start.y,top,h);
+        } else {
+            moves[i].mi.dx=i==0?1:-1;
+        }
     }
+    SetLastError(ERROR_SUCCESS);
     const UINT sent=SendInput(2,moves,sizeof(INPUT));
-    if(sent==1) SendInput(1,&moves[1],sizeof(INPUT));
-    if(sent!=2) std::fprintf(stderr,"[BenchmarkHost] Warning: startup mouse movement incomplete (%u/2).\n",sent);
-    else std::printf("[DXGI] Startup mouse nudge submitted (2/2).\n");
+    const DWORD error=GetLastError();
+    if(sent==1 && absolute) SendInput(1,&moves[1],sizeof(INPUT));
+    if(sent!=2) std::fprintf(stderr,"[BenchmarkHost] Warning: startup mouse movement incomplete (%u/2, error %lu, %s).\n",sent,error,absolute?"absolute":"relative");
+    else std::printf("[DXGI] Startup mouse nudge submitted (2/2, %s).\n",absolute?"absolute":"relative");
 }
 
 #include "HdrImageReplay.h"
