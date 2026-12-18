@@ -195,7 +195,6 @@ struct State {
     inspection_zoom::Mouse zoom;
 };
 static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
-    if (IsIdleDisplayCommand(msg,wp,lp)) return 0;
     auto* s=reinterpret_cast<State*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if(s && !s->automated && s->zoom.handle(hwnd,msg,wp,lp))return 0;
     switch(msg) {
@@ -254,6 +253,7 @@ static int run(const std::vector<fs::path>& files,int requested,int fps,bool aut
     WNDCLASSEXW wc={};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=proc;
     wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.lpszClassName=L"QDOLEDNativeHDRReplay";
     if(!RegisterClassExW(&wc)) return 72;
+    NudgeMouseOnLaunch();
     HWND hwnd=CreateWindowExW(0,wc.lpszClassName,L"HDR Screenshot Replay",WS_POPUP|WS_VISIBLE,
         std::max(0,(GetSystemMetrics(SM_CXSCREEN)-int(w))/2),
         std::max(0,(GetSystemMetrics(SM_CYSCREEN)-int(h))/2),w,h,nullptr,nullptr,inst,nullptr);
