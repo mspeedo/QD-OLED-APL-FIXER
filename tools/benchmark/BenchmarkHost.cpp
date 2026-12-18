@@ -41,60 +41,33 @@ using Microsoft::WRL::ComPtr;
 #define INSPECTION_ZOOM_HOST
 #include "InspectionZoom.h"
 #include "BenchmarkOptions.h"
-// Execution state is thread-scoped and automatically released if the process
-// terminates. Keep the display/system awake without touching the power plan.
-class BenchmarkKeepAwake {
-public:
-    BenchmarkKeepAwake() noexcept
-        : previous_(SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)) {
-        // Keep a process request independent of render-thread execution-state
-        // changes by graphics middleware. The timer also resets idle time at
-        // launch and while the render thread is busy loading or compiling.
-        wchar_t reason[] = L"Rendering the HDR shader benchmark";
-        REASON_CONTEXT context{};
-        context.Version = POWER_REQUEST_CONTEXT_VERSION;
-        context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
-        context.Reason.SimpleReasonString = reason;
-        request_ = PowerCreateRequest(&context);
-        if (request_ != INVALID_HANDLE_VALUE) {
-            system_ = PowerSetRequest(request_, PowerRequestSystemRequired) != FALSE;
-            display_ = PowerSetRequest(request_, PowerRequestDisplayRequired) != FALSE;
-        }
-        if (!CreateTimerQueueTimer(&timer_, nullptr, Pulse, nullptr, 0, 15000, WT_EXECUTEDEFAULT))
-            timer_ = nullptr;
-        std::printf("[DXGI] Keep-awake display=%d system=%d refresh=%d execution=%d\n",
-            int(display_), int(system_), int(timer_ != nullptr), int(previous_ != 0));
-        if (!previous_)
-            std::fprintf(stderr, "[BenchmarkHost] Warning: Windows keep-awake request failed.\n");
+// Send one adjacent-pixel move and its return together before registering raw
+// camera input. Absolute coordinates avoid Windows pointer acceleration.
+static void NudgeMouseOnLaunch() noexcept {
+    POINT start{};
+    MONITORINFO mi{sizeof(mi)};
+    const LONG left=GetSystemMetrics(SM_XVIRTUALSCREEN), top=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const LONG w=GetSystemMetrics(SM_CXVIRTUALSCREEN), h=GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if(w<2 || h<1 || !GetCursorPos(&start) ||
+       !GetMonitorInfoW(MonitorFromPoint(start,MONITOR_DEFAULTTONULL),&mi)) {
+        std::fprintf(stderr,"[BenchmarkHost] Warning: startup mouse position unavailable.\n");
+        return;
     }
-    ~BenchmarkKeepAwake() {
-        if (timer_) DeleteTimerQueueTimer(nullptr, timer_, INVALID_HANDLE_VALUE);
-        if (request_ != INVALID_HANDLE_VALUE) {
-            if (display_) PowerClearRequest(request_, PowerRequestDisplayRequired);
-            if (system_) PowerClearRequest(request_, PowerRequestSystemRequired);
-            CloseHandle(request_);
-        }
-        if (previous_) SetThreadExecutionState(previous_ | ES_CONTINUOUS);
+    const LONG dx = start.x+1 < mi.rcMonitor.right ? 1 : -1;
+    const auto pixel=[](LONG p,LONG origin,LONG span) {
+        return LONG(((static_cast<long long>(p)-origin)*65536+32768)/span);
+    };
+    INPUT moves[2]{};
+    for(int i=0;i<2;++i){
+        moves[i].type=INPUT_MOUSE;
+        moves[i].mi.dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE;
+        moves[i].mi.dx=pixel(start.x+(i==0?dx:0),left,w);
+        moves[i].mi.dy=pixel(start.y,top,h);
     }
-    BenchmarkKeepAwake(const BenchmarkKeepAwake&) = delete;
-    BenchmarkKeepAwake& operator=(const BenchmarkKeepAwake&) = delete;
-private:
-    static VOID CALLBACK Pulse(PVOID, BOOLEAN) noexcept {
-        SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
-    }
-    HANDLE request_ = INVALID_HANDLE_VALUE, timer_ = nullptr;
-    bool system_ = false, display_ = false;
-    EXECUTION_STATE previous_;
-};
-
-// SetThreadExecutionState does not prevent screen savers. Suppress ordinary
-// idle display commands delivered to our own windows, but respect secure
-// screen savers and explicit system sleep/lock requests.
-static bool IsIdleDisplayCommand(UINT message, WPARAM command, LPARAM parameter) noexcept {
-    if (message != WM_SYSCOMMAND) return false;
-    const auto kind = command & 0xFFF0u;
-    return (kind == SC_SCREENSAVE && !(command & SCF_ISSECURE)) ||
-        (kind == SC_MONITORPOWER && parameter > 0);
+    const UINT sent=SendInput(2,moves,sizeof(INPUT));
+    if(sent==1) SendInput(1,&moves[1],sizeof(INPUT));
+    if(sent!=2) std::fprintf(stderr,"[BenchmarkHost] Warning: startup mouse movement incomplete (%u/2).\n",sent);
+    else std::printf("[DXGI] Startup mouse nudge submitted (2/2).\n");
 }
 
 #include "HdrImageReplay.h"
@@ -4690,7 +4663,6 @@ static void ToggleBorderlessFullscreen(HWND hwnd, WindowState &st)
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    if (IsIdleDisplayCommand(msg,wParam,lParam)) return 0;
     WindowState *st = reinterpret_cast<WindowState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if(warpMode && msg==WM_APP+0x36 && wParam==22)return LRESULT(warpFrame.load()&0x7fffffff);
     if(warpMode && msg==WM_SETCURSOR && LOWORD(lParam)==HTCLIENT && GetForegroundWindow()==hwnd){
@@ -5349,6 +5321,7 @@ static int RunBenchmark(int argc, char **argv)
         throw std::runtime_error("--reshade-native requires BenchmarkHost12.exe");
 #endif
     }
+    if(!checkMotionPipelines) NudgeMouseOnLaunch();
     const int windowedWidth=cfg.width,windowedHeight=cfg.height;
     MONITORINFO startupMonitor={sizeof(MONITORINFO)};
     if(cfg.fullscreen){
@@ -6262,8 +6235,6 @@ static int RunBenchmark(int argc, char **argv)
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             if (msg.message == WM_QUIT) { running = false; exitCode = cfg.benchMode ? 10 : 0; break; }
-            // Do not let an idle display command suspend Streamline FG.
-            if (msg.hwnd == hwnd && IsIdleDisplayCommand(msg.message,msg.wParam,msg.lParam)) continue;
 #ifdef BENCH_STREAMLINE
             if(useSL&&(msg.message==WM_SYSCOMMAND||msg.message==WM_NCLBUTTONDOWN)){
                 streamline.enableFG(false);
@@ -7583,7 +7554,6 @@ static int RunBenchmark(int argc, char **argv)
 
 int main(int argc,char** argv){
     if(argc==2 && std::strcmp(argv[1],bench_options::capabilities.name)==0){bench_options::PrintCapabilities();return 0;}
-    const BenchmarkKeepAwake keepAwake;
     try{return RunBenchmark(argc,argv);}
     catch(const std::exception& e){std::fprintf(stderr,"BenchmarkHost: %s\n",e.what());return 1;}
 }
