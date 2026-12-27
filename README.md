@@ -6,7 +6,7 @@ This ReShade shader compensates for the X36’s HDR brightness dimming, improvin
 
 ## Getting started
 
-[Download the X36 shader](Shaders/EOTF_Boost_X36.fx), place it in your ReShade shader folder and enable `EOTF_Boost_1D_APL_LUT` in ReShade.
+[Download the X36 shader](Shaders/EOTF_Boost_X36.fx), place it in your ReShade shader folder and make sure `ReShade.fxh` is available in the same folder or another ReShade effect search path. Then enable `EOTF_Boost_1D_APL_LUT` in ReShade.
 
 Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The shader is calibrated for the X36’s Peak 1300 nits mode.
 
@@ -15,7 +15,7 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 - **ReShade**: **6.0 or newer** (required for `__FILE_NAME_HASH__` automatic texture isolation and compute shaders; latest 6.x recommended).
 - **Graphics API**: **Direct3D 11** (`D3D_FEATURE_LEVEL_11_0` with typed UAV load support for `R32I`, `RGBA16F`, `RGBA32F`; strictly ≤ 8 UAV slots per pass), **Direct3D 12**, **Vulkan**, or **OpenGL 4.3+**. Direct3D 9 and 10 are not supported.
 - **GPU**: Modern compute-capable GPU with typed UAV loads (NVIDIA GeForce GTX 900 / Maxwell or newer, AMD Radeon RX 400 / GCN or newer, Intel Arc / Gen9+ or newer).
-- **HDR Output**: Windows HDR enabled with the game outputting **HDR10 (PQ)** or **scRGB**. SDR output is automatically bypassed unless `SDR_MANUAL_OVERRIDE=1` is set.
+- **HDR Output**: Windows HDR enabled with the game outputting **HDR10 (PQ)** or **scRGB**. Auto mode bypasses SDR. If ReShade incorrectly reports SDR for an HDR game, set `SDR_MANUAL_OVERRIDE=1` and select the correct HDR input mode manually.
 
 ## Main controls
 
@@ -25,7 +25,7 @@ Under **Advanced**, leave **APL Input Mode** on **Auto** for HDR10 or scRGB. The
 | APL Freeze (%) | 50% | Stops increasing the compensation above the selected APL. Set to 0 to disable the freeze. |
 | Boost Strength | 0.5 | Adjusts brightness compensation from 0 (none) to 1 (full). |
 | ABL Linearization | 0.0 | Straightens the steep low-APL (3–10%) OLED ABL drop so remaining dimming decreases more linearly with APL up to APL Freeze. |
-| Contrast Recovery | Basic (fast) | Off: disables recovery. Basic (fast): single-scale edge-aware bilateral recovery. Advanced (slow): optional temporal multigrid recovery for larger-scale HDR depth and highlight separation (requires `ADVANCED_CONTRAST_RECOVERY=1`). |
+| Contrast Recovery | Basic (fast) | Off: disables recovery. Basic (fast): single-scale edge-aware bilateral recovery. Advanced (slow): optional temporal multigrid recovery for larger-scale HDR depth and highlight separation (requires `ADVANCED_CONTRAST_RECOVERY` set to `1` or `2`). |
 | Enable HDR Neural Sharpening | Off | Enhances fine HDR detail with built-in protection against halos and sharpening artifacts. |
 | Sharpening Intensity | 1.0 | Adjusts base stationary sharpening strength from 0.0 to 2.0. |
 | Sharpening Motion Boost | 0.0 | Adds extra sharpening to moving regions during camera pans to counteract motion blur. Set to 0.0 to disable motion tracking completely. |
@@ -37,7 +37,7 @@ The Advanced category is collapsed by default.
 
 | ReShade option | Default | What it does |
 | --- | --- | --- |
-| APL Input Mode | Auto | Automatically detects HDR10 or scRGB. Select PQ Decoded Normalized or scRGB Normalized to override detection. |
+| APL Input Mode | Auto | Auto uses the color space reported by ReShade and bypasses processing for SDR or unknown inputs. If the color space is unknown, select **PQ Decoded Normalized** for HDR10 or **scRGB Normalized** for scRGB. |
 | APL Reference White (nits) | 1300 | Sets the reference brightness for average picture level (APL). |
 | APL Measurement Rate (Hz) | 0 | Controls how often brightness is measured. Set to 0 for automatic updates on every effect frame. |
 | Boost Roll-Off Target (nits) | 1300 | Gradually reduces boost near the target brightness to preserve bright highlights. Set to 0 to disable roll-off. |
@@ -51,12 +51,15 @@ The Advanced category is collapsed by default.
 
 ## Optional Advanced Contrast Recovery
 
-Advanced recovery is compiled out by default. Set `ADVANCED_CONTRAST_RECOVERY=1` in ReShade’s preprocessor definitions to compile **Advanced (slow)** instead of **Basic (fast)** (the unused recovery pipeline is compiled out to keep runtime overhead minimal).
+Set `ADVANCED_CONTRAST_RECOVERY` in ReShade’s preprocessor definitions to choose which recovery modes to compile.
 
 | Preprocessor value | Available modes | Recovery default |
 | --- | --- | --- |
 | `0` (default) | Off, Basic (fast) | Basic (fast) |
 | `1` | Off, Advanced (slow) | Advanced (slow) |
+| `2` | Off, Basic (fast), Advanced (slow) | Advanced (slow) |
+
+Use `2` to switch between Basic and Advanced in the **Contrast Recovery** menu without recompiling. ReShade still dispatches both sets of passes, so the inactive passes add some overhead even though they exit early. Use `0` or `1` to compile only the mode you need.
 
 ## Optional calibration LUT
 
@@ -88,7 +91,7 @@ Set `APL_DEBUG_GRAPHS=1` to expose the diagnostic graph controls under **Advance
 
 | Definition | Default | What it does |
 | --- | --- | --- |
-| `ADVANCED_CONTRAST_RECOVERY` | 0 | Compiles Advanced (slow) multigrid contrast recovery instead of Basic (fast). |
+| `ADVANCED_CONTRAST_RECOVERY` | 0 | `0` compiles Basic only, `1` compiles Advanced only, and `2` compiles both for live switching. |
 | `PQHDRLUT_ENABLE` | 0 | Enables optional HDR calibration LUT support. |
 | `PQHDRLUT_SIZE` | 65 | Match to the calibration LUT's `LUT_3D_SIZE`. |
 | `PQHDRLUT_FILE` | `"PQHDRLUT.cube"` | Sets the calibration LUT filename. |
