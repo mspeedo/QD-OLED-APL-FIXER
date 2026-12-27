@@ -1,5 +1,5 @@
 /*
-    EOTF Boost v9.9.4
+    EOTF Boost v10.0
     Calibrated for MSI MPG 341CQR QD-OLED X36
 
     Applies a scene-uniform HDR gain from a measured 1D APL compensation table:
@@ -10,11 +10,12 @@
     points. A bracketed solver finds display-side APL, then temporal smoothing
     in log-gain (stops) space produces the final gain. PQ highlight roll-off
     removes added boost near the configured target, optional edge-aware
-    bilateral highlight detail recovery restores local highlight contrast inside
-    the compressed roll-off shoulder, and optional fused HDR Fast neural
-    sharpening (9->4->4->1 D4 CNN with FrameGen-safe camera-pan motion boost)
-    enhances fine detail before boost with built-in perceptual anti-halo
-    protection and zero sharpening work when disabled.
+    contrast recovery restores contrast inside the compressed roll-off shoulder
+    using a bilateral filter (Basic) or a temporal multigrid solver (Advanced).
+    Optional fused HDR Fast neural sharpening (9->4->4->1 D4 CNN with
+    FrameGen-safe regional motion boost) enhances fine detail before boost
+    with built-in perceptual anti-halo protection and zero sharpening work
+    when disabled.
 
     File layout:
       1. Compile-Time Feature Switches
@@ -23,10 +24,10 @@
       4. Internal Pipeline Layout & GPU Resources
       5. Color Science, PQ/EOTF, LUT & Roll-Off Math
       6. Optional Debug Graph Simulation & Rendering
-      7. Live APL Measurement & Solver Passes (Passes 0 - 4)
+      7. Live APL Measurement & Solver Passes (Passes 1 - 3)
       8. OSD Rendering
-      9. Highlight Detail Recovery Passes (Pass 5)
-     10. HDR Neural Sharpening, Main Output Pass, Optional Graph Passes & Technique (Pass 6)
+      9. Basic Contrast Recovery
+     10. HDR Neural Sharpening, Main Output, Graphs, Advanced Recovery & Technique
 
     Max Raw Nits is tracked only while the OSD is visible.
     Each scheduled measurement advances one rolling phase. Rendering continues every execution.
@@ -41,14 +42,9 @@
 #endif
 #define X36_TEXTURE_JOIN_IMPL(name, suffix) name ## suffix
 #define X36_TEXTURE_JOIN(name, suffix) X36_TEXTURE_JOIN_IMPL(name, suffix)
-#define TexAPL X36_TEXTURE_JOIN(X36_TexAPL_, __FILE_NAME_HASH__)
-#define TexCandidateBoostParams X36_TEXTURE_JOIN(X36_TexCandidateBoostParams_, __FILE_NAME_HASH__)
-#define TexBoostParams X36_TEXTURE_JOIN(X36_TexBoostParams_, __FILE_NAME_HASH__)
+#define TexFrameState X36_TEXTURE_JOIN(X36_TexFrameState_, __FILE_NAME_HASH__)
 #define PQHDRLUTTexture X36_TEXTURE_JOIN(X36_PQHDRLUTTexture_, __FILE_NAME_HASH__)
-#define TexAPLInstant X36_TEXTURE_JOIN(X36_TexAPLInstant_, __FILE_NAME_HASH__)
 #define TexAPLMeasurementClock X36_TEXTURE_JOIN(X36_TexAPLMeasurementClock_, __FILE_NAME_HASH__)
-#define TexAPLPrev X36_TEXTURE_JOIN(X36_TexAPLPrev_, __FILE_NAME_HASH__)
-#define TexAPLFastPQNits X36_TEXTURE_JOIN(X36_TexAPLFastPQNits_, __FILE_NAME_HASH__)
 #define TexPQFrameNits X36_TEXTURE_JOIN(X36_TexPQFrameNits_, __FILE_NAME_HASH__)
 #define TexPQFrameBoost X36_TEXTURE_JOIN(X36_TexPQFrameBoost_, __FILE_NAME_HASH__)
 #define TexAPLRowHistCount X36_TEXTURE_JOIN(X36_TexAPLRowHistCount_, __FILE_NAME_HASH__)
@@ -57,9 +53,20 @@
 #define TexAPLRowMeta X36_TEXTURE_JOIN(X36_TexAPLRowMeta_, __FILE_NAME_HASH__)
 #define TexHLPQ_A X36_TEXTURE_JOIN(X36_TexHLPQ_A_, __FILE_NAME_HASH__)
 #define TexHLPQ_B X36_TEXTURE_JOIN(X36_TexHLPQ_B_, __FILE_NAME_HASH__)
+#define TexMGTileActive X36_TEXTURE_JOIN(X36_TexMGTileActive_, __FILE_NAME_HASH__)
+#define TexMGTileStamp X36_TEXTURE_JOIN(X36_TexMGTileStamp_, __FILE_NAME_HASH__)
+#define TexMGBox X36_TEXTURE_JOIN(X36_TexMGBox_, __FILE_NAME_HASH__)
+#define TexMGStateA X36_TEXTURE_JOIN(X36_TexMGStateA_, __FILE_NAME_HASH__)
+#define TexMGStateB X36_TEXTURE_JOIN(X36_TexMGStateB_, __FILE_NAME_HASH__)
+#define TexMGStateC X36_TEXTURE_JOIN(X36_TexMGStateC_, __FILE_NAME_HASH__)
+#define TexMGEdgeA X36_TEXTURE_JOIN(X36_TexMGEdgeA_, __FILE_NAME_HASH__)
+#define TexMGEdgeB X36_TEXTURE_JOIN(X36_TexMGEdgeB_, __FILE_NAME_HASH__)
+#define TexMGQR X36_TEXTURE_JOIN(X36_TexMGQR_, __FILE_NAME_HASH__)
+#define TexMGQC X36_TEXTURE_JOIN(X36_TexMGQC_, __FILE_NAME_HASH__)
 #define TexNeuralMotionPrev X36_TEXTURE_JOIN(X36_TexNeuralMotionPrev_, __FILE_NAME_HASH__)
 #define TexNeuralMotionClock X36_TEXTURE_JOIN(X36_TexNeuralMotionClock_, __FILE_NAME_HASH__)
 #define TexNeuralMotionState X36_TEXTURE_JOIN(X36_TexNeuralMotionState_, __FILE_NAME_HASH__)
+#define TexNeuralMotionMask X36_TEXTURE_JOIN(X36_TexNeuralMotionMask_, __FILE_NAME_HASH__)
 #define TexGraphParams X36_TEXTURE_JOIN(X36_TexGraphParams_, __FILE_NAME_HASH__)
 #define TexGraphProjection X36_TEXTURE_JOIN(X36_TexGraphProjection_, __FILE_NAME_HASH__)
 #define TexGraphCurves X36_TEXTURE_JOIN(X36_TexGraphCurves_, __FILE_NAME_HASH__)
@@ -87,26 +94,31 @@
     #endif
 #endif
 
-#ifndef PER_APL_BOOST_STRENGTH_ENABLE
-    #define PER_APL_BOOST_STRENGTH_ENABLE 0
+// 0: compile only the Basic/Off recovery pipeline (default: Basic); no Advanced dispatches,
+// textures, or main-pass sampling. 1: compile Advanced-only recovery (Off / Advanced,
+// default: Advanced); compiles out Basic bilateral passes and textures for lower overhead.
+// 2: compile both for live switching (Off / Basic / Advanced, default: Advanced).
+// Inactive passes exit early but still incur dispatch overhead.
+#ifndef ADVANCED_CONTRAST_RECOVERY
+    #define ADVANCED_CONTRAST_RECOVERY 0
 #endif
 
-#ifndef ENABLE_APL_GRAPH
-    #define ENABLE_APL_GRAPH 0
+#ifndef APL_DEBUG_GRAPHS
+    #define APL_DEBUG_GRAPHS 0
 #endif
 
-#ifndef ENABLE_UI_TOOLTIPS
-    #define ENABLE_UI_TOOLTIPS 0
+#ifndef UI_TOOLTIPS_ENABLE
+    #define UI_TOOLTIPS_ENABLE 0
 #endif
 
 // 0 strips the HDR pipeline at compile time in confirmed SDR (BUFFER_COLOR_SPACE == 1) for minimal runtime cost,
 // while keeping the full pipeline compiled for HDR and Unknown (0, e.g. add-on custom render targets).
 // 1 keeps the full pipeline compiled in confirmed SDR as well for manual PQ/scRGB override.
-#ifndef ALLOW_SDR_MANUAL_OVERRIDE
-    #define ALLOW_SDR_MANUAL_OVERRIDE 0
+#ifndef SDR_MANUAL_OVERRIDE
+    #define SDR_MANUAL_OVERRIDE 0
 #endif
 
-#if (BUFFER_COLOR_SPACE != 1) || (ALLOW_SDR_MANUAL_OVERRIDE != 0)
+#if (BUFFER_COLOR_SPACE != 1) || (SDR_MANUAL_OVERRIDE != 0)
     #define HDR_PIPELINE_COMPILED 1
 #else
     #define HDR_PIPELINE_COMPILED 0
@@ -118,7 +130,7 @@
 #endif
 
 // UI tooltips can be removed at compile time.
-#if ENABLE_UI_TOOLTIPS
+#if UI_TOOLTIPS_ENABLE
     #define UI_TOOLTIP(text) ui_tooltip = text;
 #else
     #define UI_TOOLTIP(text)
@@ -190,7 +202,7 @@ static const float COMP_APL_1D[COMP_APL_COUNT] =
     4.530331
 };
 
-// Measured APL data used by the optional graph and per-APL controls.
+// Measured APL data used by the optional graph.
 static const int GRAPH_APL_COUNT = 10;
 static const int NIT_COUNT = 24;
 
@@ -205,7 +217,7 @@ static const float NIT_POINTS[NIT_COUNT] =
     3.575635, 5.171928, 7.225205, 10.050671, 13.609937, 18.423039, 24.669117, 32.378420, 42.624646, 55.159547, 71.694443, 92.698470, 118.169439, 151.523348, 191.827692, 244.458256, 307.922168, 390.672851, 494.833309, 620.319592, 783.927695, 981.175502, 1238.660348, 1350.000000
 };
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 // Measured 2D APL x Nit compensation table and window curves (used only by the optional debug graph).
 static const float GRAPH_COMP_TABLE_2D[GRAPH_APL_COUNT * NIT_COUNT] =
 {
@@ -353,32 +365,63 @@ uniform float MaxAPLBoostStrength <
     UI_TOOLTIP("Scales measured compensation. 1.0 applies the full correction.")
 > = 0.5;
 
+uniform float ABLLinearization <
+    ui_type = "slider";
+    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_label = "ABL Linearization";
+    UI_TOOLTIP("Straightens the steep low-APL (3-10%) OLED ABL drop so remaining dimming decreases linearly with APL up to APL Freeze. 0 = original proportional curve, 1 = fully linear ABL vs APL.")
+> = 0.0;
+
+// Single-mode builds retain 0 = Off, nonzero = enabled. Dual mode uses the combo indices.
 uniform int EnableHighlightDetailRecovery <
     ui_type = "combo";
-    ui_items = "Off\0On\0";
-    ui_label = "Highlight Detail Recovery";
-    UI_TOOLTIP("Restores local highlight contrast compressed by Boost Roll-Off using an edge-aware bilateral filter.")
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    ui_items = "Off\0Basic (fast)\0Advanced (slow)\0";
+#elif ADVANCED_CONTRAST_RECOVERY
+    ui_items = "Off\0Advanced (slow)\0";
+#else
+    ui_items = "Off\0Basic (fast)\0";
+#endif
+    ui_label = "Contrast Recovery";
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    UI_TOOLTIP("Switch between Basic bilateral filtering and Advanced temporal multigrid recovery without recompiling. Both sets of passes are scheduled.")
+#elif ADVANCED_CONTRAST_RECOVERY
+    UI_TOOLTIP("Restores perceptual contrast lost during brightness boosting using the temporal multigrid solver for natural HDR depth and highlight separation.")
+#else
+    UI_TOOLTIP("Restores local perceptual contrast lost during brightness boosting. Advanced recovery is disabled at compile time.")
+#endif
+#if ADVANCED_CONTRAST_RECOVERY == 2
+> = 2;
+#else
 > = 1;
+#endif
 
 uniform bool EnableNeuralSharpen <
     ui_spacing = 2;
     ui_label = "Enable HDR Neural Sharpening";
-    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening")
+    UI_TOOLTIP("Applies lightweight 2D HDR-trained neural sharpening.")
 > = false;
 
 uniform float NeuralSharpenIntensity <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Intensity";
-    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for pan-only sharpening.")
+    UI_TOOLTIP("Base stationary HDR neural sharpening strength. Set to 0.0 with Motion Boost > 0 for motion-only sharpening.")
 > = 1.0;
 
 uniform float NeuralSharpenMotionBoost <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_label = "Sharpening Motion Boost";
-    UI_TOOLTIP("Extra HDR neural sharpening added during camera pans to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
+    UI_TOOLTIP("Extra HDR neural sharpening added to moving regions to counteract TAA / FrameGen motion blur. Set to 0.0 to disable motion tracking completely.")
 > = 0.0;
+
+#if APL_DEBUG_GRAPHS
+uniform bool ShowMotionMask <
+    ui_label = "Show Motion Boost Mask (Debug)";
+    UI_TOOLTIP("Overlays the 32x16 regional sharpening motion boost mask as a live heatmap (cyan = low, green = mid, yellow/red = max boost). Zero cost when disabled.")
+> = false;
+#endif
 
 uniform int HDRSaturationPercent <
     ui_spacing = 2;
@@ -395,7 +438,7 @@ uniform int APLInputMode <
     ui_type = "combo";
     ui_items = "scRGB Normalized\0PQ Decoded Normalized\0Auto\0";
     ui_label = "APL Input Mode";
-    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set ALLOW_SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
+    UI_TOOLTIP("Selects scRGB, PQ, or Auto detection from ReShade's buffer color space. Auto bypasses in SDR and Unknown; manual PQ/scRGB stays available in Unknown (set SDR_MANUAL_OVERRIDE=1 to also allow manual override in confirmed SDR).")
 > = 2;
 
 uniform float APLReferenceWhiteNits <
@@ -486,105 +529,6 @@ uniform float OSDBrightness <
     UI_TOOLTIP("Sets OSD and graph brightness.")
 > = 0.5;
 
-#if PER_APL_BOOST_STRENGTH_ENABLE
-uniform bool EnablePerAPLBoostStrength <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_label = "Enable Per-APL Boost Strength";
-    UI_TOOLTIP("Uses the per-APL strength controls instead of the global strength.")
-> = true;
-
-uniform float APLBoostStrength03 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 3% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 3% APL.")
-> = 0.4;
-
-uniform float APLBoostStrength05 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 5% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 5% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength07 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 7% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 7% APL.")
-> = 0.9;
-
-uniform float APLBoostStrength10 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 10% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 10% APL.")
-> = 0.8;
-
-uniform float APLBoostStrength14 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 14% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 14% APL.")
-> = 0.65;
-
-uniform float APLBoostStrength18 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 18% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 18% APL.")
-> = 0.54;
-
-uniform float APLBoostStrength22 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 22% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 22% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength25 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 25% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 25% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength35 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 35% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 35% APL.")
-> = 0.5;
-
-uniform float APLBoostStrength50 <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "slider";
-    ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_label = "APL 50% Boost Strength";
-    UI_TOOLTIP("Sets boost strength at 50% APL.")
-> = 0.5;
-#endif
-
 #if PQHDRLUT_ENABLE
 uniform bool EnablePQHDRLUT <
     ui_category = "Advanced";
@@ -603,7 +547,7 @@ uniform int PQHDRLUTInputColorSpace <
 > = 0;
 #endif
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 uniform bool ShowAPLGraph <
     ui_category = "Advanced";
     ui_category_closed = true;
@@ -680,10 +624,24 @@ uniform bool GraphUsePQSpace <
 
 uniform uint MeasurementClockMs < source = "timer"; >;
 
-// Highlight Detail Recovery tuning constants (edit here if needed).
-static const float HIGHLIGHT_DETAIL_RECOVERY   = 0.75;  // Strength (0.0 - 1.5)
+static const int HIGHLIGHT_MODE_NONE = 0;
+
+#if ADVANCED_CONTRAST_RECOVERY == 2
+    #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery == 1)
+    #define X36_ADVANCED_CONTRAST_ACTIVE (EnableHighlightDetailRecovery == 2)
+#elif ADVANCED_CONTRAST_RECOVERY
+    #define X36_ADVANCED_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
+#else
+    #define X36_STANDARD_CONTRAST_ACTIVE (EnableHighlightDetailRecovery != HIGHLIGHT_MODE_NONE)
+#endif
+
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
+
+// Basic contrast recovery tuning constants.
+static const float HIGHLIGHT_DETAIL_RECOVERY_FAST = 0.75; // Bilateral recovery strength
 static const float HIGHLIGHT_DETAIL_RADIUS     = 2.0;   // Bilateral stride (0.5 - 4.0)
 static const float HIGHLIGHT_DETAIL_EDGE_SIGMA = 0.065; // Bilateral PQ range sigma (0.02 - 0.15)
+#endif
 
 // HDR neural sharpening motion-adaptation constants.
 static const float NEURAL_SHARPEN_MOTION_SENSITIVITY = 1.0;
@@ -739,14 +697,6 @@ static const float COLOR_PRESERVING_BOOST_KNEE = 0.85;
 
 #if APL_FULLFRAME_ROLLING_PHASES > 0
     #define APL_FFH_ROLLING_ROW_SLOTS ((APL_FFH_TILE_COUNT_Y + APL_FULLFRAME_ROLLING_PHASES - 1) / APL_FULLFRAME_ROLLING_PHASES)
-
-
-    // Metadata stores a runtime signature and the completed row pixel count.
-    #define APL_FFH_ROW_META_COUNT_BITS 20
-    #define APL_FFH_ROW_META_COUNT_MASK ((1 << APL_FFH_ROW_META_COUNT_BITS) - 1)
-    #if (BUFFER_WIDTH * APL_FFH_TILE_SIZE) > APL_FFH_ROW_META_COUNT_MASK
-        #error "Rolling full-frame row pixel count exceeds the 20-bit metadata field"
-    #endif
 #else
     #define APL_FFH_ROLLING_ROW_SLOTS APL_FFH_TILE_COUNT_Y
 #endif
@@ -763,57 +713,32 @@ static const float COLOR_PRESERVING_BOOST_KNEE = 0.85;
 
 
 // GPU state and histogram resources.
-// Latest solved APL (r, g), history valid (b), and smoothed log gain (a).
-texture TexAPL
+// Packed 4x1 RGBA32F frame state (keeps every pass within D3D11.0's 8-UAV limit):
+// [0,0] APL: latest solved APL (r, g), history valid (b), smoothed log gain (a).
+// [1,0] BoostParams: gain (r), PQ range (g), knee (b), compression span (a).
+// [2,0] APLInstant: raw APL (r), exact max nits (g), next rolling phase (b), valid (a).
+// [3,0] MGActivation (Advanced mode): active (r), warm-start allowed (g), frame-count stamp (b).
+#define APL_STATE_SLOT_APL           0
+#define APL_STATE_SLOT_BOOST_PARAMS  1
+#define APL_STATE_SLOT_INSTANT       2
+#define APL_STATE_SLOT_MG_ACTIVATION 3
+
+texture TexFrameState
 {
-    Width = 1;
+    Width = 4;
     Height = 1;
     Format = RGBA32F;
 };
-sampler SamplerAPL
+sampler SamplerFrameState
 {
-    Texture = TexAPL;
-};
-storage2D<float4> StorageAPL
-{
-    Texture = TexAPL;
-};
-
-
-// Three candidate roll-off parameter sets at gMax/3, 2*gMax/3, and gMax.
-texture TexCandidateBoostParams
-{
-    Width = 3;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerCandidateBoostParams
-{
-    Texture = TexCandidateBoostParams;
+    Texture = TexFrameState;
     MinFilter = POINT;
     MagFilter = POINT;
     MipFilter = POINT;
 };
-storage2D<float4> StorageCandidateBoostParams
+storage2D<float4> StorageFrameState
 {
-    Texture = TexCandidateBoostParams;
-};
-
-
-// Final boost parameters: gain, PQ range, knee, and compression span.
-texture TexBoostParams
-{
-    Width = 1;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerBoostParams
-{
-    Texture = TexBoostParams;
-};
-storage2D<float4> StorageBoostParams
-{
-    Texture = TexBoostParams;
+    Texture = TexFrameState;
 };
 
 #if PQHDRLUT_ENABLE
@@ -840,23 +765,8 @@ sampler3D PQHDRLUTSampler
 
 #endif
 
-texture TexAPLInstant
-{
-    Width = 1;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerAPLInstant
-{
-    Texture = TexAPLInstant;
-};
-storage2D<float4> StorageAPLInstant
-{
-    Texture = TexAPLInstant;
-};
-
-// Only lane zero of the setup pass writes this clock. Single-channel R32I
-// supports typed UAV reads on D3D11.
+// Only lane zero of the solve pass writes this clock; build peeks it read-only via SRV.
+// Single-channel R32I supports typed UAV reads on D3D11.
 // Slots 0..2: measurement cadence (lastMs, credit, lastRate).
 // Slots 3..4: wall-clock smoothing (lastSmoothMs, deltaMs).
 texture TexAPLMeasurementClock
@@ -875,43 +785,6 @@ sampler2D<int> SamplerAPLMeasurementClock
 storage2D<int> StorageAPLMeasurementClock
 {
     Texture = TexAPLMeasurementClock;
-};
-
-texture TexAPLPrev
-{
-    Width = 1;
-    Height = 1;
-    Format = RGBA32F;
-};
-sampler SamplerAPLPrev
-{
-    Texture = TexAPLPrev;
-};
-storage2D<float4> StorageAPLPrev
-{
-    Texture = TexAPLPrev;
-};
-
-
-// Exact 129-node PQ decode table used with linear filtering.
-texture TexAPLFastPQNits
-{
-    Width = 129;
-    Height = 1;
-    Format = R32F;
-};
-sampler SamplerAPLFastPQNits
-{
-    Texture = TexAPLFastPQNits;
-    AddressU = CLAMP;
-    AddressV = CLAMP;
-    MinFilter = LINEAR;
-    MagFilter = LINEAR;
-    MipFilter = POINT;
-};
-storage2D<float> StorageAPLFastPQNits
-{
-    Texture = TexAPLFastPQNits;
 };
 
 // Frame-built 1024-entry PQ LUTs (4 KB each: linear nits decode and fused below-knee boosted PQ).
@@ -963,13 +836,6 @@ texture TexAPLRowHistCount
     Height = APL_FFH_ROW_TEX_H;
     Format = R32I;
 };
-sampler2D<int> SamplerAPLRowHistCount
-{
-    Texture = TexAPLRowHistCount;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
-};
 storage2D<int> StorageAPLRowHistCount
 {
     Texture = TexAPLRowHistCount;
@@ -980,13 +846,6 @@ texture TexAPLRowHistOffset10
     Width = APL_FFH_ROW_HIST_TEX_W;
     Height = APL_FFH_ROW_TEX_H;
     Format = R32I;
-};
-sampler2D<int> SamplerAPLRowHistOffset10
-{
-    Texture = TexAPLRowHistOffset10;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
 };
 storage2D<int> StorageAPLRowHistOffset10
 {
@@ -1000,34 +859,18 @@ texture TexAPLRowHistMaxNits
     Height = APL_FFH_ROW_TEX_H;
     Format = R32I;
 };
-sampler2D<int> SamplerAPLRowHistMaxNits
-{
-    Texture = TexAPLRowHistMaxNits;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
-};
 storage2D<int> StorageAPLRowHistMaxNits
 {
     Texture = TexAPLRowHistMaxNits;
 };
 
 #if APL_FULLFRAME_ROLLING_PHASES > 0
-
-
-// Rolling-row validity metadata.
+// Rolling-row validity metadata: x=0 completed pixel count, x=1 runtime signature.
 texture TexAPLRowMeta
 {
-    Width = 1;
+    Width = 2;
     Height = APL_FFH_TILE_COUNT_Y;
     Format = R32I;
-};
-sampler2D<int> SamplerAPLRowMeta
-{
-    Texture = TexAPLRowMeta;
-    MinFilter = POINT;
-    MagFilter = POINT;
-    MipFilter = POINT;
 };
 storage2D<int> StorageAPLRowMeta
 {
@@ -1036,7 +879,8 @@ storage2D<int> StorageAPLRowMeta
 #endif
 
 // Half-resolution PQ luminance ping-pong textures for edge-aware bilateral
-// highlight detail recovery (Extract -> Bilateral H -> Bilateral V -> JBU Main).
+// Basic contrast recovery (Extract -> Bilateral H -> Bilateral V -> Main).
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 #define APL_HL_WIDTH  ((BUFFER_WIDTH  + 1) / 2)
 #define APL_HL_HEIGHT ((BUFFER_HEIGHT + 1) / 2)
 
@@ -1059,7 +903,6 @@ storage2D<float> StorageHLPQ_A
 {
     Texture = TexHLPQ_A;
 };
-
 texture TexHLPQ_B
 {
     Width = APL_HL_WIDTH;
@@ -1079,6 +922,53 @@ storage2D<float> StorageHLPQ_B
 {
     Texture = TexHLPQ_B;
 };
+#endif
+
+#if ADVANCED_CONTRAST_RECOVERY
+uniform uint MGFrameCount < source = "framecount"; >;
+#define GRAD_COARSE_WIDTH ((BUFFER_WIDTH*3+4)/8)
+#define GRAD_COARSE_HEIGHT ((BUFFER_HEIGHT*3+4)/8)
+#define MG_TW ((GRAD_COARSE_WIDTH+15)/16)
+#define MG_TH ((GRAD_COARSE_HEIGHT+15)/16)
+#define MG_QW ((GRAD_COARSE_WIDTH+1)/2)
+#define MG_QH ((GRAD_COARSE_HEIGHT+1)/2)
+#define MG_BW ((MG_QW+1)/2)
+#define MG_BH ((MG_QH+1)/2)
+#define MG_CW ((MG_BW+1)/2)
+#define MG_CH ((MG_BH+1)/2)
+texture TexMGTileActive { Width=MG_TW; Height=MG_TH; Format=R16F; };
+sampler SamplerMGTileActive { Texture=TexMGTileActive; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGTileActive { Texture=TexMGTileActive; };
+texture TexMGTileStamp { Width=MG_TW; Height=MG_TH; Format=R32I; };
+sampler2D<int> SamplerMGTileStamp { Texture=TexMGTileStamp; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<int> StorageMGTileStamp { Texture=TexMGTileStamp; };
+sampler SamplerBackBufferLinear { Texture=ReShade::BackBufferTex; AddressU=CLAMP; AddressV=CLAMP; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; };
+texture TexMGBox { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGBox { Texture=TexMGBox; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGBox { Texture=TexMGBox; };
+texture TexMGStateA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGStateA { Texture=TexMGStateA; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGStateA { Texture=TexMGStateA; };
+texture TexMGStateB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGStateB { Texture=TexMGStateB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGStateB { Texture=TexMGStateB; };
+texture TexMGStateC { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGStateC { Texture=TexMGStateC; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGStateC { Texture=TexMGStateC; };
+texture TexMGEdgeA { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGEdgeA { Texture=TexMGEdgeA; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGEdgeA { Texture=TexMGEdgeA; };
+texture TexMGEdgeB { Width=GRAD_COARSE_WIDTH; Height=GRAD_COARSE_HEIGHT; Format=RGBA16F; };
+sampler SamplerMGEdgeB { Texture=TexMGEdgeB; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float4> StorageMGEdgeB { Texture=TexMGEdgeB; };
+texture TexMGQR { Width=MG_QW; Height=MG_QH; Format=R16F; };
+sampler SamplerMGQR { Texture=TexMGQR; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGQR { Texture=TexMGQR; };
+texture TexMGQC { Width=MG_QW; Height=MG_QH; Format=R16F; };
+sampler SamplerMGQCLinear { Texture=TexMGQC; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+storage2D<float> StorageMGQC { Texture=TexMGQC; };
+sampler SamplerMGOutput { Texture=TexMGStateC; MinFilter=LINEAR; MagFilter=LINEAR; MipFilter=POINT; AddressU=CLAMP; AddressV=CLAMP; };
+#endif
 
 // Dedicated POINT sampler for exact 1-texel BackBuffer reads (used by Main_Boost & HDR Neural Sharpening).
 sampler SamplerBackBufferPoint
@@ -1092,14 +982,14 @@ sampler SamplerBackBufferPoint
 };
 
 #if HDR_PIPELINE_COMPILED
-// 16x16 R32F previous-frame coarse luma snapshot for FrameGen-safe neural sharpen motion boost (1 KB VRAM).
+// 32x16 RGBA16F previous-frame 4-quadrant PQ luma snapshot (64x32 effective grid, 4 KB VRAM).
 texture TexNeuralMotionPrev
 {
-    Width = 16;
+    Width = 32;
     Height = 16;
-    Format = R32F;
+    Format = RGBA16F;
 };
-storage2D<float> StorageNeuralMotionPrev
+storage2D<float4> StorageNeuralMotionPrev
 {
     Texture = TexNeuralMotionPrev;
 };
@@ -1116,7 +1006,7 @@ storage2D<int> StorageNeuralMotionClock
     Texture = TexNeuralMotionClock;
 };
 
-// 4x1 R32F motion state: [0,0]=smoothed motion [0,1], [1,0]=prev mean luma, [2,0]=panTarget, [3,0]=est ms/frame.
+// 4x1 R32F motion state: [0,0]=peak smoothed mask [0,1], [1,0]=prev mean luma, [2,0]=unused, [3,0]=est ms/frame.
 texture TexNeuralMotionState
 {
     Width = 4;
@@ -1136,10 +1026,31 @@ storage2D<float> StorageNeuralMotionState
 {
     Texture = TexNeuralMotionState;
 };
+
+// 32x16 RGBA16F coarse regional motion mask (.r=smoothed [0,1], .g=target [0,1]; 4 KB VRAM, L1-resident).
+texture TexNeuralMotionMask
+{
+    Width = 32;
+    Height = 16;
+    Format = RGBA16F;
+};
+sampler SamplerNeuralMotionMask
+{
+    Texture = TexNeuralMotionMask;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MinFilter = LINEAR;
+    MagFilter = LINEAR;
+    MipFilter = POINT;
+};
+storage2D<float4> StorageNeuralMotionMask
+{
+    Texture = TexNeuralMotionMask;
+};
 #endif
 
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
 #define GRAPH_CURVE_SAMPLES 64
@@ -1213,8 +1124,6 @@ sampler SamplerGraphLines
 };
 
 #endif
-
-
 
 // ============================================================================
 // 5. COLOR SCIENCE, PQ / EOTF, LUT & ROLL-OFF MATH
@@ -1519,7 +1428,7 @@ float ComputeBT2390ShapedKneeStart(float maxLum, float shapeControl)
     return standardKneeStart;
 }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 float ApplyBT2390EETFToPQWithShape(float inputPQ, float sourcePeakNits, float targetPeakNits, float shapeControl)
 {
     float safeSourcePeakNits = max(sourcePeakNits, 1e-4);
@@ -1639,38 +1548,6 @@ float LookupMeasuredComp1D(float aplPct)
     );
 }
 
-#if PER_APL_BOOST_STRENGTH_ENABLE
-float GetPerAPLBoostStrengthAtIndex(int idx)
-{
-    if (idx == 0) return APLBoostStrength03;
-    if (idx == 1) return APLBoostStrength05;
-    if (idx == 2) return APLBoostStrength07;
-    if (idx == 3) return APLBoostStrength10;
-    if (idx == 4) return APLBoostStrength14;
-    if (idx == 5) return APLBoostStrength18;
-    if (idx == 6) return APLBoostStrength22;
-    if (idx == 7) return APLBoostStrength25;
-    if (idx == 8) return APLBoostStrength35;
-    return APLBoostStrength50;
-}
-
-float LookupPerAPLBoostStrength(float aplPct)
-{
-    if (!EnablePerAPLBoostStrength)
-        return MaxAPLBoostStrength;
-
-    float clampedAPL = clamp(aplPct, GRAPH_APL_POINTS[0], GRAPH_APL_POINTS[GRAPH_APL_COUNT - 1]);
-    int a0 = FindGraphAPLIndex(clampedAPL);
-    int a1 = min(a0 + 1, GRAPH_APL_COUNT - 1);
-
-    return SegmentLerp(
-        clampedAPL,
-        GRAPH_APL_POINTS[a0], GetPerAPLBoostStrengthAtIndex(a0),
-        GRAPH_APL_POINTS[a1], GetPerAPLBoostStrengthAtIndex(a1)
-    );
-}
-#endif
-
 float ComputeTemporalBlendFactor(float smoothingSeconds, float elapsedMs)
 {
     if (smoothingSeconds <= 1e-6)
@@ -1680,50 +1557,144 @@ float ComputeTemporalBlendFactor(float smoothingSeconds, float elapsedMs)
     return saturate(1.0 - exp(-dtSeconds / max(smoothingSeconds, 1e-6)));
 }
 
-
-float ComputeSceneBoostStrength(float currentAPL)
+float FindAPLOnsetPercent()
 {
-#if PER_APL_BOOST_STRENGTH_ENABLE
-    float aplPct = saturate(currentAPL) * 100.0;
-    float boostStrength = LookupPerAPLBoostStrength(aplPct);
-#else
-    float boostStrength = MaxAPLBoostStrength;
-#endif
-    return max(boostStrength, 0.0);
+    float onset = COMP_APL_POINTS[0];
+    [unroll]
+    for (int i = 0; i < COMP_APL_COUNT; ++i)
+    {
+        if (COMP_APL_1D[i] <= 1.0001)
+            onset = COMP_APL_POINTS[i];
+    }
+    return onset;
 }
 
-
-float ComputeSceneLogGainFromMeasuredComp(float measuredComp, float currentAPL)
+// Precompute (aplStart, invSpan, endStops, aplEnd) once for linearized ABL queries; invSpan == 0 signals frozen below onset.
+float4 ComputeABLLinearParams()
 {
-    float safeMeasuredComp = max(measuredComp, 1.0);
-    return log2(safeMeasuredComp) * ComputeSceneBoostStrength(currentAPL);
+    float aplStart = FindAPLOnsetPercent();
+    float aplMax = COMP_APL_POINTS[COMP_APL_COUNT - 1];
+    if (CompensationFreezeAPLPercent > 0.0 && CompensationFreezeAPLPercent <= aplStart)
+        return float4(aplStart, 0.0, 0.0, 1.0);
+
+    float aplEnd = (CompensationFreezeAPLPercent > aplStart)
+        ? min(CompensationFreezeAPLPercent, aplMax)
+        : aplMax;
+    float invSpan = 1.0 / max(aplEnd - aplStart, 1e-4);
+    float endStops = log2(max(LookupMeasuredComp1D(aplEnd), 1.0));
+    return float4(aplStart, invSpan, endStops, aplEnd);
+}
+
+float ComputeSceneLogGainFromAPLPrecomputed(float currentAPL, float4 linParams)
+{
+    float aplPct = saturate(currentAPL) * 100.0;
+    float measuredComp = max(LookupMeasuredComp1D(aplPct), 1.0);
+    float rawStops = log2(measuredComp);
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin = saturate(ABLLinearization);
+
+    [branch]
+    if (lin <= 1e-6 || rawStops <= 1e-6)
+        return rawStops * strength;
+
+    float effectiveAPL = ApplyCompensationFreezeAPL(aplPct);
+    float t = saturate((effectiveAPL - linParams.x) * linParams.y);
+
+    // Blend residual dimming from measured ABL curve to a straight line (0 stops at onset -> endStops*(1-s) at aplEnd).
+    float linearStops = t * linParams.z;
+    float targetDimStops = lerp(rawStops, linearStops, lin) * (1.0 - strength);
+    return clamp(rawStops - targetDimStops, 0.0, rawStops);
 }
 
 float ComputeSceneLogGainFromAPL(float currentAPL)
 {
     float aplPct = saturate(currentAPL) * 100.0;
     float measuredComp = max(LookupMeasuredComp1D(aplPct), 1.0);
-    return ComputeSceneLogGainFromMeasuredComp(measuredComp, currentAPL);
+    float rawStops = log2(measuredComp);
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin = saturate(ABLLinearization);
+
+    [branch]
+    if (lin <= 1e-6 || rawStops <= 1e-6)
+        return rawStops * strength;
+
+    float4 linParams = ComputeABLLinearParams();
+    float effectiveAPL = ApplyCompensationFreezeAPL(aplPct);
+    float t = saturate((effectiveAPL - linParams.x) * linParams.y);
+    float linearStops = t * linParams.z;
+    float targetDimStops = lerp(rawStops, linearStops, lin) * (1.0 - strength);
+    return clamp(rawStops - targetDimStops, 0.0, rawStops);
 }
 
-
-// Upper bound for the closed-loop gain search.
+// Upper bound for the closed-loop gain search (scans interior points directly when linearized gain peaks around 10-25% APL).
 float ComputeCandidateMaxLogGain()
 {
-    float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
-    float maxStrength = MaxAPLBoostStrength;
-
-#if PER_APL_BOOST_STRENGTH_ENABLE
-    if (EnablePerAPLBoostStrength)
+    [branch]
+    if (ABLLinearization <= 1e-6)
     {
-        maxStrength = 0.0;
-        [unroll]
-        for (int j = 0; j < GRAPH_APL_COUNT; ++j)
-            maxStrength = max(maxStrength, GetPerAPLBoostStrengthAtIndex(j));
+        float maxComp = max(LookupMeasuredComp1D(COMP_APL_POINTS[COMP_APL_COUNT - 1]), 1.0);
+        return max(log2(maxComp) * max(MaxAPLBoostStrength, 0.0), 0.0);
     }
-#endif
 
-    return max(log2(maxComp) * max(maxStrength, 0.0), 0.0);
+    float4 linParams = ComputeABLLinearParams();
+    if (linParams.y <= 0.0)
+        return 0.0;
+
+    float aplStart = linParams.x;
+    float invSpan  = linParams.y;
+    float endStops = linParams.z;
+    float aplEnd   = linParams.w;
+    float strength = saturate(MaxAPLBoostStrength);
+    float lin      = saturate(ABLLinearization);
+    float oneMinusS = 1.0 - strength;
+    float rawFactor = 1.0 - (1.0 - lin) * oneMinusS;
+    float linFactor = lin * oneMinusS;
+
+    // At aplEnd, t = 1 and rawStops = endStops -> gain = endStops * strength.
+    float maxLogGain = max(endStops * strength, 0.0);
+    [loop]
+    for (int i = 0; i < COMP_APL_COUNT; ++i)
+    {
+        float p0 = COMP_APL_POINTS[i];
+        if (p0 >= aplEnd)
+            break;
+
+        float c0 = COMP_APL_1D[i];
+        if (p0 > aplStart)
+        {
+            float rs0 = log2(max(c0, 1.0));
+            float t0 = (p0 - aplStart) * invSpan;
+            maxLogGain = max(maxLogGain, clamp(rs0 * rawFactor - (t0 * endStops) * linFactor, 0.0, rs0));
+        }
+
+        if (i + 1 < COMP_APL_COUNT)
+        {
+            float p1 = COMP_APL_POINTS[i + 1];
+            float c1 = COMP_APL_1D[i + 1];
+            if (p1 <= aplEnd && p1 > aplStart)
+            {
+                float midP = 0.5 * (p0 + p1);
+                if (midP > aplStart)
+                {
+                    float rsM = log2(max(0.5 * (c0 + c1), 1.0));
+                    float tM = (midP - aplStart) * invSpan;
+                    maxLogGain = max(maxLogGain, clamp(rsM * rawFactor - (tM * endStops) * linFactor, 0.0, rsM));
+                }
+            }
+            else if (p0 < aplEnd && aplEnd < p1)
+            {
+                float midP = 0.5 * (p0 + aplEnd);
+                if (midP > aplStart)
+                {
+                    float frac = (midP - p0) / max(p1 - p0, 1e-4);
+                    float rsM = log2(max(lerp(c0, c1, frac), 1.0));
+                    float tM = (midP - aplStart) * invSpan;
+                    maxLogGain = max(maxLogGain, clamp(rsM * rawFactor - (tM * endStops) * linFactor, 0.0, rsM));
+                }
+            }
+        }
+    }
+    return max(maxLogGain, 0.0);
 }
 
 
@@ -1770,9 +1741,11 @@ float4 ComputeBoostRolloffParamsFromSceneLogGain(float sceneLogGain)
 
 float4 LoadCandidateBoostParams(int candidateIndex)
 {
+    if (!IsEOTFBoostActive())
+        return float4(1.0, 0.0, 1.0, 0.0);
     int idx = clamp(candidateIndex, 1, 3);
-    float u = (float(idx) - 0.5) / 3.0;
-    return tex2Dlod(SamplerCandidateBoostParams, float4(u, 0.5, 0.0, 0.0));
+    float gMax = ComputeCandidateMaxLogGain();
+    return ComputeBoostRolloffParamsFromSceneLogGain(gMax * (float(idx) / 3.0));
 }
 
 // Apply roll-off only to added boost; source luminance is preserved.
@@ -1814,6 +1787,7 @@ float ComputeBoostedLumaNitsFromPrecomputedParams(float inputLumaNits, float4 bo
     return max(ApplyBT2390EETFToNitsWithPrecomputedParams(fullyBoostedNits, boostParams), safeInputLumaNits);
 }
 
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
 // 4-tap Joint Bilateral Upsample from half-res base PQ layer (halo-free at full-res edges).
 float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 {
@@ -1842,18 +1816,16 @@ float SampleHighlightBasePQ(int2 pixelCoord, float origPQ)
 bool IsHighlightDetailActive(float4 boostParams)
 {
     return IsEOTFBoostActive()
-        && (EnableHighlightDetailRecovery != 0)
-        && (HIGHLIGHT_DETAIL_RECOVERY > 1e-4)
+        && X36_STANDARD_CONTRAST_ACTIVE
+        && (HIGHLIGHT_DETAIL_RECOVERY_FAST > 1e-4)
         && (BoostRollOff > 0.0)
         && (boostParams.r > 1.000001)
         && (boostParams.g > 0.0);
 }
+#endif
 
-// Compute boosted luminance with edge-aware local highlight detail recovery
-// gated strictly by the analytical BT.2390 roll-off compression (1 - slope).
-// Subtracts the applied neural sharpening residual (sharpenDeltaPQ) from origPQ
-// so JBU sampling and detailPQ match the pre-sharpen bilateral base layer with
-// zero extra texture fetches or pow() calls.
+
+// Apply analytical roll-off and the selected contrast recovery mode.
 float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharpenDeltaPQ, float4 boostParams, float boostedKneeNits, int2 pixelCoord, float4 rolloffMeta)
 {
     float safeInputLumaNits = max(inputLumaNits, 0.0);
@@ -1882,6 +1854,31 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     float e2 = kneeStart + compressionSpan * (1.0 - oneMinusU * slope);
     float rolledOffPQ = saturate(e2 * pqRange + PQ_BLACK);
 
+#if ADVANCED_CONTRAST_RECOVERY
+    if (X36_ADVANCED_CONTRAST_ACTIVE && boostParams.r > 1.000001 && BoostRollOff > 0.0)
+    {
+        float rawOrig = NitsToPQ(safeInputLumaNits);
+        if (rolledOffPQ <= rawOrig) return safeInputLumaNits;
+        // Match Basic mode's analytical roll-off sharpening attenuation (de2/de1 = slope)
+        // so compressed highlights are not oversharpened on top of multigrid contrast recovery.
+        float orig = saturate(rawOrig - sharpenDeltaPQ * (1.0 - slope));
+        float kneePQ = kneeStart * pqRange + PQ_BLACK;
+        float peakPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
+        float lo = min(max(orig, kneePQ), rolledOffPQ);
+        float hi = max(max(orig, peakPQ), rolledOffPQ);
+        float2 uv = (float2(pixelCoord) + 0.5) / float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+        int2 mgTile = min(int2(uv * float2(GRAD_COARSE_WIDTH, GRAD_COARSE_HEIGHT)) >> 4, int2(MG_TW - 1, MG_TH - 1));
+        if (tex2Dfetch(SamplerMGTileActive, mgTile).r <= 0.5)
+            return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+        float d = tex2Dlod(SamplerMGOutput, float4(uv, 0.0, 0.0)).g;
+        float x = clamp(orig + d, lo, hi);
+        float floorNits = (abs(sharpenDeltaPQ) > 1e-6) ? 0.0 : safeInputLumaNits;
+        return max(PQToLinearScalar(x) * 10000.0, floorNits);
+    }
+#endif
+#ifndef X36_STANDARD_CONTRAST_ACTIVE
+    return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+#else
     if (!IsHighlightDetailActive(boostParams))
         return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
 
@@ -1889,6 +1886,7 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
     if (rolledOffPQ <= origPQ)
         return safeInputLumaNits;
 
+    // Basic mode restores local contrast using the bilateral base layer.
     float compression = saturate(1.0 - slope);
     if (compression > 1e-4)
     {
@@ -1898,10 +1896,11 @@ float ComputeBoostedLumaNitsWithHighlightDetail(float inputLumaNits, float sharp
 
         float rollOffCeilingPQ = saturate((kneeStart + compressionSpan) * pqRange + PQ_BLACK);
         float ceilingPQ = max(origPQ, rollOffCeilingPQ);
-        rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY * compression * detailPQ, origPQ, ceilingPQ);
+        rolledOffPQ = clamp(rolledOffPQ + HIGHLIGHT_DETAIL_RECOVERY_FAST * compression * detailPQ, origPQ, ceilingPQ);
     }
 
     return max(PQToLinearScalar(rolledOffPQ) * 10000.0, safeInputLumaNits);
+#endif
 }
 
 float Max3(float3 v)
@@ -2175,18 +2174,23 @@ float SolveClosedLoopDisplayAPLFromResponseNodes(float rawAPL, float3 responseNo
     float4 logA = log2(max(float4(safeRawAPL, responseNodes), 1e-6));
     float gainToNodeScale = 3.0 / gMax;
 
+    float4 linParams = 0.0.xxxx;
+    [branch]
+    if (ABLLinearization > 1e-6)
+        linParams = ComputeABLLinearParams();
+
     float lo = 0.0;
     float hi = gMax;
 
     float aplLo = safeRawAPL;           // A(0)
-    float fLo = clamp(ComputeSceneLogGainFromAPL(aplLo), 0.0, gMax);
+    float fLo = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplLo, linParams), 0.0, gMax);
 
 
     if (fLo <= 1e-6)
         return aplLo;
 
     float aplHi = saturate(responseNodes.z); // A(gMax)
-    float fHi = clamp(ComputeSceneLogGainFromAPL(aplHi), 0.0, gMax) - gMax;
+    float fHi = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplHi, linParams), 0.0, gMax) - gMax;
 
     if (fHi >= -1e-6)
         return aplHi;
@@ -2197,7 +2201,7 @@ float SolveClosedLoopDisplayAPLFromResponseNodes(float rawAPL, float3 responseNo
     {
         float mid = 0.5 * (lo + hi);
         float aplMid = EvaluateDisplayAPLResponseFromLogNodes(logA, mid, gainToNodeScale);
-        float fMid = clamp(ComputeSceneLogGainFromAPL(aplMid), 0.0, gMax) - mid;
+        float fMid = clamp(ComputeSceneLogGainFromAPLPrecomputed(aplMid, linParams), 0.0, gMax) - mid;
 
         if (fMid > 0.0)
             lo = mid;
@@ -2243,7 +2247,7 @@ float SolveUniformSceneDisplayAPL(float rawAPL)
 // 6. OPTIONAL DEBUG GRAPH SIMULATION & RENDERING
 // ============================================================================
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 static const int GRAPH_WINDOW_MODE_50  = 1;
 static const int GRAPH_WINDOW_MODE_25  = 2;
 static const int GRAPH_WINDOW_MODE_15  = 3;
@@ -2826,16 +2830,18 @@ float3 DrawAPLGraphOverlay(float2 texcoord, float3 sceneColor)
 
 
 // ============================================================================
-// 7. LIVE APL MEASUREMENT & SOLVER PASSES (PASSES 0 - 4)
+// 7. LIVE APL MEASUREMENT & SOLVER PASSES (PASSES 1 - 2)
 // ============================================================================
 
-// Bilinear lookup in the 129-node PQ decode table.
+groupshared float APL_FastPQNits[129];
+
+// Linear interpolation in the groupshared 129-node PQ decode table.
 float APL_FastPQCodeToNits(float pqCode)
 {
-
-
-    float u = (saturate(pqCode) * 128.0 + 0.5) * (1.0 / 129.0);
-    return tex2Dlod(SamplerAPLFastPQNits, float4(u, 0.5, 0.0, 0.0)).r;
+    float scaled = saturate(pqCode) * 128.0;
+    int idx = min(int(scaled), 127);
+    float frac = scaled - float(idx);
+    return lerp(APL_FastPQNits[idx], APL_FastPQNits[idx + 1], frac);
 }
 
 float3 APL_FastPQToNits(float3 pq)
@@ -2950,11 +2956,6 @@ int2 APL_RowHistogramCoord(int rowIndex, int binIndex)
 int2 APL_RowExactMaxLumaCoord(int rowIndex)
 {
     return int2(APL_FFH_AUX_X, rowIndex * APL_FFH_BLOCK_H);
-}
-
-int2 APL_GlobalExactMaxLumaCoord()
-{
-    return int2(APL_FFH_AUX_X, 0);
 }
 
 int APL_DecodeStoredRollingPhase(float storedPhase)
@@ -3079,6 +3080,26 @@ void APL_AtomicAddMergedTileSample(int binIndex, int packedContribution, int max
 }
 
 
+// Pure read-only cadence check on SamplerAPLMeasurementClock used by Pass 1 (Build).
+bool APL_PeekMeasurementDue(bool hasPrevious)
+{
+    int rate = max(APLMeasurementRate, 0);
+    uint lastMs = uint(tex2Dfetch(SamplerAPLMeasurementClock, int2(0, 0)));
+    int lastRate = tex2Dfetch(SamplerAPLMeasurementClock, int2(2, 0));
+    uint deltaMs = MeasurementClockMs - lastMs;
+    if (hasPrevious && rate > 0)
+    {
+        if (rate == lastRate)
+        {
+            int total = int(min(deltaMs, 1000u)) * rate
+                      + tex2Dfetch(SamplerAPLMeasurementClock, int2(1, 0));
+            if (deltaMs == 0u || total < 1000 - rate)
+                return false;
+        }
+    }
+    return true;
+}
+
 // Integer credit keeps fractional intervals at rates such as 60 Hz on a
 // 200 FPS stream. Allow 1 ms of clock quantization and carry that error forward.
 bool APL_MeasurementDue(bool hasPrevious)
@@ -3106,213 +3127,21 @@ bool APL_MeasurementDue(bool hasPrevious)
     return true;
 }
 
-void APL_UpdateSmoothClock(bool hasPrevious)
+float APL_UpdateSmoothClock(bool hasPrevious)
 {
     uint nowMs = MeasurementClockMs;
     if (!hasPrevious)
     {
         tex2Dstore(StorageAPLMeasurementClock, int2(3, 0), int(nowMs));
         tex2Dstore(StorageAPLMeasurementClock, int2(4, 0), 0);
-        return;
+        return 0.0;
     }
 
     uint lastSmoothMs = uint(tex2Dfetch(StorageAPLMeasurementClock, int2(3, 0)));
     uint deltaMs = min(nowMs - lastSmoothMs, 1000u);
     tex2Dstore(StorageAPLMeasurementClock, int2(3, 0), int(nowMs));
     tex2Dstore(StorageAPLMeasurementClock, int2(4, 0), int(deltaMs));
-}
-
-[shader("compute")]
-// Pass 1: build frame constants, copy APL history, and clear updated rows.
-void CS_SetupAndClearAPLFullFrameRowHistograms(uint3 threadID : SV_GroupThreadID)
-{
-    bool aplActive = NeedsAPLProcessing();
-    bool boostActive = IsEOTFBoostActive();
-    int localIndex = int(threadID.x);
-    int activeBins = APL_ActiveHistogramBins();
-    bool needsMaxHistogram = boostActive && (EnableColorPreservingBoostMode != 0);
-    bool trackExactMax = aplActive && ShowOSD;
-
-
-    if (localIndex == 0)
-    {
-        float4 previousAPL = aplActive
-            ? tex2Dlod(SamplerAPL, float4(0.5, 0.5, 0.0, 0.0))
-            : 0.0.xxxx;
-        float storedPhase = aplActive
-            ? tex2Dlod(SamplerAPLInstant, float4(0.5, 0.5, 0.0, 0.0)).b
-            : 0.0;
-        APL_SetupRollingPhase = APL_DecodeStoredRollingPhase(storedPhase);
-
-        APL_UpdateSmoothClock(aplActive && (previousAPL.b > 0.0));
-
-        // A negative phase tells subsequent passes to reuse the completed measurement.
-        if (aplActive)
-        {
-            if (!APL_MeasurementDue(previousAPL.b > 0.0))
-                APL_SetupRollingPhase = -1;
-        }
-        tex2Dstore(StorageAPLPrev, int2(0, 0),
-            float4(previousAPL.r, float(APL_SetupRollingPhase), previousAPL.b, previousAPL.a));
-    }
-    barrier();
-    if (APL_SetupRollingPhase < 0)
-        return;
-
-    if (localIndex < 3)
-    {
-        float4 candidateParams = float4(1.0, 0.0, 1.0, 0.0);
-        if (boostActive)
-        {
-            float gMax = ComputeCandidateMaxLogGain();
-            float candidateLogGain = gMax * (float(localIndex + 1) / 3.0);
-            candidateParams = ComputeBoostRolloffParamsFromSceneLogGain(candidateLogGain);
-        }
-        tex2Dstore(StorageCandidateBoostParams, int2(localIndex, 0), candidateParams);
-    }
-
-
-    if (aplActive && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && localIndex < 129)
-    {
-        float pqCode = float(localIndex) * (1.0 / 128.0);
-        tex2Dstore(StorageAPLFastPQNits, int2(localIndex, 0), PQToLinearScalar(pqCode) * 10000.0);
-    }
-
-#if APL_FULLFRAME_ROLLING_PHASES > 0
-    int rowSlots = APL_FFH_ROLLING_ROW_SLOTS;
-    int totalEntries = rowSlots * activeBins;
-    int signature = APL_GetRollingHistogramSignature(needsMaxHistogram);
-#else
-    int rowSlots = APL_FFH_TILE_COUNT_Y;
-    int totalEntries = rowSlots * activeBins;
-#endif
-
-
-    if (aplActive && !trackExactMax)
-    {
-        [loop]
-        for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
-            tex2Dstore(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex), 0);
-    }
-
-    if (aplActive)
-    {
-        [loop]
-        for (int entry = localIndex; entry < totalEntries; entry += 256)
-        {
-            int rowSlot = int(uint(entry) / uint(activeBins));
-            int binIndex = entry - rowSlot * activeBins;
-            int rowIndex = APL_GetPhysicalRowFromDispatchSlot(rowSlot, APL_SetupRollingPhase);
-            if (rowIndex < APL_FFH_TILE_COUNT_Y)
-            {
-                int2 coord = APL_RowHistogramCoord(rowIndex, binIndex);
-                tex2Dstore(StorageAPLRowHistCount, coord, 0);
-                tex2Dstore(StorageAPLRowHistOffset10, coord, 0);
-                if (needsMaxHistogram)
-                    tex2Dstore(StorageAPLRowHistMaxNits, coord, 0);
-                if (binIndex == 0)
-                {
-                    if (trackExactMax)
-                        tex2Dstore(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex), 0);
-#if APL_FULLFRAME_ROLLING_PHASES > 0
-                    tex2Dstore(StorageAPLRowMeta, int2(0, rowIndex), signature << APL_FFH_ROW_META_COUNT_BITS);
-#endif
-                }
-            }
-        }
-    }
-}
-
-[shader("compute")]
-// Pass 2: decode source pixels and accumulate row histograms.
-void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
-{
-
-    bool aplActive = NeedsAPLProcessing();
-    if (!aplActive)
-        return;
-
-    uint localIndex = threadID.y * APL_FFH_THREADS_X + threadID.x;
-    int activeBins = APL_ActiveHistogramBins();
-    bool needsMaxHistogram = IsEOTFBoostActive() && (EnableColorPreservingBoostMode != 0);
-    bool trackExactMax = aplActive && ShowOSD;
-
-    int rollingPhase = int(tex2Dfetch(SamplerAPLPrev, int2(0, 0)).g);
-    if (rollingPhase < 0)
-        return;
-
-    if (localIndex < activeBins)
-    {
-        APL_TilePackedCountLuma[localIndex] = 0;
-        APL_TileMaxNits[localIndex] = 0;
-    }
-    if (trackExactMax && localIndex == 0)
-        APL_TileExactMaxLumaQ4 = 0;
-    barrier();
-
-    int physicalRow = APL_GetPhysicalRowFromDispatchSlot(int(groupID.y), rollingPhase);
-    bool validPhysicalRow = physicalRow < APL_FFH_TILE_COUNT_Y;
-    bool decodeThisGroup = aplActive && validPhysicalRow;
-
-    if (decodeThisGroup)
-    {
-        int2 pixelBase = int2(int(groupID.x) * APL_FFH_TILE_SIZE, physicalRow * APL_FFH_TILE_SIZE) + int2(threadID.xy) * 2;
-
-        int b0, p0, m0, l0, v0;
-        int b1, p1, m1, l1, v1;
-        int b2, p2, m2, l2, v2;
-        int b3, p3, m3, l3, v3;
-        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 0), needsMaxHistogram, b0, p0, m0, l0, v0);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 0), needsMaxHistogram, b1, p1, m1, l1, v1);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 1), needsMaxHistogram, b2, p2, m2, l2, v2);
-        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 1), needsMaxHistogram, b3, p3, m3, l3, v3);
-
-        if (trackExactMax)
-            atomicMax(APL_TileExactMaxLumaQ4, max(max(l0, l1), max(l2, l3)));
-
-
-        if (v1 != 0 && v0 != 0 && b1 == b0) { p0 += p1; m0 += m1; v1 = 0; }
-        if (v2 != 0 && v0 != 0 && b2 == b0) { p0 += p2; m0 += m2; v2 = 0; }
-        if (v2 != 0 && v1 != 0 && b2 == b1) { p1 += p2; m1 += m2; v2 = 0; }
-        if (v3 != 0 && v0 != 0 && b3 == b0) { p0 += p3; m0 += m3; v3 = 0; }
-        if (v3 != 0 && v1 != 0 && b3 == b1) { p1 += p3; m1 += m3; v3 = 0; }
-        if (v3 != 0 && v2 != 0 && b3 == b2) { p2 += p3; m2 += m3; v3 = 0; }
-
-        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram);
-        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram);
-    }
-    barrier();
-
-    if (trackExactMax && decodeThisGroup && localIndex == 0)
-        atomicMax(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(physicalRow), APL_TileExactMaxLumaQ4);
-
-    if (decodeThisGroup && localIndex < activeBins)
-    {
-        int packedValue = APL_TilePackedCountLuma[localIndex];
-        int count = packedValue >> APL_FFH_PACK_COUNT_SHIFT;
-        if (count > 0)
-        {
-            int offsetSum10 = packedValue & APL_FFH_PACK_OFFSET_MASK;
-            int2 rowCoord = APL_RowHistogramCoord(physicalRow, int(localIndex));
-            atomicAdd(StorageAPLRowHistCount, rowCoord, count);
-            atomicAdd(StorageAPLRowHistOffset10, rowCoord, offsetSum10);
-            if (needsMaxHistogram)
-                atomicAdd(StorageAPLRowHistMaxNits, rowCoord, APL_TileMaxNits[localIndex]);
-        }
-    }
-
-#if APL_FULLFRAME_ROLLING_PHASES > 0
-
-
-    if (decodeThisGroup && localIndex == 0)
-    {
-        int tilePixelCount = APL_GetExpectedTilePixelCount(int(groupID.x), physicalRow);
-        if (tilePixelCount > 0)
-            atomicAdd(StorageAPLRowMeta, int2(0, physicalRow), tilePixelCount);
-    }
-#endif
+    return float(deltaMs);
 }
 
 groupshared uint APL_RowInclude[APL_FFH_TILE_COUNT_Y];
@@ -3320,7 +3149,13 @@ groupshared int APL_StripeCount[APL_FFH_MAX_BINS];
 groupshared float APL_StripeOffset10[APL_FFH_MAX_BINS];
 groupshared float4 APL_EvalWeightedMetrics[APL_FFH_MAX_BINS];
 groupshared float APL_EvalPixelCount[APL_FFH_MAX_BINS];
+groupshared float4 APL_CandidateBoost[3];
 groupshared float APL_FrameLutGain;
+groupshared float4 APL_SolvePrevState;
+groupshared float4 APL_SolvePrevInstant;
+groupshared int APL_SolveRunHist;
+groupshared int APL_SolveRollingPhase;
+groupshared float APL_SolveSmoothDtMs;
 
 #define APL_REDUCE_EVAL_STAGE(S) \
     if (localIndex < S) { \
@@ -3329,7 +3164,20 @@ groupshared float APL_FrameLutGain;
     } \
     barrier();
 
-float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHistory)
+#if HDR_PIPELINE_COMPILED && ADVANCED_CONTRAST_RECOVERY
+// Publish the gain-only activation state from lane 0 of the APL solve pass.
+void MGResolveActivation(float4 bp)
+{
+    bool active=IsEOTFBoostActive() && X36_ADVANCED_CONTRAST_ACTIVE && BoostRollOff>0.0 && bp.r>1.000001 && bp.g>0.0;
+    float4 old=tex2Dfetch(StorageFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0));
+    uint stamp=MGFrameCount & 1048575u;
+    uint previous=(MGFrameCount-1u)&1048575u;
+    bool history=active && old.r>0.5 && (uint(old.b)==previous || uint(old.b)==stamp);
+    tex2Dstore(StorageFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0),float4(active?1.0:0.0,history?1.0:0.0,float(stamp),0.0));
+}
+#endif
+
+float4 UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHistory, float rawDtMs)
 {
     float targetLogGain = ComputeSceneLogGainFromAPL(targetAPL);
     float smoothedLogGain = targetLogGain;
@@ -3341,7 +3189,7 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist
         float tau = (targetLogGain < previousLogGain)
             ? TransitionSpeed * max(TransitionFallScale, 0.0)
             : TransitionSpeed;
-        float dtMs = min(max(float(tex2Dfetch(SamplerAPLMeasurementClock, int2(4, 0))), 0.0), 100.0);
+        float dtMs = min(max(rawDtMs, 0.0), 100.0);
         float alpha = ComputeTemporalBlendFactor(tau, dtMs);
         smoothedLogGain = lerp(previousLogGain, targetLogGain, alpha);
 
@@ -3352,9 +3200,9 @@ float UpdateSmoothedLogGain(float targetAPL, float previousLogGain, bool hasHist
     }
 
     float4 finalParams = ComputeBoostRolloffParamsFromSceneLogGain(smoothedLogGain);
-    tex2Dstore(StorageAPL, int2(0, 0), float4(targetAPL, targetAPL, 1.0, smoothedLogGain));
-    tex2Dstore(StorageBoostParams, int2(0, 0), finalParams);
-    return finalParams.r;
+    tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(targetAPL, targetAPL, 1.0, smoothedLogGain));
+    tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalParams);
+    return finalParams;
 }
 
 #if HDR_PIPELINE_COMPILED
@@ -3373,18 +3221,112 @@ groupshared float gs_NSMotionDtMs;
 groupshared float gs_NSMotionStepMs;
 groupshared float gs_NSMotionPrevMean;
 groupshared float gs_NSMotionCurrMean;
-groupshared float gs_NSMotionCurr[256];
-groupshared float gs_NSMotionDiff[256];
-groupshared float gs_NSMotionMove[256];
-groupshared float gs_NSMotionColSum[16];
-groupshared float gs_NSMotionColDiff[16];
-groupshared float gs_NSMotionColMove[16];
+groupshared float gs_NSMotionBuf[512];
+groupshared float gs_NSMotionRedA[256];
+groupshared float gs_NSMotionColA[16];
 
-// Single 256-thread group measuring camera-pan motion for HDR Neural Sharpening,
-// executed in parallel on groupID.x == 1 alongside the APL solver group.
+float4 NSMotionSampleCellPQ4(int gx, int gy, int mode)
+{
+    float2 cellOrigin = float2(float(gx) * (1.0 / 32.0), float(gy) * (1.0 / 16.0));
+    float2 q0 = cellOrigin + float2(0.25 / 32.0, 0.25 / 16.0);
+    float2 q1 = cellOrigin + float2(0.75 / 32.0, 0.25 / 16.0);
+    float2 q2 = cellOrigin + float2(0.25 / 32.0, 0.75 / 16.0);
+    float2 q3 = cellOrigin + float2(0.75 / 32.0, 0.75 / 16.0);
+
+    float3 c0 = tex2Dlod(ReShade::BackBuffer, float4(q0, 0.0, 0.0)).rgb;
+    float3 c1 = tex2Dlod(ReShade::BackBuffer, float4(q1, 0.0, 0.0)).rgb;
+    float3 c2 = tex2Dlod(ReShade::BackBuffer, float4(q2, 0.0, 0.0)).rgb;
+    float3 c3 = tex2Dlod(ReShade::BackBuffer, float4(q3, 0.0, 0.0)).rgb;
+
+    if (mode == APL_MODE_PQ)
+    {
+        return float4(
+            GetLuma2020(saturate(c0)),
+            GetLuma2020(saturate(c1)),
+            GetLuma2020(saturate(c2)),
+            GetLuma2020(saturate(c3)));
+    }
+    else
+    {
+        float refScale = max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001;
+        return float4(
+            NeuralFastLinearToPQ(max(GetLuma709(c0), 0.0) * refScale),
+            NeuralFastLinearToPQ(max(GetLuma709(c1), 0.0) * refScale),
+            NeuralFastLinearToPQ(max(GetLuma709(c2), 0.0) * refScale),
+            NeuralFastLinearToPQ(max(GetLuma709(c3), 0.0) * refScale));
+    }
+}
+
+float NSMotionComputeCellRaw(float4 currQ, float4 prevQ, int gx, int gy, float meanCurr, float prevMean, float rateScale)
+{
+    if (gs_NSMotionDtMs > 200.0)
+        return 0.0;
+
+    float4 dRaw = abs(currQ - prevQ);
+    float4 dZm  = abs((currQ - meanCurr) - (prevQ - prevMean));
+    float4 d4   = min(dRaw, dZm) * rateScale;
+
+    // Trimmed mean of the 2 middle quadrants: eliminates intra-cell cancellation while rejecting 1-tap aliasing spikes.
+    float dMin = min(min(d4.x, d4.y), min(d4.z, d4.w));
+    float dMax = max(max(d4.x, d4.y), max(d4.z, d4.w));
+    float dMidMean = 0.5 * (d4.x + d4.y + d4.z + d4.w - dMin - dMax);
+
+    // Local contrast from both intra-cell 4-quadrant span (curr & prev) and orthogonal cell neighbors.
+    float cMax = max(max(currQ.x, currQ.y), max(currQ.z, currQ.w));
+    float cMin = min(min(currQ.x, currQ.y), min(currQ.z, currQ.w));
+    float pMax = max(max(prevQ.x, prevQ.y), max(prevQ.z, prevQ.w));
+    float pMin = min(min(prevQ.x, prevQ.y), min(prevQ.z, prevQ.w));
+    float cSpan = cMax - cMin;
+    float pSpan = pMax - pMin;
+    float mL = gs_NSMotionBuf[gy * 32 + max(gx - 1, 0)];
+    float mR = gs_NSMotionBuf[gy * 32 + min(gx + 1, 31)];
+    float mU = gs_NSMotionBuf[max(gy - 1, 0) * 32 + gx];
+    float mD = gs_NSMotionBuf[min(gy + 1, 15) * 32 + gx];
+    float nbrContrast = 0.5 * (abs(mR - mL) + abs(mD - mU));
+    float localContrast = max(max(cSpan, pSpan), nbrContrast);
+
+    // Gentle contrast normalization + post-saturate near-black gate (suppresses RT/PQ shadow boiling near black).
+    float dEff = max(dMidMean - 0.0035, 0.0);
+    float normSpd = (dEff * NEURAL_SHARPEN_MOTION_SENSITIVITY) / (0.045 + 0.55 * localContrast);
+    float cellPeak = max(cMax, pMax);
+    float darkGate = smoothstep(0.04, 0.14, cellPeak);
+    return saturate(normSpd * 5.0) * darkGate;
+}
+
+float NSMotionSpatialFilter(int gx, int gy)
+{
+    float rawCenter = gs_NSMotionBuf[gy * 32 + gx];
+    float sum = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        int ny = clamp(gy + dy, 0, 15);
+        float wy = (dy == 0) ? 2.0 : 1.0;
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int nx = clamp(gx + dx, 0, 31);
+            float wx = (dx == 0) ? 2.0 : 1.0;
+            sum += gs_NSMotionBuf[ny * 32 + nx] * (wx * wy);
+        }
+    }
+    float blurMot = sum * (1.0 / 16.0);
+    // Keep static HUD / viewmodels clean even beside panning regions while
+    // smoothly feathering moving regions and damping isolated 1-cell noise.
+    float localGate = saturate(rawCenter * 2.5 + 0.15);
+    return saturate(blurMot * 1.20 * localGate);
+}
+
+// Single 256-thread group computing a 32x16 coarse regional motion mask (64x32 quadrant sampling)
+// for HDR Neural Sharpening, executed in parallel on groupID.x == 1 alongside the APL solver group.
 void RunNeuralSharpenMotionGroup(uint lane)
 {
-    uint2 gtid = uint2(lane & 15u, lane >> 4u);
+    int idx0 = int(lane);
+    int idx1 = int(lane + 256u);
+    int gx0 = idx0 & 31;
+    int gy0 = idx0 >> 5;
+    int gx1 = idx1 & 31;
+    int gy1 = idx1 >> 5;
 
     if (lane == 0u)
     {
@@ -3403,7 +3345,6 @@ void RunNeuralSharpenMotionGroup(uint lane)
                 tex2Dstore(StorageNeuralMotionClock, int2(0, 0), 0);
                 tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
             }
         }
         else
@@ -3416,7 +3357,6 @@ void RunNeuralSharpenMotionGroup(uint lane)
                 tex2Dstore(StorageNeuralMotionClock, int2(1, 0), int(nowMs));
                 tex2Dstore(StorageNeuralMotionClock, int2(2, 0), 0);
                 tex2Dstore(StorageNeuralMotionState, int2(0, 0), 0.0);
-                tex2Dstore(StorageNeuralMotionState, int2(2, 0), 0.0);
                 tex2Dstore(StorageNeuralMotionState, int2(3, 0), 8.333333);
                 action = 2;
             }
@@ -3443,12 +3383,8 @@ void RunNeuralSharpenMotionGroup(uint lane)
                 else
                 {
                     tex2Dstore(StorageNeuralMotionClock, int2(2, 0), min(execs, 64));
-                    float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
-                    float target     = tex2Dfetch(StorageNeuralMotionState, int2(2, 0));
-                    float estStep    = clamp(tex2Dfetch(StorageNeuralMotionState, int2(3, 0)), 1.0, 50.0);
-                    float tauMs      = (target > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-                    float alpha      = 1.0 - exp(-estStep / tauMs);
-                    tex2Dstore(StorageNeuralMotionState, int2(0, 0), lerp(prevSmooth, target, alpha));
+                    stepMs = clamp(tex2Dfetch(StorageNeuralMotionState, int2(3, 0)), 1.0, 50.0);
+                    action = 1;
                 }
             }
         }
@@ -3460,138 +3396,314 @@ void RunNeuralSharpenMotionGroup(uint lane)
     }
     barrier();
 
-    float curr = 0.0;
-    float prev = 0.0;
-    if (gs_NSMotionAction != 0)
+    if (gs_NSMotionAction == 0)
+        return;
+
+    // FrameGen / sub-12ms intermediate frame: advance per-cell temporal smoothing smoothly toward stored targets.
+    if (gs_NSMotionAction == 1)
     {
-        float2 gridUV = float2(0.10, 0.10) + (float2(gtid) + 0.5) * (0.80 / 16.0);
-        float3 sampleRGB = tex2Dlod(ReShade::BackBuffer, float4(gridUV, 0.0, 0.0)).rgb;
-        if (gs_NSMotionMode == APL_MODE_PQ)
-            curr = GetLuma2020(saturate(sampleRGB));
-        else
-            curr = NeuralFastLinearToPQ(max(GetLuma709(sampleRGB), 0.0) * (max(SIGNAL_REFERENCE_NITS, 1.0) * 0.0001));
-        prev = tex2Dfetch(StorageNeuralMotionPrev, int2(gtid));
-        tex2Dstore(StorageNeuralMotionPrev, int2(gtid), curr);
+        float4 m0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0));
+        float4 m1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1));
+
+        float tau0 = (m0.g > m0.r) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float tau1 = (m1.g > m1.r) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+        float s0 = lerp(m0.r, m0.g, 1.0 - exp(-gs_NSMotionStepMs / tau0));
+        float s1 = lerp(m1.r, m1.g, 1.0 - exp(-gs_NSMotionStepMs / tau1));
+
+        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), float4(s0, m0.g, 0.0, 0.0));
+        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, m1.g, 0.0, 0.0));
+
+        gs_NSMotionRedA[lane] = max(s0, s1);
+        barrier();
+
+        if (lane < 16u)
+        {
+            uint baseIdx = lane * 16u;
+            float maxA = 0.0;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                maxA = max(maxA, gs_NSMotionRedA[baseIdx + k]);
+            gs_NSMotionColA[lane] = maxA;
+        }
+        barrier();
+
+        if (lane == 0u)
+        {
+            float peakS = 0.0;
+            [unroll]
+            for (uint k = 0u; k < 16u; ++k)
+                peakS = max(peakS, gs_NSMotionColA[k]);
+            tex2Dstore(StorageNeuralMotionState, int2(0, 0), peakS);
+        }
+        return;
     }
-    gs_NSMotionCurr[lane] = curr;
+
+    // Action 2 (init) or 3 (measure): capture 32x16 4-quadrant PQ luma snapshot (64x32 effective) and compute frame mean.
+    float4 curr0 = NSMotionSampleCellPQ4(gx0, gy0, gs_NSMotionMode);
+    float4 curr1 = NSMotionSampleCellPQ4(gx1, gy1, gs_NSMotionMode);
+    float4 prev0 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx0, gy0));
+    float4 prev1 = tex2Dfetch(StorageNeuralMotionPrev, int2(gx1, gy1));
+    tex2Dstore(StorageNeuralMotionPrev, int2(gx0, gy0), curr0);
+    tex2Dstore(StorageNeuralMotionPrev, int2(gx1, gy1), curr1);
+
+    float cellMean0 = 0.25 * (curr0.x + curr0.y + curr0.z + curr0.w);
+    float cellMean1 = 0.25 * (curr1.x + curr1.y + curr1.z + curr1.w);
+    gs_NSMotionBuf[idx0] = cellMean0;
+    gs_NSMotionBuf[idx1] = cellMean1;
+    gs_NSMotionRedA[lane] = cellMean0 + cellMean1;
     barrier();
 
     if (lane < 16u)
     {
+        uint baseIdx = lane * 16u;
         float s = 0.0;
-        if (gs_NSMotionAction != 0)
-        {
-            uint baseIdx = lane * 16u;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-                s += gs_NSMotionCurr[baseIdx + k];
-        }
-        gs_NSMotionColSum[lane] = s;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+            s += gs_NSMotionRedA[baseIdx + k];
+        gs_NSMotionColA[lane] = s;
     }
     barrier();
 
     if (lane == 0u)
     {
-        float meanCurr = 0.0;
-        if (gs_NSMotionAction != 0)
-        {
-            float total = 0.0;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-                total += gs_NSMotionColSum[k];
-            meanCurr = total * (1.0 / 256.0);
-            if (gs_NSMotionAction == 2)
-                tex2Dstore(StorageNeuralMotionState, int2(1, 0), meanCurr);
-        }
+        float total = 0.0;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+            total += gs_NSMotionColA[k];
+        float meanCurr = total * (1.0 / 512.0);
         gs_NSMotionCurrMean = meanCurr;
+        tex2Dstore(StorageNeuralMotionState, int2(1, 0), meanCurr);
     }
     barrier();
 
-    float diffVal = 0.0;
-    float moveVal = 0.0;
-    if (gs_NSMotionAction == 3)
+    if (gs_NSMotionAction == 2)
     {
-        float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
-        float rawDiff = abs(curr - prev);
-        float zmDiff  = abs((curr - gs_NSMotionCurrMean) - (prev - gs_NSMotionPrevMean));
-        float d = min(rawDiff, zmDiff) * rateScale;
-        diffVal = min(d, 0.25);
-        moveVal = (d > 0.008) ? 1.0 : 0.0;
+        tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), 0.0.xxxx);
+        tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), 0.0.xxxx);
+        return;
     }
-    gs_NSMotionDiff[lane] = diffVal;
-    gs_NSMotionMove[lane] = moveVal;
+
+    // Action 3: 4-quadrant trimmed-mean diff with local contrast normalization, 3x3 HUD-preserving spatial filter, and smoothing.
+    float rateScale = 16.666667 / clamp(gs_NSMotionDtMs, 12.0, 100.0);
+    float meanCurr = gs_NSMotionCurrMean;
+    float prevMean = gs_NSMotionPrevMean;
+    float raw0 = NSMotionComputeCellRaw(curr0, prev0, gx0, gy0, meanCurr, prevMean, rateScale);
+    float raw1 = NSMotionComputeCellRaw(curr1, prev1, gx1, gy1, meanCurr, prevMean, rateScale);
+    barrier();
+
+    gs_NSMotionBuf[idx0] = raw0;
+    gs_NSMotionBuf[idx1] = raw1;
+    barrier();
+
+    float t0 = NSMotionSpatialFilter(gx0, gy0);
+    float t1 = NSMotionSpatialFilter(gx1, gy1);
+
+    float p0 = tex2Dfetch(StorageNeuralMotionMask, int2(gx0, gy0)).r;
+    float p1 = tex2Dfetch(StorageNeuralMotionMask, int2(gx1, gy1)).r;
+    float tau0 = (t0 > p0) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+    float tau1 = (t1 > p1) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
+    float s0 = lerp(p0, t0, 1.0 - exp(-gs_NSMotionStepMs / tau0));
+    float s1 = lerp(p1, t1, 1.0 - exp(-gs_NSMotionStepMs / tau1));
+
+    tex2Dstore(StorageNeuralMotionMask, int2(gx0, gy0), float4(s0, t0, 0.0, 0.0));
+    tex2Dstore(StorageNeuralMotionMask, int2(gx1, gy1), float4(s1, t1, 0.0, 0.0));
+
+    gs_NSMotionRedA[lane] = max(s0, s1);
     barrier();
 
     if (lane < 16u)
     {
-        float sd = 0.0;
-        float sm = 0.0;
-        if (gs_NSMotionAction == 3)
-        {
-            uint baseIdx = lane * 16u;
-            [unroll]
-            for (uint k = 0u; k < 16u; ++k)
-            {
-                sd += gs_NSMotionDiff[baseIdx + k];
-                sm += gs_NSMotionMove[baseIdx + k];
-            }
-        }
-        gs_NSMotionColDiff[lane] = sd;
-        gs_NSMotionColMove[lane] = sm;
+        uint baseIdx = lane * 16u;
+        float maxA = 0.0;
+        [unroll]
+        for (uint k = 0u; k < 16u; ++k)
+            maxA = max(maxA, gs_NSMotionRedA[baseIdx + k]);
+        gs_NSMotionColA[lane] = maxA;
     }
     barrier();
 
-    if ((lane == 0u) && (gs_NSMotionAction == 3))
+    if (lane == 0u)
     {
-        float sumDiff = 0.0;
-        float sumMove = 0.0;
+        float peakS = 0.0;
         [unroll]
         for (uint k = 0u; k < 16u; ++k)
-        {
-            sumDiff += gs_NSMotionColDiff[k];
-            sumMove += gs_NSMotionColMove[k];
-        }
-
-        float meanDiff = sumDiff * (1.0 / 256.0);
-        float coverage = sumMove * (1.0 / 256.0);
-
-        float coverageGate = saturate((coverage - 0.25) * (1.0 / 0.35));
-        float magSignal    = saturate((meanDiff * NEURAL_SHARPEN_MOTION_SENSITIVITY - 0.006) * (1.0 / 0.030));
-        float panTarget    = (gs_NSMotionDtMs > 200.0) ? 0.0 : (coverageGate * magSignal);
-
-        float prevSmooth = tex2Dfetch(StorageNeuralMotionState, int2(0, 0));
-        float tauMs      = (panTarget > prevSmooth) ? 30.0 : NEURAL_SHARPEN_MOTION_DECAY_MS;
-        float alpha      = 1.0 - exp(-gs_NSMotionStepMs / tauMs);
-        float newSmooth  = lerp(prevSmooth, panTarget, alpha);
-
-        tex2Dstore(StorageNeuralMotionState, int2(0, 0), newSmooth);
-        tex2Dstore(StorageNeuralMotionState, int2(1, 0), gs_NSMotionCurrMean);
-        tex2Dstore(StorageNeuralMotionState, int2(2, 0), panTarget);
+            peakS = max(peakS, gs_NSMotionColA[k]);
+        tex2Dstore(StorageNeuralMotionState, int2(0, 0), peakS);
     }
 }
 #endif
 
 [shader("compute")]
-// Pass 3: group 0 reduces persistent row histograms, solves APL, and builds the PQ frame LUT;
-// group 1 runs neural sharpen camera-pan motion estimation in parallel on a second SM.
-void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
+// Pass 1 (Build + Motion, <= 8 UAVs):
+// - groupID.y < APL_FFH_ROLLING_ROW_SLOTS: decodes 32x32 tiles into pre-cleared rolling rows.
+// - groupID.y == APL_FFH_ROLLING_ROW_SLOTS, groupID.x == 0: runs neural sharpen regional motion estimation.
+void CS_BuildAPLFullFrameRowHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
+    uint localIndex = threadID.y * APL_FFH_THREADS_X + threadID.x;
+
 #if HDR_PIPELINE_COMPILED
-    if (groupID.x != 0u)
+    if (groupID.y >= uint(APL_FFH_ROLLING_ROW_SLOTS))
     {
-        RunNeuralSharpenMotionGroup(threadID.x);
+        if (groupID.x == 0u)
+            RunNeuralSharpenMotionGroup(localIndex);
         return;
     }
+#else
+    if (groupID.y >= uint(APL_FFH_ROLLING_ROW_SLOTS))
+        return;
 #endif
+
+    bool aplActive = NeedsAPLProcessing();
+    if (!aplActive)
+        return;
+
+    if (localIndex == 0u)
+    {
+        bool hasPrev = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_APL, 0)).b > 0.0;
+        if (APL_PeekMeasurementDue(hasPrev))
+        {
+            float storedPhase = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_INSTANT, 0)).b;
+            APL_SetupRollingPhase = APL_DecodeStoredRollingPhase(storedPhase);
+        }
+        else
+        {
+            APL_SetupRollingPhase = -1;
+        }
+    }
+    barrier();
+
+    int rollingPhase = APL_SetupRollingPhase;
+    if (rollingPhase < 0)
+        return;
+
+    int activeBins = APL_ActiveHistogramBins();
+    bool needsMaxHistogram = IsEOTFBoostActive() && (EnableColorPreservingBoostMode != 0);
+    bool trackExactMax = ShowOSD;
+
+    if ((ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (localIndex < 129u))
+    {
+        float pqCode = float(localIndex) * (1.0 / 128.0);
+        APL_FastPQNits[localIndex] = PQToLinearScalar(pqCode) * 10000.0;
+    }
+    if (localIndex < uint(activeBins))
+    {
+        APL_TilePackedCountLuma[localIndex] = 0;
+        APL_TileMaxNits[localIndex] = 0;
+    }
+    if (trackExactMax && localIndex == 0u)
+        APL_TileExactMaxLumaQ4 = 0;
+    barrier();
+
+    int physicalRow = APL_GetPhysicalRowFromDispatchSlot(int(groupID.y), rollingPhase);
+    bool decodeThisGroup = physicalRow < APL_FFH_TILE_COUNT_Y;
+
+    if (decodeThisGroup)
+    {
+        int2 pixelBase = int2(int(groupID.x) * APL_FFH_TILE_SIZE, physicalRow * APL_FFH_TILE_SIZE) + int2(threadID.xy) * 2;
+
+        int b0, p0, m0, l0, v0;
+        int b1, p1, m1, l1, v1;
+        int b2, p2, m2, l2, v2;
+        int b3, p3, m3, l3, v3;
+        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 0), needsMaxHistogram, b0, p0, m0, l0, v0);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 0), needsMaxHistogram, b1, p1, m1, l1, v1);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(0, 1), needsMaxHistogram, b2, p2, m2, l2, v2);
+        APL_DecodePackedFullFrameSample(pixelBase + int2(1, 1), needsMaxHistogram, b3, p3, m3, l3, v3);
+
+        if (trackExactMax)
+            atomicMax(APL_TileExactMaxLumaQ4, max(max(l0, l1), max(l2, l3)));
+
+        if (v1 != 0 && v0 != 0 && b1 == b0) { p0 += p1; m0 += m1; v1 = 0; }
+        if (v2 != 0 && v0 != 0 && b2 == b0) { p0 += p2; m0 += m2; v2 = 0; }
+        if (v2 != 0 && v1 != 0 && b2 == b1) { p1 += p2; m1 += m2; v2 = 0; }
+        if (v3 != 0 && v0 != 0 && b3 == b0) { p0 += p3; m0 += m3; v3 = 0; }
+        if (v3 != 0 && v1 != 0 && b3 == b1) { p1 += p3; m1 += m3; v3 = 0; }
+        if (v3 != 0 && v2 != 0 && b3 == b2) { p2 += p3; m2 += m3; v3 = 0; }
+
+        APL_AtomicAddMergedTileSample(b0, p0, m0, v0, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b1, p1, m1, v1, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b2, p2, m2, v2, needsMaxHistogram);
+        APL_AtomicAddMergedTileSample(b3, p3, m3, v3, needsMaxHistogram);
+    }
+    barrier();
+
+    if (trackExactMax && decodeThisGroup && localIndex == 0u)
+        atomicMax(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(physicalRow), APL_TileExactMaxLumaQ4);
+
+    if (decodeThisGroup && localIndex < uint(activeBins))
+    {
+        int packedValue = APL_TilePackedCountLuma[localIndex];
+        int count = packedValue >> APL_FFH_PACK_COUNT_SHIFT;
+        if (count > 0)
+        {
+            int offsetSum10 = packedValue & APL_FFH_PACK_OFFSET_MASK;
+            int2 rowCoord = APL_RowHistogramCoord(physicalRow, int(localIndex));
+            atomicAdd(StorageAPLRowHistCount, rowCoord, count);
+            atomicAdd(StorageAPLRowHistOffset10, rowCoord, offsetSum10);
+            if (needsMaxHistogram)
+                atomicAdd(StorageAPLRowHistMaxNits, rowCoord, APL_TileMaxNits[localIndex]);
+        }
+    }
+
+#if APL_FULLFRAME_ROLLING_PHASES > 0
+    if (decodeThisGroup && localIndex == 0u)
+    {
+        int tilePixelCount = APL_GetExpectedTilePixelCount(int(groupID.x), physicalRow);
+        if (tilePixelCount > 0)
+            atomicAdd(StorageAPLRowMeta, int2(0, physicalRow), tilePixelCount);
+        if (groupID.x == 0u)
+            tex2Dstore(StorageAPLRowMeta, int2(1, physicalRow), APL_GetRollingHistogramSignature(needsMaxHistogram));
+    }
+#endif
+}
+
+[shader("compute")]
+// Pass 2 (Solve + NextClear, <= 8 UAVs): reduces persistent row histograms, solves APL,
+// updates temporal smoothing / PQ frame LUT / MGActivation, and pre-clears next frame's phase rows.
+void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
+{
     bool aplActive = NeedsAPLProcessing();
     int localIndex = int(threadID.x);
     if (!aplActive)
     {
         if (localIndex == 0)
         {
-            tex2Dstore(StorageAPLInstant, int2(0, 0), 0.0.xxxx);
-            tex2Dstore(StorageAPL, int2(0, 0), 0.0.xxxx);
-            tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+            APL_SolvePrevInstant = tex2Dfetch(StorageFrameState, int2(APL_STATE_SLOT_INSTANT, 0));
+            APL_UpdateSmoothClock(false);
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_INSTANT, 0), 0.0.xxxx);
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), 0.0.xxxx);
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), float4(1.0, 0.0, 1.0, 0.0));
+#if HDR_PIPELINE_COMPILED && ADVANCED_CONTRAST_RECOVERY
+            tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_MG_ACTIVATION, 0), 0.0.xxxx);
+#endif
+        }
+        barrier();
+        // On deactivation transition, clear phase 0 rows and invalidate metadata so re-enabling starts clean.
+        if (APL_SolvePrevInstant.a > 0.0)
+        {
+            int clearBins = APL_FFH_MAX_BINS;
+            int totalEntries = APL_FFH_ROLLING_ROW_SLOTS * clearBins;
+            [loop]
+            for (int entry = localIndex; entry < totalEntries; entry += 256)
+            {
+                int rowSlot = int(uint(entry) / uint(clearBins));
+                int binIndex = entry - rowSlot * clearBins;
+                int rowIndex = APL_GetPhysicalRowFromDispatchSlot(rowSlot, 0);
+                if (rowIndex < APL_FFH_TILE_COUNT_Y)
+                {
+                    int2 coord = APL_RowHistogramCoord(rowIndex, binIndex);
+                    tex2Dstore(StorageAPLRowHistCount, coord, 0);
+                    tex2Dstore(StorageAPLRowHistOffset10, coord, 0);
+                    tex2Dstore(StorageAPLRowHistMaxNits, coord, 0);
+                    if (binIndex == 0)
+                        tex2Dstore(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex), 0);
+                }
+            }
+#if APL_FULLFRAME_ROLLING_PHASES > 0
+            [loop]
+            for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
+                tex2Dstore(StorageAPLRowMeta, int2(0, rowIndex), 0);
+#endif
         }
         if (IsShaderActiveForInputMode() && (ResolveEffectiveAPLInputMode() == APL_MODE_PQ) && (HDRSaturationPercent != 100))
         {
@@ -3611,8 +3723,32 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     bool colorHistogram = boostActive && (EnableColorPreservingBoostMode != 0);
     int activeBins = colorHistogram ? APL_FFH_MAX_BINS : APL_FFH_LUMA_BINS;
 
-    float4 prevData = tex2Dfetch(SamplerAPLPrev, int2(0, 0));
-    bool runHistogram = (prevData.g >= 0.0);
+    if (localIndex < 3)
+    {
+        float4 candidateParams = float4(1.0, 0.0, 1.0, 0.0);
+        if (boostActive)
+        {
+            float gMax = ComputeCandidateMaxLogGain();
+            candidateParams = ComputeBoostRolloffParamsFromSceneLogGain(gMax * (float(localIndex + 1) / 3.0));
+        }
+        APL_CandidateBoost[localIndex] = candidateParams;
+    }
+
+    if (localIndex == 0)
+    {
+        float4 prevAPL = tex2Dfetch(StorageFrameState, int2(APL_STATE_SLOT_APL, 0));
+        float4 prevInst = tex2Dfetch(StorageFrameState, int2(APL_STATE_SLOT_INSTANT, 0));
+        bool hasHistory = (prevAPL.b > 0.0);
+        APL_SolvePrevState = prevAPL;
+        APL_SolvePrevInstant = prevInst;
+        APL_SolveSmoothDtMs = APL_UpdateSmoothClock(hasHistory);
+        bool due = APL_MeasurementDue(hasHistory);
+        APL_SolveRunHist = due ? 1 : 0;
+        APL_SolveRollingPhase = APL_DecodeStoredRollingPhase(prevInst.b);
+    }
+    barrier();
+
+    bool runHistogram = (APL_SolveRunHist != 0);
 
     if (runHistogram)
     {
@@ -3621,9 +3757,8 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
         [loop]
         for (int rowIndex = localIndex; rowIndex < APL_FFH_TILE_COUNT_Y; rowIndex += 256)
         {
-            int rowMeta = tex2Dfetch(SamplerAPLRowMeta, int2(0, rowIndex));
-            int rowCount = rowMeta & APL_FFH_ROW_META_COUNT_MASK;
-            int rowSignature = rowMeta >> APL_FFH_ROW_META_COUNT_BITS;
+            int rowCount = tex2Dfetch(StorageAPLRowMeta, int2(0, rowIndex));
+            int rowSignature = tex2Dfetch(StorageAPLRowMeta, int2(1, rowIndex));
             APL_RowInclude[rowIndex] = ((rowCount == APL_GetExpectedRowPixelCount(rowIndex)) && (rowSignature == expectedSignature)) ? 1u : 0u;
         }
 #else
@@ -3642,8 +3777,7 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
     {
         if (!colorHistogram)
         {
-            // 64 active bins: stripe rows across 4 threads per bin and batch 4 rows per iteration
-            // with unconditional paired Count+Offset10 loads to overlap L2 latency without c > 0 stalls.
+            // 64 active bins: stripe rows across 4 threads per bin and batch 4 rows per iteration.
             int bin = localIndex & (APL_FFH_LUMA_BINS - 1);
             int stripe = localIndex >> 6;
             int binX = bin & 15;
@@ -3655,8 +3789,6 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                 int r1 = rowBase + 4;
                 int r2 = rowBase + 8;
                 int r3 = rowBase + 12;
-                // ReShade FX logical AND does not short-circuit. Clamp every
-                // shared-memory index, while rejecting out-of-range rows as before.
                 bool v0 = (r0 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r0, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
                 bool v1 = (r1 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r1, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
                 bool v2 = (r2 < APL_FFH_TILE_COUNT_Y) && (APL_RowInclude[min(r2, APL_FFH_TILE_COUNT_Y - 1)] != 0u);
@@ -3668,14 +3800,14 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                     int2 c1 = int2(binX, r1 * APL_FFH_BLOCK_H + binY);
                     int2 c2 = int2(binX, r2 * APL_FFH_BLOCK_H + binY);
                     int2 c3 = int2(binX, r3 * APL_FFH_BLOCK_H + binY);
-                    int n0 = tex2Dfetch(SamplerAPLRowHistCount, c0);
-                    int o0 = tex2Dfetch(SamplerAPLRowHistOffset10, c0);
-                    int n1 = tex2Dfetch(SamplerAPLRowHistCount, c1);
-                    int o1 = tex2Dfetch(SamplerAPLRowHistOffset10, c1);
-                    int n2 = tex2Dfetch(SamplerAPLRowHistCount, c2);
-                    int o2 = tex2Dfetch(SamplerAPLRowHistOffset10, c2);
-                    int n3 = tex2Dfetch(SamplerAPLRowHistCount, c3);
-                    int o3 = tex2Dfetch(SamplerAPLRowHistOffset10, c3);
+                    int n0 = tex2Dfetch(StorageAPLRowHistCount, c0);
+                    int o0 = tex2Dfetch(StorageAPLRowHistOffset10, c0);
+                    int n1 = tex2Dfetch(StorageAPLRowHistCount, c1);
+                    int o1 = tex2Dfetch(StorageAPLRowHistOffset10, c1);
+                    int n2 = tex2Dfetch(StorageAPLRowHistCount, c2);
+                    int o2 = tex2Dfetch(StorageAPLRowHistOffset10, c2);
+                    int n3 = tex2Dfetch(StorageAPLRowHistCount, c3);
+                    int o3 = tex2Dfetch(StorageAPLRowHistOffset10, c3);
                     pixelCountI += (n0 + n1) + (n2 + n3);
                     offsetSum10 += (float(o0) + float(o1)) + (float(o2) + float(o3));
                 }
@@ -3684,26 +3816,26 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                     if (v0)
                     {
                         int2 c0 = int2(binX, r0 * APL_FFH_BLOCK_H + binY);
-                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c0);
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c0));
+                        pixelCountI += tex2Dfetch(StorageAPLRowHistCount, c0);
+                        offsetSum10 += float(tex2Dfetch(StorageAPLRowHistOffset10, c0));
                     }
                     if (v1)
                     {
                         int2 c1 = int2(binX, r1 * APL_FFH_BLOCK_H + binY);
-                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c1);
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c1));
+                        pixelCountI += tex2Dfetch(StorageAPLRowHistCount, c1);
+                        offsetSum10 += float(tex2Dfetch(StorageAPLRowHistOffset10, c1));
                     }
                     if (v2)
                     {
                         int2 c2 = int2(binX, r2 * APL_FFH_BLOCK_H + binY);
-                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c2);
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c2));
+                        pixelCountI += tex2Dfetch(StorageAPLRowHistCount, c2);
+                        offsetSum10 += float(tex2Dfetch(StorageAPLRowHistOffset10, c2));
                     }
                     if (v3)
                     {
                         int2 c3 = int2(binX, r3 * APL_FFH_BLOCK_H + binY);
-                        pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, c3);
-                        offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, c3));
+                        pixelCountI += tex2Dfetch(StorageAPLRowHistCount, c3);
+                        offsetSum10 += float(tex2Dfetch(StorageAPLRowHistOffset10, c3));
                     }
                 }
             }
@@ -3721,9 +3853,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                 if (APL_RowInclude[rowIndex] != 0u)
                 {
                     int2 sourceCoord = int2(binX, rowIndex * APL_FFH_BLOCK_H + binY);
-                    pixelCountI += tex2Dfetch(SamplerAPLRowHistCount, sourceCoord);
-                    offsetSum10 += float(tex2Dfetch(SamplerAPLRowHistOffset10, sourceCoord));
-                    maxSumNits += float(tex2Dfetch(SamplerAPLRowHistMaxNits, sourceCoord));
+                    pixelCountI += tex2Dfetch(StorageAPLRowHistCount, sourceCoord);
+                    offsetSum10 += float(tex2Dfetch(StorageAPLRowHistOffset10, sourceCoord));
+                    maxSumNits += float(tex2Dfetch(StorageAPLRowHistMaxNits, sourceCoord));
                 }
             }
         }
@@ -3759,9 +3891,9 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                 float maxChannelNits = 0.0;
                 if (colorHistogram)
                     maxChannelNits = max((maxSumNits / pixelCount) * 2.0, sceneNits);
-                candidateMetrics.x = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(1));
-                candidateMetrics.y = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(2));
-                candidateMetrics.z = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, LoadCandidateBoostParams(3));
+                candidateMetrics.x = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, APL_CandidateBoost[0]);
+                candidateMetrics.y = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, APL_CandidateBoost[1]);
+                candidateMetrics.z = ComputePostBoostMetricForSample(sceneNits, maxChannelNits, APL_CandidateBoost[2]);
             }
 
             weighted = float4(rawMetric, candidateMetrics) * pixelCount;
@@ -3783,18 +3915,19 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
 
     if (localIndex == 0)
     {
-        float frameGain = 1.0;
+        float4 prevData = APL_SolvePrevState;
+        float4 finalBoostParams = float4(1.0, 0.0, 1.0, 0.0);
 
         if (!runHistogram)
         {
             if (boostActive)
             {
-                frameGain = UpdateSmoothedLogGain(prevData.r, prevData.a, prevData.b > 0.0);
+                finalBoostParams = UpdateSmoothedLogGain(prevData.r, prevData.a, prevData.b > 0.0, APL_SolveSmoothDtMs);
             }
             else
             {
-                tex2Dstore(StorageAPL, int2(0, 0), float4(prevData.r, prevData.r, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(prevData.r, prevData.r, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalBoostParams);
             }
         }
         else
@@ -3816,18 +3949,17 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
                     for (int rowIndex = 0; rowIndex < APL_FFH_TILE_COUNT_Y; ++rowIndex)
                     {
                         if (APL_RowInclude[rowIndex] != 0u)
-                            exactMaxLumaQ4 = max(exactMaxLumaQ4, tex2Dfetch(SamplerAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex)));
+                            exactMaxLumaQ4 = max(exactMaxLumaQ4, tex2Dfetch(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex)));
                     }
                     exactRollingMaxNits = float(exactMaxLumaQ4) * 0.25;
                 }
             }
 
-            int currentRollingPhase = APL_DecodeStoredRollingPhase(prevData.g);
-            int nextRollingPhase = APL_GetNextRollingPhase(currentRollingPhase);
+            int nextRollingPhase = APL_GetNextRollingPhase(APL_SolveRollingPhase);
 
             tex2Dstore(
-                StorageAPLInstant,
-                int2(0, 0),
+                StorageFrameState,
+                int2(APL_STATE_SLOT_INSTANT, 0),
                 float4(rawAPL, exactRollingMaxNits, float(nextRollingPhase), (totalPixelCount > 0.0) ? 1.0 : 0.0)
             );
 
@@ -3835,18 +3967,50 @@ void CS_EvaluateSolveAndSmoothAPLFullFrameHistogram(uint3 groupID : SV_GroupID, 
             {
                 float gMax = ComputeCandidateMaxLogGain();
                 float currentDisplayAPL = SolveClosedLoopDisplayAPLFromResponseNodes(rawAPL, responseNodes, gMax);
-                frameGain = UpdateSmoothedLogGain(currentDisplayAPL, prevData.a, prevData.b > 0.0);
+                finalBoostParams = UpdateSmoothedLogGain(currentDisplayAPL, prevData.a, prevData.b > 0.0, APL_SolveSmoothDtMs);
             }
             else
             {
-                tex2Dstore(StorageAPL, int2(0, 0), float4(rawAPL, rawAPL, 1.0, 0.0));
-                tex2Dstore(StorageBoostParams, int2(0, 0), float4(1.0, 0.0, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_APL, 0), float4(rawAPL, rawAPL, 1.0, 0.0));
+                tex2Dstore(StorageFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0), finalBoostParams);
             }
         }
 
-        APL_FrameLutGain = frameGain;
+#if HDR_PIPELINE_COMPILED && ADVANCED_CONTRAST_RECOVERY
+        MGResolveActivation(finalBoostParams);
+#endif
+        APL_FrameLutGain = finalBoostParams.r;
     }
     barrier();
+
+    // Pre-clear next frame's rolling phase rows after all histogram reads complete.
+    if (runHistogram)
+    {
+        int nextPhase = APL_GetNextRollingPhase(APL_SolveRollingPhase);
+        int clearBins = APL_FFH_MAX_BINS;
+        int totalEntries = APL_FFH_ROLLING_ROW_SLOTS * clearBins;
+        [loop]
+        for (int entry = localIndex; entry < totalEntries; entry += 256)
+        {
+            int rowSlot = int(uint(entry) / uint(clearBins));
+            int binIndex = entry - rowSlot * clearBins;
+            int rowIndex = APL_GetPhysicalRowFromDispatchSlot(rowSlot, nextPhase);
+            if (rowIndex < APL_FFH_TILE_COUNT_Y)
+            {
+                int2 coord = APL_RowHistogramCoord(rowIndex, binIndex);
+                tex2Dstore(StorageAPLRowHistCount, coord, 0);
+                tex2Dstore(StorageAPLRowHistOffset10, coord, 0);
+                tex2Dstore(StorageAPLRowHistMaxNits, coord, 0);
+                if (binIndex == 0)
+                {
+                    tex2Dstore(StorageAPLRowHistCount, APL_RowExactMaxLumaCoord(rowIndex), 0);
+#if APL_FULLFRAME_ROLLING_PHASES > 0
+                    tex2Dstore(StorageAPLRowMeta, int2(0, rowIndex), 0);
+#endif
+                }
+            }
+        }
+    }
 
     if (ResolveEffectiveAPLInputMode() == APL_MODE_PQ)
     {
@@ -4054,12 +4218,38 @@ float3 DrawStatsOverlay(float2 texcoord, float3 sceneColor, float rawInputAPL, f
     return sceneColor * (1.0 - overlay.a) + overlay.rgb;
 }
 
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
+float3 DrawMotionMaskOverlay(float3 sceneColor, float localMot, int inputMode)
+{
+    float m = saturate(localMot);
+    if (m <= 0.008)
+        return sceneColor;
+
+    // 4-stop heatmap: cyan (low) -> green (mid) -> yellow -> red (max boost).
+    float3 c0 = float3(0.00, 0.72, 1.00);
+    float3 c1 = float3(0.15, 1.00, 0.25);
+    float3 c2 = float3(1.00, 0.90, 0.10);
+    float3 c3 = float3(1.00, 0.18, 0.08);
+
+    float3 heat = (m < 0.333) ? lerp(c0, c1, m * 3.0)
+                : ((m < 0.667) ? lerp(c1, c2, (m - 0.333) * 3.0)
+                : lerp(c2, c3, (m - 0.667) * 3.0));
+
+    float overlayLevel = (inputMode == APL_MODE_PQ)
+        ? (OSDBrightness * 0.95)
+        : (OSDBrightness * 2.5);
+    float alpha = saturate(m * 1.35) * 0.55;
+    return lerp(sceneColor, heat * overlayLevel, alpha);
+}
+#endif
+
 
 // ============================================================================
-// 9. HIGHLIGHT DETAIL RECOVERY PASSES (PASS 5)
+// 9. BASIC CONTRAST RECOVERY
 // ============================================================================
 
-// Pass 5: half-resolution fused PQ extract + separable groupshared bilateral filter for highlight detail recovery.
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
+// Half-resolution PQ extraction and separable groupshared bilateral filtering.
 #define APL_HL_HALO 24
 
 float ComputeHighlightDetailSourceKneePQ(float4 boostParams)
@@ -4086,10 +4276,10 @@ groupshared float HL_SourceKneePQ_H;
 [shader("compute")]
 void CS_HL_ExtractAndBilateralH(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == 0 || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || !X36_STANDARD_CONTRAST_ACTIVE || BoostRollOff <= 0.0)
         return;
 
-    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    float4 boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
 
@@ -4173,10 +4363,10 @@ groupshared float HL_SourceKneePQ_V;
 [shader("compute")]
 void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID)
 {
-    if (!IsEOTFBoostActive() || EnableHighlightDetailRecovery == 0 || HIGHLIGHT_DETAIL_RECOVERY <= 1e-4 || BoostRollOff <= 0.0)
+    if (!IsEOTFBoostActive() || !X36_STANDARD_CONTRAST_ACTIVE || HIGHLIGHT_DETAIL_RECOVERY_FAST <= 1e-4 || BoostRollOff <= 0.0)
         return;
 
-    float4 boostParams = tex2Dfetch(SamplerBoostParams, int2(0, 0));
+    float4 boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
     if (!IsHighlightDetailActive(boostParams))
         return;
 
@@ -4273,11 +4463,10 @@ void CS_HL_BilateralV(uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThrea
         }
     }
 }
-
-
+#endif
 
 // ============================================================================
-// 10. MAIN OUTPUT PASS, OPTIONAL GRAPH PASSES & TECHNIQUE
+// 10. HDR NEURAL SHARPENING, MAIN OUTPUT, GRAPHS, ADVANCED RECOVERY & TECHNIQUE
 // ============================================================================
 
 #if HDR_PIPELINE_COMPILED
@@ -4497,10 +4686,10 @@ void VS_MainPass(
 
     if (boostActive)
     {
-        aplData = tex2Dlod(SamplerAPL, float4(0.5, 0.5, 0.0, 0.0));
+        aplData = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_APL, 0));
         if (aplData.a > 1e-6)
         {
-            boostParams = tex2Dlod(SamplerBoostParams, float4(0.5, 0.5, 0.0, 0.0));
+            boostParams = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_BOOST_PARAMS, 0));
             if (boostParams.g > 0.0)
             {
                 float kneePQ = saturate(saturate(boostParams.b) * boostParams.g + PQ_BLACK);
@@ -4533,8 +4722,11 @@ void VS_MainPass(
 #if PQHDRLUT_ENABLE
         needsMainPass = needsMainPass || EnablePQHDRLUT;
 #endif
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
         needsMainPass = needsMainPass || ShowAPLGraph;
+#if HDR_PIPELINE_COMPILED
+        needsMainPass = needsMainPass || ShowMotionMask;
+#endif
 #endif
     }
 
@@ -4559,7 +4751,7 @@ void VS_MainPass(
     position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-// Pass 6: apply optional HDR neural sharpening, boost, highlight detail recovery, and saturation, calibrate, then draw OSD/graph.
+// Apply optional HDR neural sharpening, boost, contrast recovery, saturation and calibration; draw overlays.
 float4 PS_MainPass(
     float4 vpos : SV_Position,
     float2 texcoord : TEXCOORD0,
@@ -4573,6 +4765,9 @@ float4 PS_MainPass(
     bool shaderActive = (inputMode < APL_MODE_SDR);
     bool boostActive = EnableEOTFBoost && shaderActive;
     float sharpenDeltaPQ = 0.0;
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
+    float localMotionMask = 0.0;
+#endif
     float3 finalColor = color;
 
     if (shaderActive)
@@ -4580,7 +4775,21 @@ float4 PS_MainPass(
 #if HDR_PIPELINE_COMPILED
         [branch]
         if (sharpenIntensity > 0.0001)
-            color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, sharpenIntensity, sharpenDeltaPQ);
+        {
+            float pixelSharpen = sharpenIntensity;
+            [branch]
+            if (NeuralSharpenMotionBoost > 0.0001)
+            {
+                float localMot = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
+#if APL_DEBUG_GRAPHS
+                localMotionMask = localMot;
+#endif
+                pixelSharpen = NeuralSharpenIntensity + NeuralSharpenMotionBoost * localMot;
+            }
+            [branch]
+            if (pixelSharpen > 0.0001)
+                color = ApplyNeuralSharpenHDRFast(color, texcoord, inputMode, pixelSharpen, sharpenDeltaPQ);
+        }
 #endif
 
         if (boostActive && mainMeta.y > 1e-6)
@@ -4599,6 +4808,16 @@ float4 PS_MainPass(
 #endif
     }
 
+#if HDR_PIPELINE_COMPILED && APL_DEBUG_GRAPHS
+    if (ShowMotionMask && shaderActive)
+    {
+        float dbgMot = localMotionMask;
+        if ((sharpenIntensity <= 0.0001) && EnableNeuralSharpen && (NeuralSharpenMotionBoost > 0.0001))
+            dbgMot = saturate(tex2Dlod(SamplerNeuralMotionMask, float4(texcoord, 0.0, 0.0)).r);
+        finalColor = DrawMotionMaskOverlay(finalColor, dbgMot, inputMode);
+    }
+#endif
+
     if (ShowOSD)
     {
         float rawInputAPL = 0.0;
@@ -4606,7 +4825,7 @@ float4 PS_MainPass(
         float currentMaxSceneNits = 0.0;
         if (shaderActive)
         {
-            float4 instantData = tex2Dlod(SamplerAPLInstant, float4(0.5, 0.5, 0.0, 0.0));
+            float4 instantData = tex2Dfetch(SamplerFrameState, int2(APL_STATE_SLOT_INSTANT, 0));
             rawInputAPL = saturate(instantData.r);
             outputAPL = boostActive ? saturate(mainMeta.x) : rawInputAPL;
             currentMaxSceneNits = max(instantData.g, 0.0);
@@ -4621,9 +4840,7 @@ float4 PS_MainPass(
         );
     }
 
-#if ENABLE_APL_GRAPH
-
-
+#if APL_DEBUG_GRAPHS
     if (shaderActive && ShowAPLGraph)
         finalColor = DrawAPLGraphOverlay(texcoord, finalColor);
 #endif
@@ -4631,7 +4848,7 @@ float4 PS_MainPass(
     return float4(finalColor, 1.0);
 }
 
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
 // Solve one fixed operating point for the standard APL graph.
@@ -4927,41 +5144,754 @@ float4 PS_SDR_OSD(float4 vpos : SV_Position, float2 texcoord : TEXCOORD0) : SV_T
 }
 #endif
 
+#if HDR_PIPELINE_COMPILED && ADVANCED_CONTRAST_RECOVERY
+// Global temporal ADMM with compact multigrid linear step.
+bool GradEnabled()
+{
+    return IsEOTFBoostActive() && X36_ADVANCED_CONTRAST_ACTIVE && BoostRollOff>0.0;
+}
+// Temporal ADMM at 3/8 resolution, with two multigrid V-cycles per execution.
+// Source-luminance confidence gates the primal and dual warm start.
+static const int2 MGSizeF=int2(GRAD_COARSE_WIDTH,GRAD_COARSE_HEIGHT);
+static const int2 MGSizeQ=int2(MG_QW,MG_QH);
+static const int2 MGSizeB=int2(MG_BW,MG_BH);
+static const int2 MGSizeC=int2(MG_CW,MG_CH);
+static const float MGWt=0.90;
+static const float MGRho=2.6;
+static const float MGBoxRho=0.208;
+static const float MGMass=0.08+MGBoxRho;
+static const float MGAlpha=1.40;
+static const float MGTempWP=0.65;
+static const float MGTempWD=0.25;
+static const float MGEdgeInv=MGRho/(MGRho+MGWt);
+static const float MGKQ=MGRho*0.25;
+static const float MGKB=MGRho*0.0625;
+static const float MGKC=MGRho*0.015625;
+
+int2 MGClamp(int2 p,int2 dims)
+{
+    return clamp(p,int2(0,0),dims-1);
+}
+bool MGInside(int2 p,int2 dims)
+{
+    return all(p>=int2(0,0)) && all(p<dims);
+}
+float MGDegree(int2 p,int2 dims)
+{
+    return (p.x>0?1.0:0.0)+(p.x<dims.x-1?1.0:0.0)
+         +(p.y>0?1.0:0.0)+(p.y<dims.y-1?1.0:0.0);
+}
+float MGDiag(int2 p,int2 dims,float k)
+{
+    return MGMass+k*MGDegree(p,dims);
+}
+
+// Phase-aligned bilinear source sampling and luminance bounds.
+float4 MGExtractSample(int2 p,float4 bp,bool isPQ,float knee,float rangePQ,float invRange,float invSpan,float comp,float power,float kneePQ,float peakPQ)
+{
+    p=MGClamp(p,MGSizeF);
+    float2 uv=(float2(p)+0.5)/float2(MGSizeF);
+    float3 color=tex2Dlod(SamplerBackBufferLinear,float4(uv,0.0,0.0)).rgb;
+    float y=isPQ
+        ? max(GetLuma2020(PQFrameLUT_ToNits(saturate(color))),0.0)
+        : max(GetLuma709(color)*SIGNAL_REFERENCE_NITS,0.0);
+    float source=NitsToPQ(y);
+    float boosted=NitsToPQ(y*max(bp.r,0.0));
+    float baseline=boosted,lo=boosted,hi=boosted;
+    if(bp.r>1.000001 && rangePQ>0.0 && boosted>kneePQ)
+    {
+        float u=saturate(((boosted-PQ_BLACK)*invRange-knee)*invSpan);
+        float rolled=saturate((knee+comp*(1.0-pow(max(1.0-u,0.0),power)))*rangePQ+PQ_BLACK);
+        baseline=max(rolled,source);
+        if(rolled>source)
+        {
+            lo=min(max(source,kneePQ),baseline);
+            hi=max(max(source,peakPQ),baseline);
+        }
+        else
+        {
+            lo=baseline;
+            hi=baseline;
+        }
+    }
+    return float4(source,baseline,lo,hi);
+}
+
+// Pass 0 (Temporal Warm-Start): Phase-Aligned Bilinear Extract + Confidence-Gated Warm-Start from prev StateC/EdgeA
+// + PreSmooth/Restrict for Solve 1. Writes Box/StateB/EdgeB/QR (100% disjoint from StateC/EdgeA).
+groupshared float4 MGInitD[400];
+groupshared float MGInitWt[400];
+groupshared float MGInitDCur[400];
+groupshared float2 MGInitVQ[324];
+groupshared float MGInitDX[361];
+groupshared float MGInitDY[361];
+groupshared uint MGTileHasComp;
+groupshared uint MGTilePrevValid[9];
+
+[shader("compute")]
+void CS_MGInitPre1(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    float4 act=tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0));
+    if(act.r<=0.5) return;
+    float4 bp=tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_BOOST_PARAMS,0));
+    bool historyValid=act.g>0.5;
+    bool isPQ=(ResolveEffectiveAPLInputMode()==APL_MODE_PQ);
+    float knee=saturate(bp.b);
+    float rangePQ=bp.g;
+    float invRange=1.0/max(rangePQ,1e-6);
+    float span=max(1.0-knee,1e-6);
+    float invSpan=1.0/span;
+    float comp=max(bp.a,1e-6);
+    float power=max(span/comp,1.0);
+    float kneePQ=knee*rangePQ+PQ_BLACK;
+    float peakPQ=saturate((knee+comp)*rangePQ+PQ_BLACK);
+
+    int2 base=int2(gid.xy)*16;
+    uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGTileHasComp=0u;
+    barrier();
+
+    bool localComp=false;
+    for(uint k=lane;k<400;k+=256)
+    {
+        int dx=int(k%20)-2,dy=int(k/20)-2;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        float4 d00=MGExtractSample(p,bp,isPQ,knee,rangePQ,invRange,invSpan,comp,power,kneePQ,peakPQ);
+        MGInitD[k]=d00;
+        if(d00.a>d00.b+1e-6) localComp=true;
+    }
+    if(localComp) atomicOr(MGTileHasComp,1u);
+    barrier();
+
+    if(MGTileHasComp==0u)
+    {
+        if(lane==0u) tex2Dstore(StorageMGTileActive,int2(gid.xy),0.0);
+        int2 rawP=base+int2(tid.xy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i20=(int(tid.y)+2)*20+(int(tid.x)+2);
+            float4 d00=MGInitD[i20];
+            float d0=d00.g-d00.r;
+            float dL=(rawP.x>0)?(MGInitD[i20-1].g-MGInitD[i20-1].r):d0;
+            float dR=(rawP.x<MGSizeF.x-1)?(MGInitD[i20+1].g-MGInitD[i20+1].r):d0;
+            float dU=(rawP.y>0)?(MGInitD[i20-20].g-MGInitD[i20-20].r):d0;
+            float dD=(rawP.y<MGSizeF.y-1)?(MGInitD[i20+20].g-MGInitD[i20+20].r):d0;
+            float rhs0=MGMass*d0+MGRho*(4.0*d0-dL-dR-dU-dD);
+            tex2Dstore(StorageMGBox,rawP,float4(d00.r-0.625,d0,d0,d0));
+            tex2Dstore(StorageMGEdgeB,rawP,float4(dR-d0,dD-d0,0.0,0.0));
+            tex2Dstore(StorageMGStateB,rawP,float4(rhs0,d0,0.0,d0));
+        }
+        if((tid.x&1u)==0u && (tid.y&1u)==0u)
+        {
+            int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+            if(MGInside(q,MGSizeQ)) tex2Dstore(StorageMGQR,q,0.0);
+        }
+        return;
+    }
+
+    if(lane==0u) tex2Dstore(StorageMGTileActive,int2(gid.xy),1.0);
+    if(lane<9u)
+    {
+        int ox=int(lane%3u)-1,oy=int(lane/3u)-1;
+        int2 nt=clamp(int2(gid.xy)+int2(ox,oy),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        int prevStamp=tex2Dfetch(SamplerMGTileStamp,nt).r;
+        MGTilePrevValid[lane]=(historyValid && MGFrameCount>0u && prevStamp==int(MGFrameCount))?1u:0u;
+    }
+    barrier();
+
+    for(uint k=lane;k<400;k+=256)
+    {
+        int dx=int(k%20)-2,dy=int(k/20)-2;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        int2 dt=(p>>4)-int2(gid.xy);
+        bool pHist=(MGTilePrevValid[(dt.y+1)*3+(dt.x+1)]!=0u);
+        float4 d00=MGInitD[k];
+        float4 stPrev=pHist?tex2Dfetch(SamplerMGStateC,p):0.0.xxxx;
+        float sCurrP1=d00.r+1.0;
+        float dsT=abs(sCurrP1-stPrev.a);
+        float gate=(pHist && stPrev.a>0.5)?exp(-dsT*dsT*10000.0):0.0;
+        MGInitWt[k]=gate;
+        float wP=MGTempWP*gate;
+        float wD=MGTempWD*gate;
+        float d0=d00.g-d00.r;
+        float loD=d00.b-d00.r,hiD=d00.a-d00.r;
+        float dCur=clamp(lerp(d0,stPrev.r,wP),loD,hiD);
+        float vCur=clamp(lerp(d0,stPrev.g,wP),loD,hiD);
+        float qCur=stPrev.b*wD;
+        MGInitDCur[k]=dCur;
+        if(dx>=-1 && dx<17 && dy>=-1 && dy<17)
+            MGInitVQ[(dy+1)*18+(dx+1)]=float2(vCur,qCur);
+    }
+    barrier();
+    for(uint k=lane;k<361;k+=256)
+    {
+        int dx=int(k%19)-2,dy=int(k/19)-2;
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i20=(dy+2)*20+(dx+2);
+            float4 d00=MGInitD[i20];
+            float d0=d00.g-d00.r;
+            float dCur=MGInitDCur[i20];
+            float wt0=MGInitWt[i20];
+            float4 edPrev=tex2Dfetch(SamplerMGEdgeA,rawP);
+            float zx=0.0,ux=0.0,zy=0.0,uy=0.0;
+            if(rawP.x<MGSizeF.x-1)
+            {
+                float4 d10=MGInitD[i20+1];
+                float2 delX=d10.rg-d00.rg;
+                float mnX=min(min(delX.x,delX.y),0.0)-delX.x;
+                float mxX=max(max(delX.x,delX.y),0.0)-delX.x;
+                float z0x=MGInitDCur[i20+1]-dCur;
+                float zxf=clamp(z0x*MGEdgeInv,mnX,mxX);
+                float uxf=z0x-zxf;
+                float gx=min(wt0,MGInitWt[i20+1]);
+                zx=clamp(lerp(zxf,edPrev.r,MGTempWP*gx),mnX,mxX);
+                ux=lerp(uxf,edPrev.b,MGTempWD*gx);
+            }
+            if(rawP.y<MGSizeF.y-1)
+            {
+                float4 d01=MGInitD[i20+20];
+                float2 delY=d01.rg-d00.rg;
+                float mnY=min(min(delY.x,delY.y),0.0)-delY.x;
+                float mxY=max(max(delY.x,delY.y),0.0)-delY.x;
+                float z0y=MGInitDCur[i20+20]-dCur;
+                float zyf=clamp(z0y*MGEdgeInv,mnY,mxY);
+                float uyf=z0y-zyf;
+                float gy=min(wt0,MGInitWt[i20+20]);
+                zy=clamp(lerp(zyf,edPrev.g,MGTempWP*gy),mnY,mxY);
+                uy=lerp(uyf,edPrev.a,MGTempWD*gy);
+            }
+            MGInitDX[k]=zx-ux;
+            MGInitDY[k]=zy-uy;
+            if(dx>=0 && dx<16 && dy>=0 && dy<16)
+            {
+                tex2Dstore(StorageMGBox,rawP,float4(d00.r-0.625,d0,d00.b-d00.r,d00.a-d00.r));
+                tex2Dstore(StorageMGEdgeB,rawP,float4(zx,zy,ux,uy));
+            }
+        }
+    }
+    barrier();
+    for(uint k=lane;k<324;k+=256)
+    {
+        int dx=int(k%18)-1,dy=int(k/18)-1;
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i19=(dy+2)*19+(dx+2);
+            int i20=(dy+2)*20+(dx+2);
+            float d0=MGInitD[i20].g-MGInitD[i20].r;
+            float2 vq=MGInitVQ[k];
+            float adj=-MGInitDX[i19]-MGInitDY[i19];
+            if(rawP.x>0) adj+=MGInitDX[i19-1];
+            if(rawP.y>0) adj+=MGInitDY[i19-19];
+            float rhs=0.08*d0+MGBoxRho*(vq.x-vq.y)+MGRho*adj;
+            float dC=MGInitDCur[i20];
+            float dL=(rawP.x>0)?MGInitDCur[i20-1]:dC;
+            float dR=(rawP.x<MGSizeF.x-1)?MGInitDCur[i20+1]:dC;
+            float dU=(rawP.y>0)?MGInitDCur[i20-20]:dC;
+            float dD=(rawP.y<MGSizeF.y-1)?MGInitDCur[i20+20]:dC;
+            float x1=dC+0.8*(rhs-MGMass*dC-MGRho*(4.0*dC-dL-dR-dU-dD))/MGDiag(rawP,MGSizeF,MGRho);
+            MGInitVQ[k]=float2(x1,rhs);
+            if(dx>=0 && dx<16 && dy>=0 && dy<16)
+                tex2Dstore(StorageMGStateB,rawP,float4(rhs,vq.x,vq.y,x1));
+        }
+    }
+    barrier();
+    int2 rawP=base+int2(tid.xy);
+    if(MGInside(rawP,MGSizeF))
+    {
+        int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
+        float x1=MGInitVQ[idx].x;
+        float xL=(rawP.x>0)?MGInitVQ[idx-1].x:x1;
+        float xR=(rawP.x<MGSizeF.x-1)?MGInitVQ[idx+1].x:x1;
+        float xU=(rawP.y>0)?MGInitVQ[idx-18].x:x1;
+        float xD=(rawP.y<MGSizeF.y-1)?MGInitVQ[idx+18].x:x1;
+        MGInitWt[lane]=MGInitVQ[idx].y-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
+    }
+    barrier();
+    if((tid.x&1u)==0u && (tid.y&1u)==0u)
+    {
+        int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+        if(MGInside(q,MGSizeQ))
+        {
+            int tx0=int(tid.x),ty0=int(tid.y);
+            int tx1=(base.x+tx0+1<MGSizeF.x)?(tx0+1):tx0;
+            int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
+            float qr=0.25*(MGInitWt[ty0*16+tx0]+MGInitWt[ty0*16+tx1]
+                          +MGInitWt[ty1*16+tx0]+MGInitWt[ty1*16+tx1]);
+            tex2Dstore(StorageMGQR,q,qr);
+        }
+    }
+}
+
+// Three-level coarse multigrid V-cycle with a four-cell halo
+// (24x24 Q / 12x12 B / 6x6 C = 6.2 KB shared memory, 3 bottom smooths on C).
+groupshared float MGQR_S[576];
+groupshared float MGQX_S[576];
+groupshared float MGBR_S[144];
+groupshared float MGBX_S[144];
+groupshared float MGCR_S[36];
+groupshared float MGCX_S[36];
+groupshared float MGCY_S[36];
+
+int MGIndex(int2 p,int2 origin,int2 dims,int side)
+{
+    int2 q=clamp(MGClamp(p,dims)-origin,int2(0,0),int2(side-1,side-1));
+    return q.y*side+q.x;
+}
+float MGQVal_V3(int2 p,int2 origin) { return MGQX_S[MGIndex(p,origin,MGSizeQ,24)]; }
+float MGBVal_V3(int2 p,int2 origin) { return MGBX_S[MGIndex(p,origin,MGSizeB,12)]; }
+float MGCValX_V3(int2 p,int2 origin) { return MGCX_S[MGIndex(p,origin,MGSizeC,6)]; }
+float MGCValY_V3(int2 p,int2 origin) { return MGCY_S[MGIndex(p,origin,MGSizeC,6)]; }
+float MGQRes_V3(int2 p,int2 origin)
+{
+    p=MGClamp(p,MGSizeQ);
+    int i=MGIndex(p,origin,MGSizeQ,24);float x=MGQX_S[i];
+    float sum=MGQVal_V3(p-int2(1,0),origin)+MGQVal_V3(p+int2(1,0),origin)
+             +MGQVal_V3(p-int2(0,1),origin)+MGQVal_V3(p+int2(0,1),origin);
+    return MGQR_S[i]-MGMass*x-MGKQ*(4.0*x-sum);
+}
+float MGBRes_V3(int2 p,int2 origin)
+{
+    p=MGClamp(p,MGSizeB);
+    int i=MGIndex(p,origin,MGSizeB,12);float x=MGBX_S[i];
+    float sum=MGBVal_V3(p-int2(1,0),origin)+MGBVal_V3(p+int2(1,0),origin)
+             +MGBVal_V3(p-int2(0,1),origin)+MGBVal_V3(p+int2(0,1),origin);
+    return MGBR_S[i]-MGMass*x-MGKB*(4.0*x-sum);
+}
+float MGCResX_V3(int2 p,int2 origin)
+{
+    p=MGClamp(p,MGSizeC);
+    int i=MGIndex(p,origin,MGSizeC,6);float x=MGCX_S[i];
+    float sum=MGCValX_V3(p-int2(1,0),origin)+MGCValX_V3(p+int2(1,0),origin)
+             +MGCValX_V3(p-int2(0,1),origin)+MGCValX_V3(p+int2(0,1),origin);
+    return MGCR_S[i]-MGMass*x-MGKC*(4.0*x-sum);
+}
+float MGCResY_V3(int2 p,int2 origin)
+{
+    p=MGClamp(p,MGSizeC);
+    int i=MGIndex(p,origin,MGSizeC,6);float x=MGCY_S[i];
+    float sum=MGCValY_V3(p-int2(1,0),origin)+MGCValY_V3(p+int2(1,0),origin)
+             +MGCValY_V3(p-int2(0,1),origin)+MGCValY_V3(p+int2(0,1),origin);
+    return MGCR_S[i]-MGMass*x-MGKC*(4.0*x-sum);
+}
+float MGProlongC_V3(int2 p,int2 origin)
+{
+    float2 t=(float2(p)+0.5)*0.5-0.5;
+    int2 a=int2(floor(t));float2 f=frac(t);
+    float v00=MGCX_S[MGIndex(a,origin,MGSizeC,6)];
+    float v10=MGCX_S[MGIndex(a+int2(1,0),origin,MGSizeC,6)];
+    float v01=MGCX_S[MGIndex(a+int2(0,1),origin,MGSizeC,6)];
+    float v11=MGCX_S[MGIndex(a+int2(1,1),origin,MGSizeC,6)];
+    return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
+}
+float MGProlongB_V3(int2 p,int2 origin)
+{
+    float2 t=(float2(p)+0.5)*0.5-0.5;
+    int2 a=int2(floor(t));float2 f=frac(t);
+    float v00=MGBR_S[MGIndex(a,origin,MGSizeB,12)];
+    float v10=MGBR_S[MGIndex(a+int2(1,0),origin,MGSizeB,12)];
+    float v01=MGBR_S[MGIndex(a+int2(0,1),origin,MGSizeB,12)];
+    float v11=MGBR_S[MGIndex(a+int2(1,1),origin,MGSizeB,12)];
+    return lerp(lerp(v00,v10,f.x),lerp(v01,v11,f.x),f.y);
+}
+
+groupshared uint MGCoarseTileAct;
+
+[shader("compute")]
+void CS_MGCoarseV3(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0)).r<=0.5) return;
+    uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGCoarseTileAct=0u;
+    barrier();
+    if(lane<16u)
+    {
+        int2 ft=clamp(int2(gid.xy)*2+int2(int(lane&3u)-1,int(lane>>2u)-1),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        if(tex2Dfetch(SamplerMGTileActive,ft).r>0.5) atomicOr(MGCoarseTileAct,1u);
+    }
+    barrier();
+    if(MGCoarseTileAct==0u)
+    {
+        int2 p=int2(gid.xy)*16+int2(tid.xy);
+        if(MGInside(p,MGSizeQ)) tex2Dstore(StorageMGQC,p,0.0);
+        return;
+    }
+    int2 oq=int2(gid.xy)*16-4;
+    int2 ob=oq/2,oc=oq/4;
+    for(uint i=lane;i<576;i+=256)
+    {
+        int2 p=MGClamp(oq+int2(int(i%24u),int(i/24u)),MGSizeQ);
+        float rhs=tex2Dfetch(SamplerMGQR,p).r;
+        MGQR_S[i]=rhs;
+        MGQX_S[i]=0.8*rhs/MGDiag(p,MGSizeQ,MGKQ);
+    }
+    barrier();
+    if(lane<144u)
+    {
+        int2 p=MGClamp(ob+int2(int(lane%12u),int(lane/12u)),MGSizeB);
+        int2 t=2*p;
+        float rhs=0.25*(MGQRes_V3(t,oq)+MGQRes_V3(t+int2(1,0),oq)
+                       +MGQRes_V3(t+int2(0,1),oq)+MGQRes_V3(t+int2(1,1),oq));
+        MGBR_S[lane]=rhs;
+        MGBX_S[lane]=0.8*rhs/MGDiag(p,MGSizeB,MGKB);
+    }
+    barrier();
+    if(lane<36u)
+    {
+        int2 p=MGClamp(oc+int2(int(lane%6u),int(lane/6u)),MGSizeC);
+        int2 t=2*p;
+        float rhs=0.25*(MGBRes_V3(t,ob)+MGBRes_V3(t+int2(1,0),ob)
+                       +MGBRes_V3(t+int2(0,1),ob)+MGBRes_V3(t+int2(1,1),ob));
+        MGCR_S[lane]=rhs;
+        MGCX_S[lane]=0.8*rhs/MGDiag(p,MGSizeC,MGKC);
+    }
+    barrier();
+    if(lane<36u)
+    {
+        int2 p=MGClamp(oc+int2(int(lane%6u),int(lane/6u)),MGSizeC);
+        MGCY_S[lane]=MGCX_S[lane]+0.8*MGCResX_V3(p,oc)/MGDiag(p,MGSizeC,MGKC);
+    }
+    barrier();
+    if(lane<36u)
+    {
+        int2 p=MGClamp(oc+int2(int(lane%6u),int(lane/6u)),MGSizeC);
+        MGCX_S[lane]=MGCY_S[lane]+0.8*MGCResY_V3(p,oc)/MGDiag(p,MGSizeC,MGKC);
+    }
+    barrier();
+    if(lane<144u)
+    {
+        int2 p=ob+int2(int(lane%12u),int(lane/12u));
+        if(MGInside(p,MGSizeB)) MGBX_S[lane]+=MGProlongC_V3(p,oc);
+    }
+    barrier();
+    if(lane<144u)
+    {
+        int2 p=ob+int2(int(lane%12u),int(lane/12u));
+        if(MGInside(p,MGSizeB))
+            MGBR_S[lane]=MGBX_S[lane]+0.8*MGBRes_V3(p,ob)/MGDiag(p,MGSizeB,MGKB);
+    }
+    barrier();
+    for(uint k=lane;k<324;k+=256)
+    {
+        int2 t=int2(int(k%18)-1,int(k/18)-1);
+        int2 p=int2(gid.xy)*16+t;
+        if(MGInside(p,MGSizeQ))
+        {
+            int idx=(t.y+4)*24+(t.x+4);
+            MGQX_S[idx]+=MGProlongB_V3(p,ob);
+        }
+    }
+    barrier();
+    int2 p=int2(gid.xy)*16+int2(tid.xy);
+    if(MGInside(p,MGSizeQ))
+    {
+        int idx=(int(tid.y)+4)*24+(int(tid.x)+4);
+        float qOut=MGQX_S[idx]+0.8*MGQRes_V3(p,oq)/MGDiag(p,MGSizeQ,MGKQ);
+        tex2Dstore(StorageMGQC,p,qOut);
+    }
+}
+
+// V(1,1) Super-Fused Step: Prolong(QC) + PostSmooth(k) + ADMM Project(k) + PreSmooth(k+1) + Restrict(k+1).
+// ZERO TexMGEdgeBound reads (edge bounds derived in-register from MGSBox), ZERO duplicate State/Box reads!
+// Peak shared memory: 15.06 KB (<16 KB for higher SM occupancy) via barrier-separated array reuse.
+groupshared float MGS_A[484];
+groupshared float MGS_B[400];
+groupshared float MGS_C[400];
+groupshared float4 MGS_Box[400];
+groupshared float2 MGS_VQ[324];
+groupshared float MGS_SVQ[324];
+groupshared uint MGStepTileAct;
+
+[shader("compute")]
+void CS_MGSuperStepBA(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0)).r<=0.5) return;
+    uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGStepTileAct=0u;
+    barrier();
+    if(lane<9u)
+    {
+        int ox=int(lane%3u)-1,oy=int(lane/3u)-1;
+        int2 ft=clamp(int2(gid.xy)+int2(ox,oy),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        if(tex2Dfetch(SamplerMGTileActive,ft).r>0.5) atomicOr(MGStepTileAct,(lane==4u)?3u:1u);
+    }
+    barrier();
+    if(MGStepTileAct==0u) return;
+    int2 base=int2(gid.xy)*16;
+    float2 inv2Q=0.5/float2(MGSizeQ);
+    for(uint k=lane;k<484;k+=256)
+    {
+        int dx=int(k%22)-3,dy=int(k/22)-3;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        float4 st=tex2Dfetch(SamplerMGStateB,p);
+        float2 uv=(float2(p)+0.5)*inv2Q;
+        MGS_A[k]=st.a+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        if(dx>=-2 && dx<18 && dy>=-2 && dy<18)
+        {
+            int i20=(dy+2)*20+(dx+2);
+            MGS_B[i20]=st.r;
+            MGS_Box[i20]=tex2Dfetch(SamplerMGBox,p);
+            if(dx>=-1 && dx<17 && dy>=-1 && dy<17)
+                MGS_VQ[(dy+1)*18+(dx+1)]=st.gb;
+        }
+    }
+    barrier();
+    for(uint k=lane;k<400;k+=256)
+    {
+        int dx=int(k%20)-2,dy=int(k/20)-2;
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i22=(dy+3)*22+(dx+3);
+            float x2=MGS_A[i22];
+            float xL=(rawP.x>0)?MGS_A[i22-1]:x2;
+            float xR=(rawP.x<MGSizeF.x-1)?MGS_A[i22+1]:x2;
+            float xU=(rawP.y>0)?MGS_A[i22-22]:x2;
+            float xD=(rawP.y<MGSizeF.y-1)?MGS_A[i22+22]:x2;
+            MGS_C[k]=x2+0.8*(MGS_B[k]-MGMass*x2-MGRho*(4.0*x2-xL-xR-xU-xD))/MGDiag(rawP,MGSizeF,MGRho);
+        }
+    }
+    barrier();
+    for(uint k=lane;k<361;k+=256)
+    {
+        int dx=int(k%19)-2,dy=int(k/19)-2;
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i20=(dy+2)*20+(dx+2);
+            float d=MGS_C[i20];
+            float4 b00=MGS_Box[i20];
+            float4 edge=tex2Dfetch(SamplerMGEdgeB,rawP);
+            float2 ex=0.0.xx,ey=0.0.xx;
+            if(rawP.x<MGSizeF.x-1)
+            {
+                float4 b10=MGS_Box[i20+1];
+                float dsX=b10.r-b00.r;
+                float dbX=dsX+(b10.g-b00.g);
+                float mnX=min(min(dsX,dbX),0.0)-dsX;
+                float mxX=max(max(dsX,dbX),0.0)-dsX;
+                float v=MGAlpha*(MGS_C[i20+1]-d)+(1.0-MGAlpha)*edge.r;
+                float z=clamp((v+edge.b)*MGEdgeInv,mnX,mxX);
+                ex=float2(z,edge.b+v-z);
+            }
+            if(rawP.y<MGSizeF.y-1)
+            {
+                float4 b01=MGS_Box[i20+20];
+                float dsY=b01.r-b00.r;
+                float dbY=dsY+(b01.g-b00.g);
+                float mnY=min(min(dsY,dbY),0.0)-dsY;
+                float mxY=max(max(dsY,dbY),0.0)-dsY;
+                float v=MGAlpha*(MGS_C[i20+20]-d)+(1.0-MGAlpha)*edge.g;
+                float z=clamp((v+edge.a)*MGEdgeInv,mnY,mxY);
+                ey=float2(z,edge.a+v-z);
+            }
+            MGS_A[k]=ex.x-ex.y;
+            MGS_B[k]=ey.x-ey.y;
+            if(dx>=-1 && dy>=-1)
+            {
+                int i18=(dy+1)*18+(dx+1);
+                float2 svq=MGS_VQ[i18];
+                float vb=MGAlpha*d+(1.0-MGAlpha)*svq.x;
+                float vn=clamp(vb+svq.y,b00.b,b00.a);
+                float qn=svq.y+vb-vn;
+                MGS_SVQ[i18]=0.08*b00.g+MGBoxRho*(vn-qn);
+                MGS_VQ[i18]=float2(vn,qn);
+                if(dx>=0 && dx<16 && dy>=0 && dy<16)
+                    tex2Dstore(StorageMGEdgeA,rawP,float4(ex.x,ey.x,ex.y,ey.y));
+            }
+        }
+    }
+    barrier();
+    for(uint k=lane;k<324;k+=256)
+    {
+        int dx=int(k%18)-1,dy=int(k/18)-1;
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i19=(dy+2)*19+(dx+2);
+            int i20=(dy+2)*20+(dx+2);
+            float adj=-MGS_A[i19]-MGS_B[i19];
+            if(rawP.x>0) adj+=MGS_A[i19-1];
+            if(rawP.y>0) adj+=MGS_B[i19-19];
+            float rhs=MGS_SVQ[k]+MGRho*adj;
+            float d=MGS_C[i20];
+            float dL=(rawP.x>0)?MGS_C[i20-1]:d;
+            float dR=(rawP.x<MGSizeF.x-1)?MGS_C[i20+1]:d;
+            float dU=(rawP.y>0)?MGS_C[i20-20]:d;
+            float dD=(rawP.y<MGSizeF.y-1)?MGS_C[i20+20]:d;
+            float x1=d+0.8*(rhs-MGMass*d-MGRho*(4.0*d-dL-dR-dU-dD))/MGDiag(rawP,MGSizeF,MGRho);
+            MGS_Box[k].xy=float2(x1,rhs);
+            if(dx>=0 && dx<16 && dy>=0 && dy<16)
+            {
+                float2 vq=MGS_VQ[k];
+                tex2Dstore(StorageMGStateA,rawP,float4(rhs,vq.x,vq.y,x1));
+            }
+        }
+    }
+    barrier();
+    int2 rawP=base+int2(tid.xy);
+    if(MGInside(rawP,MGSizeF))
+    {
+        int idx=(int(tid.y)+1)*18+(int(tid.x)+1);
+        float x1=MGS_Box[idx].x;
+        float xL=(rawP.x>0)?MGS_Box[idx-1].x:x1;
+        float xR=(rawP.x<MGSizeF.x-1)?MGS_Box[idx+1].x:x1;
+        float xU=(rawP.y>0)?MGS_Box[idx-18].x:x1;
+        float xD=(rawP.y<MGSizeF.y-1)?MGS_Box[idx+18].x:x1;
+        MGS_C[lane]=MGS_Box[idx].y-MGMass*x1-MGRho*(4.0*x1-xL-xR-xU-xD);
+    }
+    barrier();
+    if((tid.x&1u)==0u && (tid.y&1u)==0u)
+    {
+        int2 q=int2(gid.xy)*8+int2(tid.xy)/2;
+        if(MGInside(q,MGSizeQ))
+        {
+            int tx0=int(tid.x),ty0=int(tid.y);
+            int tx1=(base.x+tx0+1<MGSizeF.x)?(tx0+1):tx0;
+            int ty1=(base.y+ty0+1<MGSizeF.y)?(ty0+1):ty0;
+            float qr=0.25*(MGS_C[ty0*16+tx0]+MGS_C[ty0*16+tx1]
+                          +MGS_C[ty1*16+tx0]+MGS_C[ty1*16+tx1]);
+            tex2Dstore(StorageMGQR,q,((MGStepTileAct&2u)!=0u)?qr:0.0);
+        }
+    }
+}
+
+// Final pass (Solve 2): Prolong(QC) + PostSmooth + final box & edge update to persistent StateC/EdgeA.
+// StateC=(d, vn, qn, s_curr+1.0) and EdgeA=(zx, zy, ux, uy) warm-start the next frame (8.4 KB shared).
+groupshared float MGFinalX2[361];
+groupshared float MGFinalRhs[289];
+groupshared float4 MGFinalBox[289];
+groupshared float MGFinalD[289];
+groupshared uint MGFinalTileAct;
+
+[shader("compute")]
+void CS_MGPostFinalAC(uint3 gid:SV_GroupID,uint3 tid:SV_GroupThreadID)
+{
+    if(!GradEnabled()) return;
+    if(tex2Dfetch(SamplerFrameState,int2(APL_STATE_SLOT_MG_ACTIVATION,0)).r<=0.5) return;
+    uint lane=tid.y*16+tid.x;
+    if(lane==0u) MGFinalTileAct=0u;
+    barrier();
+    if(lane<9u)
+    {
+        int ox=int(lane%3u)-1,oy=int(lane/3u)-1;
+        int2 ft=clamp(int2(gid.xy)+int2(ox,oy),int2(0,0),int2(MG_TW-1,MG_TH-1));
+        if(tex2Dfetch(SamplerMGTileActive,ft).r>0.5) atomicOr(MGFinalTileAct,(lane==4u)?3u:1u);
+    }
+    barrier();
+    if(MGFinalTileAct==0u) return;
+    int2 base=int2(gid.xy)*16;
+    if((MGFinalTileAct&2u)==0u)
+    {
+        int2 p=base+int2(tid.xy);
+        if(MGInside(p,MGSizeF))
+        {
+            float4 st=tex2Dfetch(SamplerMGStateA,p);
+            tex2Dstore(StorageMGStateC,p,float4(st.r,st.g,st.b,0.0));
+        }
+        return;
+    }
+    if(lane==0u) tex2Dstore(StorageMGTileStamp,int2(gid.xy),int(MGFrameCount)+1);
+    float2 inv2Q=0.5/float2(MGSizeQ);
+    for(uint k=lane;k<361;k+=256)
+    {
+        int dx=int(k%19)-1,dy=int(k/19)-1;
+        int2 p=MGClamp(base+int2(dx,dy),MGSizeF);
+        float4 st=tex2Dfetch(SamplerMGStateA,p);
+        float2 uv=(float2(p)+0.5)*inv2Q;
+        MGFinalX2[k]=st.a+tex2Dlod(SamplerMGQCLinear,float4(uv,0.0,0.0)).r;
+        if(dx>=0 && dx<17 && dy>=0 && dy<17)
+        {
+            int i17=dy*17+dx;
+            MGFinalRhs[i17]=st.r;
+            MGFinalBox[i17]=tex2Dfetch(SamplerMGBox,p);
+        }
+    }
+    barrier();
+    for(uint k=lane;k<289;k+=256)
+    {
+        int dx=int(k%17),dy=int(k/17);
+        int2 rawP=base+int2(dx,dy);
+        if(MGInside(rawP,MGSizeF))
+        {
+            int i19=(dy+1)*19+(dx+1);
+            float x2=MGFinalX2[i19];
+            float xL=(rawP.x>0)?MGFinalX2[i19-1]:x2;
+            float xR=(rawP.x<MGSizeF.x-1)?MGFinalX2[i19+1]:x2;
+            float xU=(rawP.y>0)?MGFinalX2[i19-19]:x2;
+            float xD=(rawP.y<MGSizeF.y-1)?MGFinalX2[i19+19]:x2;
+            MGFinalD[k]=x2+0.8*(MGFinalRhs[k]-MGMass*x2-MGRho*(4.0*x2-xL-xR-xU-xD))/MGDiag(rawP,MGSizeF,MGRho);
+        }
+    }
+    barrier();
+    int2 p=base+int2(tid.xy);
+    if(!MGInside(p,MGSizeF)) return;
+    int i17=int(tid.y)*17+int(tid.x);
+    float d=MGFinalD[i17];
+    float4 b00=MGFinalBox[i17];
+    float4 edge=tex2Dfetch(StorageMGEdgeA,p);
+    float2 ex=0.0.xx,ey=0.0.xx;
+    if(p.x<MGSizeF.x-1)
+    {
+        float4 b10=MGFinalBox[i17+1];
+        float dsX=b10.r-b00.r;
+        float dbX=dsX+(b10.g-b00.g);
+        float mnX=min(min(dsX,dbX),0.0)-dsX;
+        float mxX=max(max(dsX,dbX),0.0)-dsX;
+        float v=MGAlpha*(MGFinalD[i17+1]-d)+(1.0-MGAlpha)*edge.r;
+        float z=clamp((v+edge.b)*MGEdgeInv,mnX,mxX);
+        ex=float2(z,edge.b+v-z);
+    }
+    if(p.y<MGSizeF.y-1)
+    {
+        float4 b01=MGFinalBox[i17+17];
+        float dsY=b01.r-b00.r;
+        float dbY=dsY+(b01.g-b00.g);
+        float mnY=min(min(dsY,dbY),0.0)-dsY;
+        float mxY=max(max(dsY,dbY),0.0)-dsY;
+        float v=MGAlpha*(MGFinalD[i17+17]-d)+(1.0-MGAlpha)*edge.g;
+        float z=clamp((v+edge.a)*MGEdgeInv,mnY,mxY);
+        ey=float2(z,edge.a+v-z);
+    }
+    float4 state=tex2Dfetch(SamplerMGStateA,p);
+    float vb=MGAlpha*d+(1.0-MGAlpha)*state.g;
+    float vn=clamp(vb+state.b,b00.b,b00.a);
+    float qn=state.b+vb-vn;
+    tex2Dstore(StorageMGEdgeA,p,float4(ex.x,ey.x,ex.y,ey.y));
+    tex2Dstore(StorageMGStateC,p,float4(d,vn,qn,b00.r+1.625));
+}
+#endif
+
 // Technique order preserves the required histogram synchronization boundaries.
 technique EOTF_Boost_1D_APL_LUT
 {
 #if HDR_PIPELINE_COMPILED
 
-    pass APL_FrameSetup_And_RowHistogramClear
+    pass APL_FullFrame_RowHistogramBuild_And_Motion
     {
-        ComputeShader = CS_SetupAndClearAPLFullFrameRowHistograms<256, 1, 1>;
+        ComputeShader = CS_BuildAPLFullFrameRowHistogram<16, 16, 1>;
+        DispatchSizeX = APL_FFH_TILE_COUNT_X;
+        DispatchSizeY = APL_FFH_ROLLING_ROW_SLOTS + 1;
+        DispatchSizeZ = 1;
+        GenerateMipMaps = false;
+    }
+
+
+    pass APL_Response_Solve_Smooth_And_NextClear
+    {
+        ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<256, 1, 1>;
         DispatchSizeX = 1;
         DispatchSizeY = 1;
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
 
-
-    pass APL_FullFrame_RowHistogramBuild
-    {
-        ComputeShader = CS_BuildAPLFullFrameRowHistogram<16, 16, 1>;
-        DispatchSizeX = APL_FFH_TILE_COUNT_X;
-        DispatchSizeY = APL_FFH_ROLLING_ROW_SLOTS;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-
-    pass APL_Response_Solve_Smooth_And_Boost_Params
-    {
-        ComputeShader = CS_EvaluateSolveAndSmoothAPLFullFrameHistogram<256, 1, 1>;
-        DispatchSizeX = 2;
-        DispatchSizeY = 1;
-        DispatchSizeZ = 1;
-        GenerateMipMaps = false;
-    }
-
-#if ENABLE_APL_GRAPH
+#if APL_DEBUG_GRAPHS
 
 
     pass Graph_Params
@@ -4993,6 +5923,7 @@ technique EOTF_Boost_1D_APL_LUT
     }
 #endif
 
+#ifdef X36_STANDARD_CONTRAST_ACTIVE
     pass HL_Extract_And_Bilateral_H
     {
         ComputeShader = CS_HL_ExtractAndBilateralH<128, 1, 1>;
@@ -5010,6 +5941,15 @@ technique EOTF_Boost_1D_APL_LUT
         DispatchSizeZ = 1;
         GenerateMipMaps = false;
     }
+#endif
+
+#if ADVANCED_CONTRAST_RECOVERY
+    pass Gradient_GlobalInitPre1 { ComputeShader=CS_MGInitPre1<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_1 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalStep_1 { ComputeShader=CS_MGSuperStepBA<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalCoarse_2 { ComputeShader=CS_MGCoarseV3<16,16,1>; DispatchSizeX=(MG_QW+15)/16; DispatchSizeY=(MG_QH+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+    pass Gradient_GlobalFinal { ComputeShader=CS_MGPostFinalAC<16,16,1>; DispatchSizeX=(GRAD_COARSE_WIDTH+15)/16; DispatchSizeY=(GRAD_COARSE_HEIGHT+15)/16; DispatchSizeZ=1; GenerateMipMaps=false; }
+#endif
 
     pass Main_Boost
     {
